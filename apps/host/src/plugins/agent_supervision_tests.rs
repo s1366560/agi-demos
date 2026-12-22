@@ -348,8 +348,14 @@ async fn device_query_follows_the_owners_decision_without_another_dispatch() {
         }
     }
     let dir = tempfile::tempdir().unwrap();
-    let (kernel, _pm, rt, sqlite) =
-        boot_cloud_agent_stack(dir.path(), &dir.path().join("device.db")).await;
+    let (kernel, _pm, rt, sqlite, _) = boot_stack(
+        dir.path(),
+        &dir.path().join("device.db"),
+        Arc::new(LocalEchoModel),
+        false,
+        "desktop",
+    )
+    .await;
     kernel.attach_journal_port(Arc::new(sqlite.journal()));
     kernel.attach_identity_port(Arc::new(Desktop));
     let model = Arc::new(Review::default());
@@ -357,6 +363,10 @@ async fn device_query_follows_the_owners_decision_without_another_dispatch() {
     let sid = format!("cloud-task-{}", uuid::Uuid::new_v4());
     let op = format!("device-{sid}");
     let p = PrincipalContext::local_desktop();
+    let mut tunnel = p.clone();
+    tunnel.role = "member".into();
+    tunnel.auth_method = "device_tunnel".into();
+    tunnel.permissions.clear();
     let query = json!({"session_id":sid,"operation_id":op,"query_only":true,"bypass_execution_router":true});
     let request = |principal: &PrincipalContext, body: Value| {
         kernel.events().request(EventEnvelope::new(
@@ -372,16 +382,17 @@ async fn device_query_follows_the_owners_decision_without_another_dispatch() {
     assert!(request(&make_principal("tenant-a", "member"), send.clone())
         .await
         .is_err());
-    assert!(request(&p, query.clone()).await.is_err());
+    assert!(request(&p, send.clone()).await.is_err());
+    assert!(request(&tunnel, query.clone()).await.is_err());
     assert!(rt.read_session_header(&sid).await.unwrap().is_none());
-    let paused = request(&p, send.clone()).await.unwrap();
+    let paused = request(&tunnel, send.clone()).await.unwrap();
     assert_eq!(paused["status"], "awaiting_user", "{paused}");
     assert_eq!(paused["failure"]["code"], "SUPERVISOR_UNAVAILABLE");
     let body = json!({"session_id":sid,"request_id":"review-device","expected_revision":paused["revision"],"action":"skip_once"});
     let (status, child) = decide(&kernel, &p, &op, body).await;
     assert_eq!(status, 200, "{child}");
     for input in [query, send] {
-        let done = request(&p, input).await.unwrap();
+        let done = request(&tunnel, input).await.unwrap();
         assert_eq!(done["operation_id"], op);
         assert_eq!(done["current_operation_id"], child["operation_id"]);
         assert_eq!(done["status"], "completed", "{done}");
@@ -502,8 +513,10 @@ async fn shared_message_id_does_not_transfer_supervision_to_another_writer() {
     kernel.dispose().await;
 }
 
-/// Pause after reserving an ID, before acquiring the session writer. Both
-/// authenticated operations will therefore have the very same event floor.
+#[path = "agent_receipt_settlement_tests.rs"]
+mod settlement;
+
+/// Hold either the reservation or the result commit for concurrent readers.
 struct HoldReservation<T> {
     inner: T,
     reserved: tokio::sync::Notify,
@@ -538,6 +551,13 @@ impl<T: ScopedJournalPort> ScopedJournalPort for HoldReservation<T> {
         scope: JournalScope,
         batch: JournalBatch,
     ) -> RuntimeResult<bool> {
+        // Session events are visible while the receipt still has its reserved revision.
+        if scope.user == "held-settlement"
+            && matches!(batch.append.as_slice(), [row] if row.category == "operation.v1" && row.channel.ends_with(":op123"))
+        {
+            self.reserved.notify_one();
+            self.release.notified().await;
+        }
         let hold = scope.user == "held-writer"
             && batch.append.iter().any(|row| {
                 row.category == "operation.input.v1"
@@ -550,6 +570,97 @@ impl<T: ScopedJournalPort> ScopedJournalPort for HoldReservation<T> {
         }
         Ok(committed)
     }
+}
+
+#[tokio::test]
+async fn supervision_actions_wait_for_the_live_pause_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let (kernel, _pm, rt, sqlite) =
+        boot_cloud_agent_stack(dir.path(), &dir.path().join("pause.db")).await;
+    let journal = Arc::new(HoldReservation {
+        inner: sqlite.journal(),
+        reserved: Default::default(),
+        release: Default::default(),
+    });
+    kernel.attach_journal_port(journal.clone());
+    kernel.attach_identity_port(Arc::new(Members));
+    let mut user = make_principal("tenant-a", "member");
+    user.user_id = "held-settlement".into();
+    rt.rebind_model("test", "test", Arc::new(Review::default()), true);
+    let observe = async {
+        journal.reserved.notified().await;
+        let (status, initial) = lookup(&kernel, &user).await;
+        journal.release.notify_one();
+        assert_eq!(status, 200);
+        initial
+    };
+    let ((_, paused), initial) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(submit(&kernel, &user, "pause before settlement"), observe)
+    })
+    .await
+    .expect("pause should reach the operation journal");
+    assert_eq!(paused["status"], "awaiting_user");
+    let (_, current) = lookup(&kernel, &user).await;
+    assert_eq!(current["revision"], paused["revision"]);
+    assert_ne!(initial["revision"], current["revision"]);
+    let end = |r: &Value| json!({"session_id":"demo","request_id":"close","action":"end_task","expected_revision":r["revision"]});
+    assert_eq!(decide(&kernel, &user, "op123", end(&initial)).await.0, 409);
+    assert!(
+        matches!(initial["status"].as_str(), Some("accepted" | "running")),
+        "the UI must not offer a decision on the obsolete revision: {initial}"
+    );
+    assert!(initial["failure"]["actions"].is_null());
+    assert!(current["failure"]["actions"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("end_task")));
+    assert_eq!(
+        decide(&kernel, &user, "op123", end(&current)).await.1["status"],
+        "cancelled"
+    );
+    kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn supervision_pause_recovers_after_losing_the_live_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lost-writer.db");
+    let mut user = make_principal("tenant-a", "member");
+    user.user_id = "held-settlement".into();
+    {
+        let (kernel, _pm, rt, sqlite) = boot_cloud_agent_stack(dir.path(), &db).await;
+        let journal = Arc::new(HoldReservation {
+            inner: sqlite.journal(),
+            reserved: Default::default(),
+            release: Default::default(),
+        });
+        kernel.attach_journal_port(journal.clone());
+        kernel.attach_identity_port(Arc::new(Members));
+        rt.rebind_model("test", "test", Arc::new(Review::default()), true);
+        // Drop the writer at the exact same boundary as the live-reader test.
+        tokio::select! {
+            _ = journal.reserved.notified() => (),
+            _ = submit(&kernel, &user, "interrupted settlement") => panic!("expected a held writer"),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => panic!("missing pause"),
+        }
+        kernel.dispose().await;
+    }
+    let (kernel, _pm, rt, sqlite) = boot_cloud_agent_stack(dir.path(), &db).await;
+    kernel.attach_journal_port(Arc::new(sqlite.journal()));
+    kernel.attach_identity_port(Arc::new(Members));
+    rt.rebind_model("test", "test", Arc::new(Review::default()), true);
+    let (_, recovered) = lookup(&kernel, &user).await;
+    assert_eq!(recovered["status"], "awaiting_user");
+    assert!(recovered["failure"]["actions"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("end_task")));
+    let end = json!({"session_id":"demo","request_id":"close","action":"end_task","expected_revision":recovered["revision"]});
+    assert_eq!(
+        decide(&kernel, &user, "op123", end).await.1["status"],
+        "cancelled"
+    );
+    kernel.dispose().await;
 }
 
 #[tokio::test]

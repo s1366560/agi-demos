@@ -107,7 +107,14 @@ pub(super) async fn boot_cloud_agent_factory(
     SqliteStore,
     Arc<AgentRuntimeFactory>,
 ) {
-    boot_stack(dir, db_path, Arc::new(LocalEchoModel), missing_model).await
+    boot_stack(
+        dir,
+        db_path,
+        Arc::new(LocalEchoModel),
+        missing_model,
+        "cloud",
+    )
+    .await
 }
 
 pub(super) async fn boot_agent_with_model(
@@ -120,7 +127,7 @@ pub(super) async fn boot_agent_with_model(
     Arc<HarnessRuntime>,
     SqliteStore,
 ) {
-    let (kernel, pm, rt, store, _) = boot_stack(dir, db_path, model, false).await;
+    let (kernel, pm, rt, store, _) = boot_stack(dir, db_path, model, false, "cloud").await;
     (kernel, pm, rt, store)
 }
 
@@ -129,6 +136,7 @@ async fn boot_stack(
     db_path: &Path,
     model: Arc<dyn SurfaceModelPort>,
     missing_model: bool,
+    profile: &str,
 ) -> (
     HostKernel,
     Arc<PluginManager>,
@@ -139,7 +147,7 @@ async fn boot_stack(
     let sqlite = SqliteStore::open(db_path).unwrap();
     let sessions: Arc<dyn SessionPersistencePort> = Arc::new(sqlite.sessions());
 
-    let kernel = HostKernel::new("cloud");
+    let kernel = HostKernel::new(profile);
     let harness = HarnessRuntime::new(
         HarnessConfig {
             default_permission_preset: PermissionPreset::FullAccess,
@@ -158,7 +166,7 @@ async fn boot_stack(
     .into_arc();
 
     let pm = PluginManager::new(
-        "cloud",
+        profile,
         dir,
         kernel.clone(),
         Arc::new(WasmtimePtcRuntime::new()),
@@ -175,12 +183,18 @@ async fn boot_stack(
         None,
         None,
     )));
-    pm.bootstrap_all(&[
+    let mut enabled = vec![
         LLM_PLUGIN_ID.to_string(),
         AGENT_RUNTIME_PLUGIN_ID.to_string(),
         MEMORY_PLUGIN_ID.to_string(),
-    ])
-    .await;
+    ];
+    if profile == "desktop" {
+        pm.register_native_plugin(Arc::new(agistack_cloud_edge::CloudEdgeFactory::new(
+            profile,
+        )));
+        enabled.push(agistack_cloud_edge::CLOUD_EDGE_PLUGIN_ID.to_string());
+    }
+    pm.bootstrap_all(&enabled).await;
     (kernel, pm, harness, sqlite, factory)
 }
 

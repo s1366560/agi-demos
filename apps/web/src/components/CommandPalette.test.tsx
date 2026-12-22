@@ -10,6 +10,23 @@ describe('CommandPalette', () => {
     act(() => localeRuntime.setLocale('en'));
   });
 
+  it('releases modal focus before running a command that opens another dialog', () => {
+    const run = vi.fn(() => ({
+      open: screen.getByTestId('command-palette').hasAttribute('open'),
+      focused: document.activeElement === screen.getByText('Launcher'),
+    }));
+    render(<button type="button">Launcher</button>);
+    screen.getByText('Launcher').focus();
+    render(<CommandPalette open onClose={vi.fn()} actions={[
+      { id: 'settings', group: 'Host', label: 'Settings', run },
+    ]} />);
+    const input = screen.getByLabelText('Filter commands');
+    input.focus();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveReturnedWith({ open: false, focused: true });
+  });
+
   it('uses native dialog semantics, scrolls active item into view, localizes copy, and executes on Enter', () => {
     const scrollSpy = vi.fn();
     Element.prototype.scrollIntoView = scrollSpy;

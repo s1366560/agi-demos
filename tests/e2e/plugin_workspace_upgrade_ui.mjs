@@ -17,7 +17,7 @@ test('Chrome workspace, skills and MCP pages keep their own signed UI and route 
   t.after(()=>kit.cleanup());
   const files=[
     ['dev-workspace','TerminalWorkspacesPanel',"{t('rightbar.tab.terminal')}"],
-    ['mcp','McpSettingsPanel','            MCP Servers'],
+    ['mcp','McpSettingsPanel',"{tr('mcp.title')}"],
     ['skills-rules','locale.ts','Progressive Skills (SKILL.md)'],
   ];
   const feeds=files.map(([name,file,before])=>({
@@ -79,7 +79,9 @@ test('Chrome workspace, skills and MCP pages keep their own signed UI and route 
       assert.equal(terminal.status(),200);
       assert.equal((await terminal.json()).cols,cols);
       await page.getByTestId('nav-view-agistack.mcp:mcp').click();
-      await page.getByText('Progressive Skills',{exact:false}).first().waitFor();
+      const headings=page.getByText('Progressive Skills',{exact:false});
+      await headings.first().waitFor();
+      assert.equal(await headings.count(),1,'one skills panel on the MCP page');
       for(const name of ['skills-rules','mcp']){
         assert.equal(await page.getByText('generation-two-'+name,{exact:false}).count(),Number(v2));
       }

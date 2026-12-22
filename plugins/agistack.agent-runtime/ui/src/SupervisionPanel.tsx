@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentSupervisionRequest } from '@agistack/plugin-contracts/generated/AgentSupervisionRequest';
 import type { OperationReceipt } from '@agistack/plugin-contracts/generated/OperationReceipt';
 import type { SupervisionAction } from '@agistack/plugin-contracts/generated/SupervisionAction';
@@ -6,6 +6,7 @@ import { useI18n, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { useSessionStore } from './sessionStore';
 import { latestReceipt, operationPath, remotePause, reservedAction, reviewActions, reviewIssue, type ReviewState } from './supervision';
 import { ToolReview } from './ToolReview';
+import { ComposerGate } from './composer/ComposerGate';
 
 const causes = new Map([
   ['SUPERVISOR_TIMEOUT', 'timeout'],
@@ -62,6 +63,7 @@ export function ReviewProgress({review}: {review: ReviewState}) {
 }
 
 type Props = {
+  children: ReactNode;
   sessionId: string;
   operationId: string;
   routes: Pick<PluginUiSdk['routes'], 'fetch'>;
@@ -70,7 +72,7 @@ type Props = {
   onOpenModelsSettings?: () => void;
 };
 
-export function SupervisionPanel({sessionId, operationId, routes, review, onReload, onOpenModelsSettings}: Props) {
+export function SupervisionPanel({children, sessionId, operationId, routes, review, onReload, onOpenModelsSettings}: Props) {
   const {t} = useI18n();
   const [guidance, setGuidance] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -168,13 +170,14 @@ export function SupervisionPanel({sessionId, operationId, routes, review, onRelo
   }
 
   if (!error && receipt && !isParent && ['completed','cancelled'].includes(receipt.status)) {
-    return <div role="status">{t('supervision.' + receipt.status)}</div>;
+    // The paused turn keeps its awaiting_human history after the successor settles.
+    return <><div role="status">{t('supervision.' + receipt.status)}</div>{children}</>;
   }
   if (!actions.length || !review) {
     const running = receipt && ['accepted','running','cancelling'].includes(receipt.status);
     const status = busy ? 'checkingReceipt' : error ?? (remotePause(receipt) ? 'remote'
       : running ? 'running' : review || !isParent ? 'updated' : 'unknown');
-    return <div className="hitl-actions">
+    return <ComposerGate><div className="hitl-actions">
       <span role="status">{restrictionText || t('supervision.' + status)}</span>
       {!busy && <button type="button" className="btn sm" onClick={() => {
         void check();
@@ -182,10 +185,10 @@ export function SupervisionPanel({sessionId, operationId, routes, review, onRelo
       }}>{t('supervision.inspect')}</button>}
       {!error && receipt?.status === 'unknown' && receipt.tool_review &&
         <ToolReview routes={routes} operationId={receipt.operation_id} sessionId={sessionId} />}
-    </div>;
+    </div></ComposerGate>;
   }
 
-  if (reserved) return <section className="hitl-banner supervision-panel" aria-busy={busy}>
+  if (reserved) return <ComposerGate><section className="hitl-banner supervision-panel" aria-busy={busy}>
     <div role="status">{t('supervision.reserved', {action:t('supervision.' + reserved)})}</div>
     <div className="hitl-actions">
       <button type="button" className="btn sm primary" disabled={busy} onClick={() => void submit(reserved)}>
@@ -195,9 +198,9 @@ export function SupervisionPanel({sessionId, operationId, routes, review, onRelo
         {t('supervision.inspect')}
       </button>
     </div>
-  </section>;
+  </section></ComposerGate>;
 
-  return <section className="hitl-banner supervision-panel" data-testid="supervision-panel" aria-busy={busy}>
+  return <ComposerGate><section className="hitl-banner supervision-panel" data-testid="supervision-panel" aria-busy={busy}>
     <div role="status">
       <strong>{t('supervision.' + review.phase)}</strong>
       <div><ReviewDetails review={review} /></div>
@@ -236,5 +239,5 @@ export function SupervisionPanel({sessionId, operationId, routes, review, onRelo
         {t('supervision.' + action)}
       </button>)}
     </div>
-  </section>;
+  </section></ComposerGate>;
 }

@@ -10,6 +10,8 @@ import { setHostAuthToken } from '@/services/httpBase';
 import { SlotHost, SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 
 import type { UiAssemblySlotDto } from '@/generated/UiAssemblySlotDto';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
+import { PackageBindings } from '@/plugins/packages/composition';
 
 function header(pluginId: string, target = pluginId) {
   const slot: UiAssemblySlotDto = {
@@ -86,6 +88,44 @@ const styles = () => document.head.querySelectorAll('link[data-plugin="ext.chat"
 
 describe('client_module slots', () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it.each(['orchestration.workflows', 'workspace.resources'])('uses the provider page lease for %s', async slot => {
+    const registry = new SlotRegistry();
+    registry.defineSlot(slot, 'list');
+    const resource = { ...item, slot, scope: 'root' as const, match_key: null };
+    const leaseId = 'bfbaae63-6600-45a1-bbed-676728e9637b';
+    const entry = url.replace('/modules/', '/leases/' + leaseId + '/modules/') + 'node.mjs';
+    const page = {
+      plugin_id: owner, lease_id: leaseId, generation: 'original', entry,
+      assembly: { slots: [{ ...resource, module_url: entry }] },
+      graph: { plugins: [{ plugin_id: owner, rev, entries: [entry], external_imports: [] }] },
+    } as unknown as UiLeaseDto;
+    const load = vi.fn(async (path: string) => ({ ChatNode: () => <span>{path}</span> }));
+    const fetch = vi.fn(graph);
+    vi.stubGlobal('fetch', fetch);
+    syncPluginUiSlots(registry, [resource], undefined, create, load, undefined, [owner]);
+    const view = (lease?: UiLeaseDto, pageOwner = true) => <PackageBindings value={{
+      pages: lease ? new Map([[owner, lease]]) : new Map(),
+      pageOwners: new Set(pageOwner ? [owner] : []),
+    }}>
+      <SlotRegistryProvider registry={registry}><SlotHost name={slot} props={{}} /></SlotRegistryProvider>
+    </PackageBindings>;
+    const mount = render(view());
+    expect(fetch).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+    mount.rerender(view(page));
+    expect(await screen.findByText(entry)).toBeVisible();
+    mount.rerender(view({ ...page, assembly: { ...page.assembly, slots: [] } }));
+    expect(screen.queryByText(entry)).toBeNull();
+    mount.rerender(view());
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+    // Parallel-capable plugins without a page provider still use the ordinary graph.
+    mount.rerender(view(undefined, false));
+    expect(await screen.findByText(url + 'node.mjs')).toBeVisible();
+    expect(fetch).toHaveBeenCalledOnce();
+    act(() => clearPluginUiSlots(registry));
+  });
 
   it.each([403,404])('renders a manual layout recovery action only when the previous lease is missing (%i)', async status => {
     setHostAuthToken('first-login');
@@ -242,7 +282,7 @@ it('keeps child outlets local to one mounted component and closes stale registra
   }
 });
 
-it('opens the owning Bot view through the signed module header and retires it on unmount', async () => {
+it('opens the Bot view from its signed header while the page lease is pending', async () => {
   const { BotHeaderAction } = await import('@agistack/bot-ui/header');
   const registry = new SlotRegistry();
   const id = 'agistack.bot';
@@ -261,9 +301,19 @@ it('opens the owning Bot view through the signed module header and retires it on
   try {
     syncPluginUiSlots(registry, [{ ...header(id), entry, module_url, export_name: 'BotHeaderAction' }],
       navigate, () => sdk, load);
-    render(<SlotRegistryProvider registry={registry}><SlotHost name="header.actions" props={{}} /></SlotRegistryProvider>);
+    const view = (lease?: UiLeaseDto) => <PackageBindings value={{
+      pages: lease ? new Map([[id, lease]]) : new Map(), pageOwners: new Set([id]),
+    }}>
+      <SlotRegistryProvider registry={registry}><SlotHost name="header.actions" props={{}} /></SlotRegistryProvider>
+    </PackageBindings>;
+    const mount = render(view());
     fireEvent.click(await screen.findByTestId('open-bot-workspace'));
     expect(navigate).toHaveBeenCalledExactlyOnceWith(target);
+    // A lease that omits the launcher must retire the published action.
+    mount.rerender(view({ plugin_id: id, assembly: { slots: [] } } as unknown as UiLeaseDto));
+    expect(screen.queryByTestId('open-bot-workspace')).toBeNull();
+    mount.rerender(view());
+    expect(await screen.findByTestId('open-bot-workspace')).toBeVisible();
     act(() => clearPluginUiSlots(registry));
     expect(screen.queryByTestId('open-bot-workspace')).toBeNull();
   } finally {

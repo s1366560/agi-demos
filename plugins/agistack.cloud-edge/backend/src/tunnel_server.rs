@@ -2,10 +2,12 @@
 
 use agistack_cloud_edge_contracts::DeviceTunnelFrame;
 use agistack_plugin_sdk::native::{journal::ScopedJournal, PluginWsSession, WsFrame};
-use tokio::sync::mpsc;
+use std::sync::Arc;
+use tokio::sync::{mpsc, Notify};
 use tokio::time::{timeout, Duration};
 use uuid::Uuid;
 
+use crate::device_registry::shared::{active, PresenceChange};
 use crate::device_registry::{now_ms, SharedDeviceRegistry, TunnelDeviceInfo};
 use crate::task_dispatcher::SharedTaskDispatcher;
 
@@ -27,9 +29,26 @@ pub(crate) async fn handle_device_tunnel(
     let hello_deadline = tokio::time::sleep(Duration::from_secs(15));
     tokio::pin!(hello_deadline);
 
+    let shared = journal.as_ref().filter(|j| j.shared_scheduling());
+    let mut wake = Arc::new(Notify::new());
+    let mut relay = tokio::time::interval(Duration::from_secs(1));
+    relay.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let (frame, inbound) = tokio::select! {
             _ = &mut hello_deadline, if registered.is_none() => break,
+            _ = async {
+                tokio::select! {
+                    _ = relay.tick() => {}
+                    _ = wake.notified() => {}
+                }
+            }, if registered.is_some() && shared.is_some() => {
+                if let (Some(j), Some(id)) = (shared, &registered) {
+                    if tasks.drain_commands(&principal, j, id, &connection_id).await.is_err() {
+                        break;
+                    }
+                }
+                continue;
+            }
             outbound = out_rx.recv() => {
                 let Some(frame) = outbound else { break; };
                 (frame, false)
@@ -83,6 +102,27 @@ pub(crate) async fn handle_device_tunnel(
                     break;
                 }
                 registered = Some(device_id.clone());
+                if let Some(j) = shared {
+                    let Some(waker) =
+                        devices.tunnel_waker(&principal, &device_id, Some(&connection_id))
+                    else {
+                        break;
+                    };
+                    wake = waker;
+                    if devices
+                        .sync_tunnel(
+                            &principal,
+                            j,
+                            &device_id,
+                            &connection_id,
+                            PresenceChange::Connect,
+                        )
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 DeviceTunnelFrame::HelloAck {
                     device_id,
                     server_time_ms: now_ms(),
@@ -101,6 +141,15 @@ pub(crate) async fn handle_device_tunnel(
                     || !devices.record_heartbeat(&principal, id, &connection_id, active_tasks)
                 {
                     break;
+                }
+                if let Some(j) = shared {
+                    if devices
+                        .sync_tunnel(&principal, j, id, &connection_id, PresenceChange::Renew)
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
                 DeviceTunnelFrame::HeartbeatAck { ts_ms }
             }
@@ -130,6 +179,17 @@ pub(crate) async fn handle_device_tunnel(
         if !devices.has_tunnel(&principal, id, Some(&connection_id)) {
             break;
         }
+        // The channel can hold an already claimed command while a newer
+        // connection has taken over on another host. Fence the actual send
+        // as well as the claim. Do not retry an ambiguous write.
+        if let Some(j) = shared.filter(|_| !inbound) {
+            if !active(&principal, j, id)
+                .await
+                .is_ok_and(|lease| lease.connection == connection_id)
+            {
+                break;
+            }
+        }
         let Ok(text) = serde_json::to_string(&outbound) else {
             break;
         };
@@ -155,6 +215,17 @@ pub(crate) async fn handle_device_tunnel(
         }
     }
 
+    if let (Some(j), Some(id)) = (shared, &registered) {
+        let _ = devices
+            .sync_tunnel(
+                &principal,
+                j,
+                id,
+                &connection_id,
+                PresenceChange::Disconnect,
+            )
+            .await;
+    }
     let _ = timeout(Duration::from_secs(1), tx_sink.send_frame(WsFrame::Close)).await;
 
     if let Some(device_id) = registered {

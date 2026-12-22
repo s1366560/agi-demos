@@ -124,6 +124,30 @@ pub(crate) async fn save_persisted_binding(
     save_persisted_binding_metadata(host, binding, device_name).await
 }
 
+/// Older signed installations could save a binding but lose their device ID
+/// during activation. Only recover the ID from the same cloud and account.
+pub(crate) async fn previous_device_id(host: &ScopedHostApi) -> RuntimeResult<Option<String>> {
+    let Some(raw) = host.storage_get("default", STORAGE_CLOUD_BINDING).await? else {
+        return Ok(None);
+    };
+    let invalid = || RuntimeError::Other("invalid stored device identity".into());
+    let binding: PersistedCloudBinding = serde_json::from_value(raw).map_err(|_| invalid())?;
+    let (url, _, tenant, user, id): (String, serde_json::Value, String, String, String) =
+        serde_json::from_str(&binding.scope).map_err(|_| invalid())?;
+    if url != binding.cloud_url
+        || tenant.is_empty()
+        || Some(tenant) != binding.tenant_id
+        || user.is_empty()
+        || user != binding.user_id
+        || !id.strip_prefix("dev-").is_some_and(|suffix| {
+            suffix.len() == 12 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(Some(id))
+}
+
 pub(crate) async fn load_persisted_binding(host: &ScopedHostApi) -> Option<(CloudBinding, String)> {
     let raw = host
         .storage_get("default", STORAGE_CLOUD_BINDING)

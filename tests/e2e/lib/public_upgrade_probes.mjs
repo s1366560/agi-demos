@@ -123,6 +123,44 @@ export async function businessProbe(options) {
     return results[0].content[0].text;
   };
   switch (id) {
+    case 'agistack.cloud-edge': {
+      let desktop;
+      return async stage => {
+        const status = await get(plugin + '/cloud/status');
+        assert.equal(status.runtime_profile, options.profile);
+        assert.equal(status.connected, false);
+        if (options.profile === 'desktop') {
+          assert.equal(status.tunnel_state, 'disconnected');
+          assert.match(status.device_id, /^dev-[0-9a-f]{12}$/);
+          desktop ??= status.device_id;
+          assert.equal(status.device_id, desktop, 'Desktop device identity changed during ' + stage);
+          return;
+        }
+        assert.equal(status.tunnel_state, 'server_mode');
+        const device_id = 'web-' + stage;
+        const presence = await post(plugin + '/devices/presence', {
+          device_id, device_name:'Probe ' + stage, kind:'web',
+        });
+        assert.equal(presence.device_id, device_id);
+        records.set(device_id, presence.device_name);
+        const { devices } = await get(plugin + '/devices');
+        for (const [key, name] of records) {
+          const row = devices.find(d => d.device_id === key);
+          assert.equal(row?.kind, 'web');
+          assert.equal(row.device_name, name);
+        }
+      };
+    }
+    case 'agistack.cloud-sandbox':
+      return async () => {
+        const status = await get(plugin + '/status');
+        assert.equal(status.active_provider, 'cubesandbox');
+        assert.equal(status.fallback_provider, 'docker');
+        assert.equal(status.fallback_enabled, true);
+        const { providers } = await get(plugin + '/providers');
+        assert.deepEqual(providers.filter(p => p.active).map(p => p.provider_id), [status.active_provider]);
+        assert.ok(providers.some(p => p.provider_id === status.fallback_provider));
+      };
     case 'agistack.bot':
     case 'agistack.bot-agent-bridge':
     case 'agistack.bot-acp':

@@ -8,6 +8,7 @@ import test from 'node:test';
 import {REPO_ROOT,assertBinaryExists,randomSecret,waitUntil} from './lib/env.mjs';
 import {startHost} from './lib/host_process.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
+import {allowLoopbackNetworkPolicy} from './lib/phase_mocks.mjs';
 import {findEventsByType,getEventData,installLocalPluginAndWait,startCloudWithSuperadmin} from './lib/scenario_helpers.mjs';
 import {signedPackages} from './lib/signed_packages.mjs';
 import {cancelLiveStream,sendDuringHistoryLoad,streamPackages} from './lib/stream_upgrade.mjs';
@@ -41,6 +42,7 @@ async function fixture(t) {
       const task=await installLocalPluginAndWait(host,path,{auth,acceptRisk:false});
       assert.equal(task.status,'done',id+' '+task.error);
     }
+    if (host.profile === 'cloud') await allowLoopbackNetworkPolicy(host,auth);
     await host.configureMockLlm(mock,{auth});
     await host.createSession({session_id:A,title:A},auth);
     image=await host.json('POST',apiRoot+A+'/attachments',{auth,json:{

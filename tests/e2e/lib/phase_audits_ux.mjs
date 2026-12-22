@@ -136,20 +136,6 @@ function hasPlusCommandsMenu(composerSrc) {
   return Boolean(plusMatch && /['"]commands['"]/.test(composerSrc.slice(plusMatch.index, plusMatch.index + 240)));
 }
 
-function hasCatchBlockMatching(src, re) {
-  for (const m of src.matchAll(/\bcatch\s*(?:\([^)]*\)\s*)?\{/g)) {
-    const ob = m.index + m[0].length - 1;
-    const cb = findMatchingDelimiter(src, ob, '{', '}');
-    if (cb > ob && re.test(src.slice(ob + 1, cb))) return true;
-  }
-  for (const m of src.matchAll(/\.\s*catch\s*\(/g)) {
-    const op = m.index + m[0].length - 1;
-    const cp = findMatchingDelimiter(src, op, '(', ')');
-    if (cp > op && re.test(src.slice(op + 1, cp))) return true;
-  }
-  return false;
-}
-
 function isUnescaped(src, idx) {
   let bs = 0;
   while (idx - 1 - bs >= 0 && src[idx - 1 - bs] === '\\') bs += 1;
@@ -511,16 +497,9 @@ export function auditPhase5UiAndPlugins(repoRoot) {
   const hasDispatchToggle = /\b(?:setAllowRemoteDispatch|allowRemoteDispatch)\b/.test(ceUi.combined)
     || /type\s*=\s*['"]checkbox['"][\s\S]{0,240}allow_remote_dispatch|allow_remote_dispatch[\s\S]{0,240}(?:onChange|onClick)/.test(ceUi.combined);
   if (!hasDispatchToggle) failures.push('F5.3b: CloudEdgeSettingsView must expose interactive allow_remote_dispatch toggle');
-  const targetSelBody = extractNamedFunctionBody(ceUi.combined, 'ExecutionTargetSelector');
-  if (!targetSelBody) {
+  // T1-PUX-09 exercises session isolation and rejected target changes in the rendered selector.
+  if (!extractNamedFunctionBody(ceUi.combined, 'ExecutionTargetSelector')) {
     failures.push('F5.3b: ExecutionTargetSelector not found in agistack.cloud-edge/ui');
-  } else {
-    if (/if\s*\(\s*!effectiveSessionId\s*\)\s*return\s*;/.test(targetSelBody) || !/(?:localStorage|sessionStorage|draftTarget|pendingTarget|defaultTarget|panelState|sdk\.storage)/.test(targetSelBody)) {
-      failures.push('F5.3b: ExecutionTargetSelector must persist draft target before session creation');
-    }
-    if (!hasCatchBlockMatching(targetSelBody, /\bsetTarget\s*\(/) || !/(?:Toast|onNotify|sdk\.notify|setError|role\s*=\s*['"]alert['"]|StatusBanner)/.test(targetSelBody)) {
-      failures.push('F5.3b: ExecutionTargetSelector must rollback target and surface error feedback on failure');
-    }
   }
 
   const csPkg = readFileOrEmpty(path.join(repoRoot, 'plugins/agistack.cloud-sandbox/ui/package.json'));

@@ -641,9 +641,11 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         )}
 
         {!overlay && !settingsOpen && !rightIsFullscreen && identity}
+        {/* A blocked view owns its retry below. Background issues stay in
+            notifications, with a shared recovery banner if no canvas exists. */}
         {!overlay && !settingsOpen && !rightIsFullscreen && (
           <PluginStatusBanners
-            unavailable={composition.unavailable}
+            unavailable={canvasViews.length ? [] : composition.unavailable}
             refreshAssembly={refreshAssembly}
           />
         )}

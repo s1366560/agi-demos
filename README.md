@@ -143,10 +143,10 @@ choose a session target, verify remote tasks, and recover after a disconnect.
 ## Plugin development
 
 See the [plugin workspace](plugins/README.md) for package discovery, dependency
-boundaries, and DTO generation. The [upgrade guide](docs/plugin-upgrade/phase-5.md)
-covers all 22 first-party packages, including 18 Wasm modules, 3 MCP programs
-and the declarative workspace layout. It explains which changes require a new
-platform build and how to test a signed upgrade and rollback with work in flight.
+boundaries, and DTO generation. The 24 first-party packages include 22 Wasm
+modules and 2 MCP programs (Browser and LSP). The [upgrade guide](docs/plugin-upgrade/phase-5.md)
+explains which changes require a new platform build and how to test a signed
+upgrade and rollback with work in flight.
 See the [migration plan](docs/plugin-upgrade/migration.md) for the rollout sequence,
 the [original audit](docs/plugin-architecture-audit.md) for the first 21 packages
 and the [architecture design](docs/plugin-architecture-design.md) for the earlier design.

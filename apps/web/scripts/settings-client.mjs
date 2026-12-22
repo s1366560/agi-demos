@@ -94,7 +94,7 @@ export async function exerciseSettings(page, app) {
   await page.keyboard.press('Escape');
   const model = page.getByTestId('composer-model-selector');
   await model.click({timeout:5000});
-  await page.getByTestId('composer-model-manage-btn').click({timeout:5000});
+  await page.getByTestId('composer-model-popover').getByTestId('composer-model-manage-btn').click({timeout:5000});
   await modal.getByTestId('unified-settings-assembler').waitFor({timeout:5000});
   await modal.getByTestId('llm-provider-select').waitFor({timeout:5000});
   assert.equal(await modal.getByTestId('llm-tab-network').count(),0);

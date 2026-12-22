@@ -87,7 +87,7 @@ impl CloudEdgeClient {
         let response = self
             .host
             .events_request(
-                &PrincipalContext::local_desktop(),
+                &self.inbound_execution_principal(),
                 TOPIC_AGENT_CMD_SEND,
                 request,
             )
@@ -200,7 +200,7 @@ impl CloudEdgeClient {
                     let _ = self
                         .host
                         .events_request(
-                            &PrincipalContext::local_desktop(),
+                            &self.inbound_execution_principal(),
                             TOPIC_AGENT_CMD_CANCEL,
                             json!({"session_id":sid,"bypass_execution_router":true}),
                         )
@@ -323,6 +323,7 @@ impl CloudEdgeClient {
         }
         drop(guard);
         let _ = out_tx.try_send(ack);
+        let exec_principal = self.inbound_execution_principal();
         let client = Arc::clone(self);
         tokio::spawn(async move {
             let mut request = json!({
@@ -340,7 +341,6 @@ impl CloudEdgeClient {
             {
                 request["workspace_root"] = json!(ws);
             }
-            let exec_principal = PrincipalContext::local_desktop();
             let send_fut =
                 client
                     .host
