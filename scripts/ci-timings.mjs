@@ -42,15 +42,57 @@ function* list(api, path, key) {
 
 function timing(api, run) {
   const path = `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`;
-  const active = [...list(api, path, 'jobs')].filter(job => job.conclusion !== 'skipped');
-  if (!active.length) throw new Error('No executed jobs in run ' + run.id);
+  const cancelled = run.conclusion === 'cancelled';
+  // A cancelled workflow can have empty, timestamped jobs that never got a runner.
+  const active = [...list(api, path, 'jobs')].filter(job => job.conclusion !== 'skipped'
+    && (!cancelled || (job.started_at && (job.runner_id || job.steps?.length))));
+  if (!active.length && !cancelled) throw new Error('No executed jobs in run ' + run.id);
   return active.map(job => {
     const start = Date.parse(job.started_at);
     const end = Date.parse(job.completed_at);
     if (!(end >= start)) throw new Error('Invalid job timestamps in run ' + run.id);
     const hit = job.steps?.find(step => step.name === 'Exact Cargo cache hit');
-    return { name: job.name, start, end, cargoCacheHit: hit ? hit.conclusion === 'success' : null };
+    return { name: job.name, start, end, steps: job.steps ?? [], cargoCacheHit: hit ? hit.conclusion === 'success' : null };
   });
+}
+
+function marketTiming(ci, market) {
+  if (!market.length) return null;
+  const last = jobs => Math.max(...jobs.map(job => job.end));
+  const result = { afterCiSeconds: Math.max(0, last(market) - last(ci)) / 1000 };
+  // Before the exporter became publish-only, GitHub recorded a single build step.
+  const fields = new Map([
+    ['Build agistack-host CLI and curated exporter', 'hostAndExporterSeconds'],
+    ['Build agistack-host CLI', 'hostSeconds'],
+    ['Build curated exporter', 'exporterSeconds'],
+    ['Generate and verify static market index', 'indexSeconds'],
+  ]);
+  for (const step of market.flatMap(job => job.steps)) {
+    const field = fields.get(step.name);
+    if (!field || step.conclusion !== 'success') continue;
+    const elapsed = Date.parse(step.completed_at) - Date.parse(step.started_at);
+    if (elapsed >= 0) result[field] = elapsed / 1000;
+  }
+  return result;
+}
+
+// Superseded heads can lose their PR association. Count by workflow run ID,
+// without assuming why the run was cancelled or applying the success limit.
+function cancelledCost(api, path) {
+  const ids = new Set();
+  let total = 0;
+  let excludedReruns = 0;
+  for (const run of list(api, path + '&status=cancelled', 'workflow_runs')) {
+    if (run.conclusion !== 'cancelled' || ids.has(run.id)) continue;
+    ids.add(run.id);
+    // Partial retries can include jobs inherited from an earlier attempt.
+    if (run.run_attempt > 1) {
+      excludedReruns++;
+      continue;
+    }
+    for (const job of timing(api, run)) total += job.end - job.start;
+  }
+  return { count: ids.size - excludedReruns, runnerMinutes: Number((total / 60000).toFixed(2)), excludedReruns };
 }
 
 function startDelay(run, jobs) {
@@ -92,10 +134,12 @@ export function report(options, api = github) {
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('--limit must be a positive integer');
   const since = utc(options.since);
   const until = utc(options.until, true);
+  if (options.cancelled && !(since && until)) throw new Error('--cancelled requires --since and --until');
   if (since && until && since > until) throw new Error('--since must precede --until');
   const range = since && until ? since + '..' + until : since ? '>=' + since : until && '<=' + until;
-  const ci = 'actions/workflows/ci.yml/runs?event=pull_request' + (range ? '&created=' + encodeURIComponent(range) : '');
-  const market = 'actions/workflows/plugin-market-index.yml/runs?event=pull_request&head_sha=';
+  const created = range ? '&created=' + encodeURIComponent(range) : '';
+  const ci = 'actions/workflows/ci.yml/runs?event=pull_request' + created;
+  const market = 'actions/workflows/plugin-market-index.yml/runs?event=pull_request';
   const pullNumber = pullLookup(api);
   const samples = [];
   const excluded = { ci: {}, market: {} };
@@ -109,7 +153,7 @@ export function report(options, api = github) {
     heads.add(run.head_sha);
     prs.add(pr);
     if (!successful(run, excluded.ci)) continue;
-    const [companion] = list(api, market + run.head_sha, 'workflow_runs');
+    const [companion] = list(api, market + '&head_sha=' + run.head_sha, 'workflow_runs');
     if (companion && !successful(companion, excluded.market)) continue;
     const ciJobs = timing(api, run);
     const marketJobs = companion ? timing(api, companion) : [];
@@ -121,6 +165,7 @@ export function report(options, api = github) {
       ciAttempt: run.run_attempt, marketAttempt: companion?.run_attempt ?? null,
       ciStartDelaySeconds: startDelay(run, ciJobs),
       marketStartDelaySeconds: startDelay(companion, marketJobs),
+      marketTiming: marketTiming(ciJobs, marketJobs),
       wallSeconds: span / 1000, runnerMinutes: Number((total / 60000).toFixed(2)),
       jobs: jobs.map(({ name, start, end, cargoCacheHit }) => ({
         name, seconds: (end - start) / 1000, cargoCacheHit,
@@ -128,20 +173,26 @@ export function report(options, api = github) {
     });
     if (samples.length === limit) break;
   }
-  return {
+  const result = {
     samples, excluded, all: summarize(samples),
     withMarket: summarize(samples.filter(s => s.market)),
     ciOnly: summarize(samples.filter(s => !s.market)),
   };
+  if (options.cancelled) {
+    result.cancelled = { ci: cancelledCost(api, ci), market: cancelledCost(api, market + created) };
+  }
+  return result;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({ options: {
-    since: { type: 'string' }, until: { type: 'string' }, limit: { type: 'string' }, help: { type: 'boolean' },
+    since: { type: 'string' }, until: { type: 'string' }, limit: { type: 'string' },
+    cancelled: { type: 'boolean' }, help: { type: 'boolean' },
   } });
   if (values.help) {
-    console.log('node scripts/ci-timings.mjs [--since UTC] [--until UTC] [--limit 10]');
+    console.log('node scripts/ci-timings.mjs [--since UTC] [--until UTC] [--limit 10] [--cancelled]');
     console.log('Elapsed time starts with the first job. Runner minutes sum executed jobs before billing adjustments.');
+    console.log('--cancelled requires --since and --until. It counts first-attempt cancellations by workflow creation time, regardless of --limit.');
   } else {
     console.log(JSON.stringify(report(values), null, 2));
   }
