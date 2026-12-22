@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Activity, CheckCircle2, Plus, Trash2 } from 'lucide-react';
 
 import { auditLine, exemptionReason } from './pluginAudit';
+import { marketIssueText, safeMarketText } from './marketIssues';
 import { healthMessage, marketIndexName, type PluginTranslate } from './pluginLabels';
 import { useI18n } from '@/i18n/localeRuntime';
 import type { TrustedPublisherDto } from '@/generated/TrustedPublisherDto';
@@ -185,14 +186,14 @@ export function PluginDiagnosticsTab({
                 ) : (
                   <>
                     {t('plugin.diag.indexInfo', { kind: indexKind(t, idx.kind), priority: idx.priority })} —{' '}
-                    <span className="mono">{idx.url}</span>
+                    <span className="mono">{safeMarketText(idx.url)}</span>
                   </>
                 )}
                 {idx.public_key && <span className="pill ok">{t('plugin.diag.signature')}</span>}
                 {check && (
                   <span
                     className={check.ok ? 'pill ok' : 'pill err'}
-                    title={check.ok ? healthMessage(t, check.message) : check.message}
+                    title={check.ok ? healthMessage(t, check.message) : marketIssueText(t, check.message) ?? safeMarketText(check.message)}
                     style={{ whiteSpace: 'normal' }}
                   >
                     {check.ok ? t('plugin.diag.healthy') : healthMessage(t, check.message)}

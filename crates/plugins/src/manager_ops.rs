@@ -399,7 +399,7 @@ impl PluginManager {
     pub async fn check_updates(
         &self,
         force_refresh: bool,
-    ) -> Vec<crate::fiber_bridge::PluginUpdateCandidate> {
+    ) -> Result<Vec<crate::fiber_bridge::PluginUpdateCandidate>, String> {
         let resp = self
             .search_market(&MarketSearchQuery {
                 installed_only: true,
@@ -494,7 +494,14 @@ impl PluginManager {
                 available_versions: item.versions.into_iter().map(|v| v.version).collect(),
             });
         }
-        out
+        // Keep updates supplied by healthy indexes, but never report an
+        // incomplete empty result as confirmation that everything is current.
+        if out.is_empty() {
+            if let Some(warning) = resp.warnings.into_iter().next() {
+                return Err(warning);
+            }
+        }
+        Ok(out)
     }
 
     pub fn list_exemptions(&self) -> Vec<CompatibilityExemption> {
@@ -624,11 +631,13 @@ impl PluginManager {
                     message: "embedded curated catalog ready".into(),
                 }),
                 MarketIndexKind::DshV1 | MarketIndexKind::DshHubApi => {
-                    let policy = agistack_net_guard::NetGuardPolicy::global()
-                        .with_timeout(std::time::Duration::from_secs(4))
-                        .with_connect_timeout(std::time::Duration::from_secs(4))
-                        .with_max_response_bytes(64 * 1024)
-                        .with_user_agent(format!("agistack-plugins/{}", env!("CARGO_PKG_VERSION")));
+                    let policy = agistack_net_guard::NetGuardPolicy::global_for(
+                        agistack_net_guard::NetworkPurpose::Market,
+                    )
+                    .with_timeout(std::time::Duration::from_secs(4))
+                    .with_connect_timeout(std::time::Duration::from_secs(4))
+                    .with_max_response_bytes(64 * 1024)
+                    .with_user_agent(format!("agistack-plugins/{}", env!("CARGO_PKG_VERSION")));
                     let guard = agistack_net_guard::ValidatedHttpClient::new(policy);
                     let (ok, message) = match guard.prepare_url(&idx.url).await {
                         Ok((client, url)) => match client.get(url).send().await {
@@ -636,9 +645,9 @@ impl PluginManager {
                                 (true, format!("HTTP {}", resp.status().as_u16()))
                             }
                             Ok(resp) => (false, format!("HTTP {}", resp.status().as_u16())),
-                            Err(err) => (false, format!("unreachable: {err}")),
+                            Err(_) => (false, crate::market::errors::unavailable(&idx.url)),
                         },
-                        Err(err) => (false, err.to_string()),
+                        Err(err) => (false, crate::market::errors::guard(&idx.url, err)),
                     };
                     index_checks.push(IndexHealthCheck {
                         id: idx.id,

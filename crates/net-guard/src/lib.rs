@@ -5,6 +5,11 @@
 //! (`resolve_to_addrs` + fail-closed fallback resolver), redirect blocking, proxy bypass
 //! prevention (`no_proxy`), and bounded streaming response readers.
 
+mod grants;
+pub use grants::{
+    dev_market_fake_dns_enabled, enable_dev_market_fake_dns, NetworkPurpose, SyntheticDnsGrants,
+};
+
 pub mod http;
 pub mod ip;
 pub mod policy;
@@ -52,6 +57,8 @@ pub struct NetGuardPolicy {
     pub user_agent: Option<String>,
     /// Optional exact HTTPS host for trusted 198.18.0.0/15 DNS proxies.
     pub synthetic_dns_host: Option<String>,
+    pub(crate) synthetic_dns_hosts: Vec<String>,
+    pub(crate) purpose: NetworkPurpose,
     /// Optional host allowlist (empty = unrestricted; non-empty = only matching hosts allowed).
     pub allowed_hosts: Vec<String>,
     /// Optional host blocklist (checked before allowlist; matching hosts are always denied).
@@ -94,6 +101,8 @@ impl NetGuardPolicy {
             allow_system_proxy: false,
             user_agent: None,
             synthetic_dns_host: None,
+            synthetic_dns_hosts: Vec::new(),
+            purpose: NetworkPurpose::General,
             allowed_hosts: Vec::new(),
             blocked_hosts: Vec::new(),
         }
@@ -309,7 +318,11 @@ fn validate_url_static_schemes(
 /// Used by the Settings UI policy tester to give immediate feedback without issuing
 /// any outbound HTTP requests.
 pub async fn evaluate_url_policy(raw_url: &str, policy: &NetGuardPolicy) -> PolicyTestOutcome {
-    let url = match validate_url_static_schemes(raw_url, &["http", "https", "ws", "wss"], policy) {
+    let schemes: &[&str] = match policy.purpose {
+        NetworkPurpose::Market | NetworkPurpose::WebFetch => &["http", "https"],
+        NetworkPurpose::General | NetworkPurpose::Mcp => &["http", "https", "ws", "wss"],
+    };
+    let url = match validate_url_static_schemes(raw_url, schemes, policy) {
         Ok(url) => url,
         Err(err) => {
             return PolicyTestOutcome {
@@ -319,7 +332,8 @@ pub async fn evaluate_url_policy(raw_url: &str, policy: &NetGuardPolicy) -> Poli
             };
         }
     };
-    if policy.is_unrestricted() || policy.allow_system_proxy {
+    let pinned_ws = policy.purpose == NetworkPurpose::Mcp && matches!(url.scheme(), "ws" | "wss");
+    if !pinned_ws && (policy.is_unrestricted() || policy.allow_system_proxy) {
         let resolved_addresses = match url.host() {
             Some(Host::Ipv4(v4)) => vec![v4.to_string()],
             Some(Host::Ipv6(v6)) => vec![v6.to_string()],
@@ -413,8 +427,12 @@ async fn resolve_validated_url(
 /// Return the exact domain eligible for a synthetic DNS grant, independent
 /// of a provider's separate permission to use loopback for local models.
 pub fn synthetic_dns_domain(url: &Url) -> Option<&str> {
+    scoped_domain(url, false)
+}
+
+fn scoped_domain(url: &Url, wss: bool) -> Option<&str> {
     let domain = url.domain()?;
-    if url.scheme() != "https"
+    if !(url.scheme() == "https" || (wss && url.scheme() == "wss"))
         || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -454,13 +472,14 @@ fn validate_dns_answer(
     }
     if !policy.allow_synthetic_dns
         && addrs.iter().all(|a| is_synthetic_ip(a.ip()))
-        && synthetic_dns_domain(url) == Some(domain)
+        && scoped_domain(url, policy.purpose == NetworkPurpose::Mcp) == Some(domain)
     {
-        return if policy
-            .synthetic_dns_host
-            .as_deref()
-            .is_some_and(|name| name.eq_ignore_ascii_case(domain))
-        {
+        let single = url.scheme() == "https"
+            && policy
+                .synthetic_dns_host
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(domain));
+        return if single || policy.synthetic_dns_hosts.iter().any(|host| host == domain) {
             Ok(())
         } else {
             Err(NetGuardError::SyntheticDns)
@@ -598,3 +617,6 @@ mod tests {
         assert!(target.addrs().iter().all(|a| a.ip().is_loopback()));
     }
 }
+
+#[cfg(test)]
+mod grants_tests;

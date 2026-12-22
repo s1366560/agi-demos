@@ -46,3 +46,21 @@ it('translates task progress and known stages while preserving identifiers, logs
   expect(screen.queryByText(/已生效/)).toBeNull();
   expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
 });
+
+it('explains network failures in plugin tasks and removes signed URL data', () => {
+  const task: PluginTaskDto = {
+    id: 'ptask-dns', kind: 'install', plugin_id: 'example.plugin', spec: 'example.plugin@2',
+    status: 'failed', progress: 12, stage: 'download',
+    lines: ['download: MARKET_DNS_FAILED: release-assets.githubusercontent.com (private details)'],
+    error: 'fetch https://example.org/file?private=data: MARKET_NETWORK_DENIED: example.org',
+    needs_restart: false, needs_reload: false, created_at_ms: 0, started_at_ms: 1, finished_at_ms: 9,
+  };
+  render(<PluginTasksTab tasks={[task]} pendingRestarts={[]} onCancelTask={vi.fn()} />);
+  const notice = screen.getByTestId('plugin-task-ptask-dns');
+  expect(notice).toHaveTextContent(/Network policy blocked.*example.org/);
+  expect(notice).toHaveTextContent(/DNS settings.*release-assets.githubusercontent.com/);
+  expect(notice).not.toHaveTextContent('private');
+  act(() => localeRuntime.setLocale('zh-CN'));
+  expect(notice).toHaveTextContent('网络策略已阻止插件市场访问');
+  expect(notice).toHaveTextContent('插件市场域名解析失败');
+});

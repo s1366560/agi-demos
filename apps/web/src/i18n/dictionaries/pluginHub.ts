@@ -1,4 +1,8 @@
 export const pluginHubEn = {
+  'plugin.market.fakeIp': 'The plugin market was blocked because DNS returned a Fake-IP. Check your proxy or add a market exception in Network security.',
+  'plugin.market.policy': 'Network policy blocked the plugin market. Check the host rules in Network security.',
+  'plugin.market.dns': 'Could not resolve the plugin market domain. Check your DNS settings.',
+  'plugin.market.unavailable': 'The plugin market is unavailable. Check the connection and try again.',
   'plugin.hub.title': 'Host · plugins',
   'plugin.hub.refreshing': 'Refreshing...',
   'plugin.hub.tasks': 'Tasks ({count})',
@@ -84,6 +88,10 @@ export const pluginHubEn = {
 } as const;
 
 export const pluginHubZh = {
+  'plugin.market.fakeIp': '代理返回了合成地址（Fake-IP），无法访问插件市场。请检查代理，或在网络安全设置中为插件市场添加例外。',
+  'plugin.market.policy': '网络策略已阻止插件市场访问。请在网络安全设置中检查主机规则。',
+  'plugin.market.dns': '插件市场域名解析失败，请检查 DNS 设置。',
+  'plugin.market.unavailable': '插件市场暂时不可用，请检查网络连接后重试。',
   'plugin.hub.title': '宿主 · 插件中心',
   'plugin.hub.refreshing': '正在刷新…',
   'plugin.hub.tasks': '任务（{count}）',

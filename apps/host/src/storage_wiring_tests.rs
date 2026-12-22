@@ -25,6 +25,7 @@ fn cloud_cli(bind: Option<&str>, data_dir_explicit: bool) -> HostCli {
         disable_external_plugins: false,
         seed_plugins_dir: None,
         local_market_dir: None,
+        dev_market_fake_dns: false,
         skip_default_plugins: true,
     }
 }

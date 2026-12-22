@@ -1,4 +1,5 @@
 //! The same DNS-pinned, bounded GET transport is used by the generator and installer.
+use crate::market::errors;
 use agistack_net_guard::{
     read_response_bytes_strict,
     reqwest::{self, header},
@@ -34,7 +35,7 @@ pub(crate) trait Fetch: Sync {
 pub(crate) struct Client(pub NetGuardPolicy);
 
 pub(crate) fn web_url(raw: &str, policy: &NetGuardPolicy) -> Result<Url, String> {
-    let url = validate_url_static(raw, policy).map_err(|e| e.to_string())?;
+    let url = validate_url_static(raw, policy).map_err(|e| errors::guard(raw, e))?;
     if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
         return Err("market URL must not contain credentials or fragment".into());
     }
@@ -91,6 +92,20 @@ pub(super) fn approved_cdn(origin: &Url, target: &Url) -> bool {
     })
 }
 
+fn artifact_redirect(origin: &Url, raw: &str, policy: &NetGuardPolicy) -> Result<Url, String> {
+    let target = Url::parse(raw).map_err(|_| "unsafe artifact redirect")?;
+    if !approved_cdn(origin, &target)
+        || !target.username().is_empty()
+        || target.password().is_some()
+        || target.fragment().is_some()
+    {
+        return Err("market request rejected HTTP redirect".into());
+    }
+    // The provider and CDN are trusted for this hop. Keep the policy denial
+    // actionable without ever displaying the signed URL.
+    web_url(raw, policy)
+}
+
 // Only retry idempotent archive GETs. Reuse the validated client and pinned
 // destination. Redirect, body, signature and digest checks stay outside the loop.
 async fn send_get(
@@ -127,7 +142,7 @@ impl Fetch for Client {
         let (http, target) = guard
             .prepare_url(url.as_str())
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| errors::guard(raw, e))?;
         let mut request = http.get(target).header(header::ACCEPT, accept);
         if let Some(value) = auth {
             if url.scheme() != "https" {
@@ -141,7 +156,7 @@ impl Fetch for Client {
         let archive = auth.is_none() && accept == "application/octet-stream";
         let mut reply = send_get(request, archive)
             .await
-            .map_err(|e| e.without_url().to_string())?;
+            .map_err(|_| errors::unavailable(raw))?;
         // Pin the CDN separately and omit the source credentials.
         if reply.status().is_redirection() {
             let redirect = reply
@@ -149,17 +164,14 @@ impl Fetch for Client {
                 .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok())
                 .ok_or("missing artifact redirect")?;
-            let cdn = web_url(redirect, &self.0).map_err(|_| "unsafe artifact redirect")?;
-            if !approved_cdn(&url, &cdn) {
-                return Err("market request rejected HTTP redirect".into());
-            }
+            let cdn = artifact_redirect(&url, redirect, &self.0)?;
             let (http, target) = guard
                 .prepare_url(cdn.as_str())
                 .await
-                .map_err(|_| "invalid release CDN")?;
+                .map_err(|e| errors::guard(cdn.as_str(), e))?;
             reply = send_get(http.get(target), archive)
                 .await
-                .map_err(|_| "release CDN request failed")?;
+                .map_err(|_| errors::unavailable(cdn.as_str()))?;
         }
         if reply.status().is_redirection() {
             return Err("market request rejected HTTP redirect".into());
@@ -177,7 +189,8 @@ impl Fetch for Client {
         }
         if !reply.status().is_success() {
             return Err(format!(
-                "market request failed with HTTP {}",
+                "{} HTTP {}",
+                errors::unavailable(reply.url().as_str()),
                 reply.status().as_u16()
             ));
         }
@@ -188,5 +201,36 @@ impl Fetch for Client {
             bytes,
             challenge: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_cdn_denial_names_only_the_blocked_host() {
+        let origin =
+            Url::parse("https://github.com/org/repo/releases/download/v1/a.agipkg").unwrap();
+        let mut policy = NetGuardPolicy::strict();
+        policy.allowed_hosts = vec!["github.com".into()];
+        let err = artifact_redirect(
+            &origin,
+            "https://release-assets.githubusercontent.com/asset?signature=private",
+            &policy,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("MARKET_NETWORK_DENIED: release-assets.githubusercontent.com "));
+        assert!(!err.contains("private"));
+        for raw in [
+            "https://other.example/asset?signature=private",
+            "https://user:private@release-assets.githubusercontent.com/asset",
+            "https://release-assets.githubusercontent.com/asset#private",
+        ] {
+            assert_eq!(
+                artifact_redirect(&origin, raw, &policy).unwrap_err(),
+                "market request rejected HTTP redirect"
+            );
+        }
     }
 }

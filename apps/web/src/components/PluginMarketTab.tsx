@@ -11,6 +11,7 @@ import {
 } from './PluginInstallReview';
 import { PluginMarketPacks, type PluginMarketPacksProps } from './PluginMarketPacks';
 import { PluginMarketSearch, type PluginMarketSearchProps } from './PluginMarketSearch';
+import { marketIssueText, safeMarketText } from './marketIssues';
 import { compatibilityLabel, marketWarning, pluginKindLabel, type PluginTranslate } from './pluginLabels';
 import { catalogDefault } from '@/i18n/dictionaries/pluginMarket';
 import { useI18n } from '@/i18n/localeRuntime';
@@ -183,7 +184,7 @@ export function PluginMarketTab({
       {(market?.warnings ?? []).length > 0 && (
         <div className="card" style={{ borderColor: 'var(--border-strong)' }}>
           {market?.warnings.map((w) => (
-            <div key={w} title={w} style={{ fontSize: 12, color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>
+            <div key={w} title={marketIssueText(t, w) ?? safeMarketText(w)} style={{ fontSize: 12, color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>
               {t('plugin.marketNotice', { warning: marketWarning(t, w) })}
             </div>
           ))}

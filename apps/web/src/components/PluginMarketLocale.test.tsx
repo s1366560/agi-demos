@@ -117,3 +117,20 @@ it('translates catalog and approval controls live while preserving metadata, spe
     spec: item.install_spec, accept_risk: true, expected_sha256: report.package_sha256,
   }));
 });
+
+it('localizes scoped network failures without exposing raw URLs in warnings or hover text', () => {
+  const warning = "index 'demo' unavailable: fetch https://example.org/index.json?private=sample: MARKET_SYNTHETIC_DNS_DENIED: example.org";
+  render(
+    <PluginMarketTab
+      market={{ items: [], categories: [], total: 0, page: 1, page_size: 24, warnings: [warning] }}
+      packs={[]} query="" category="all" sort="relevance" loading={false}
+      onQueryChange={vi.fn()} onCategoryChange={vi.fn()} onSortChange={vi.fn()}
+      onSearch={vi.fn()} onPlanInstall={vi.fn()} onBatchInstall={vi.fn()}
+      onInspect={vi.fn()} onInstall={vi.fn()} onUpdate={vi.fn()}
+    />,
+  );
+  expect(screen.getByText(/Fake-IP.*example.org/)).toBeVisible();
+  expect(document.body.innerHTML).not.toContain('private=sample');
+  act(() => localeRuntime.setLocale('zh-CN'));
+  expect(screen.getByText(/网络安全.*example.org/)).toBeVisible();
+});

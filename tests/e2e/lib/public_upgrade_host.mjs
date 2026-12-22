@@ -8,7 +8,7 @@ import { sha256 } from './public_market.mjs';
 
 const plugins = '/api/v1/plugins';
 const leases = '/api/v1/ui/leases';
-const networkFailure = /error sending request|plugin or package path not found|failed to download/;
+const networkFailure = /MARKET_DNS_FAILED|MARKET_UNAVAILABLE(?!: \S+ HTTP 4\d\d)|error sending request|failed to download/;
 
 // Only approve the exact changes between the pinned public baselines
 // and the new releases. A different permission set needs a fresh review.
