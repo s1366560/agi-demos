@@ -229,8 +229,10 @@ impl Account {
                 let allow = cmd.action == "approve";
                 if allow {
                     if let Some(details) = &j.task.approval {
+                        let peer_pending =
+                            details.kind == BotApprovalKind::Peer && j.pending_peer.is_some();
                         check(
-                            details.target == j.task.target
+                            (details.target == j.task.target || peer_pending)
                                 && details.kind != BotApprovalKind::Unknown,
                             "unsupported approval",
                         )?;
@@ -259,7 +261,9 @@ impl Account {
                 }
                 j.audit
                     .push(json!({"approval":j.task.approval_id,"allowed":allow,"at":now()}));
-                if j.task.changes.is_some() {
+                if a.resolve_private_peer_approval(&mut j, allow)? {
+                    // Resolved Private Bot outbound peer proposal.
+                } else if j.task.changes.is_some() {
                     if allow {
                         j.set(BotState::Running, j.phase.clone())
                     } else {

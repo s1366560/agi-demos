@@ -93,6 +93,9 @@ required = [
     "route:register:/rooms",
     "route:register:/messages",
     "route:register:/control",
+    "route:register:/bootstrap",
+    "route:register:/sections",
+    "route:register:/privacy/release",
 ]
 optional = []
 
@@ -360,6 +363,30 @@ path = "/control"
 auth = "required"
 permission = "agistack.bot:use"
 description = "Bot /control"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/bootstrap"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /bootstrap"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/sections"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /sections"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/privacy/release"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /privacy/release"
 
 [settings]
 scope = "tenant"

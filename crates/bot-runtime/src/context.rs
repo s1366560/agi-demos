@@ -173,7 +173,7 @@ impl Job {
         if self.task.memory_receipt.is_some() {
             return Err("Keep memory changes separate from requests to share information".into());
         }
-        if !self.context.guarded && item.get("excerpts").is_none() {
+        if !self.context.guarded && !self.is_strictly_guarded() && item.get("excerpts").is_none() {
             return item["objective"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty() && s.len() <= 65536)
@@ -295,7 +295,10 @@ impl Account {
         let isolated = j.task.memory_receipt.is_some() || j.check_prior_work();
         j.phase != Phase::Observe
             && self.targets(j).is_empty()
-            && (isolated || tools.is_empty() && self.active_context(j).is_empty())
+            && (isolated
+                || (tools.is_empty()
+                    && self.active_context(j).is_empty()
+                    && !self.offers_team_action(j)))
     }
 
     pub(crate) fn assemble_context(
@@ -328,18 +331,14 @@ impl Account {
             })
             .collect::<Vec<_>>();
         let tools=tools.iter().map(|t|json!({"name":t["name"],"description":t["description"],"parameters":t["parameters"]})).collect::<Vec<_>>();
-        let direct = !observe && targets.is_empty() && tools.is_empty() && tasks.is_empty();
+        let direct = !observe
+            && targets.is_empty()
+            && tools.is_empty()
+            && tasks.is_empty()
+            && !self.offers_team_action(j);
         let memories = self.memory_for(j);
-        let guarded = j.task.memory_receipt.is_some()
-            || !b.instructions.is_empty()
-            || !b.skills.is_empty()
-            || !history.is_empty()
-            || !memories.is_empty()
-            || !reference.is_empty()
-            || !tasks.is_empty()
-            || !j.input.is_empty()
-            || !j.reviews.is_empty()
-            || j.depth != 0;
+        let has_history = !history.is_empty();
+        let guarded = j.is_strictly_guarded();
         let generation = j.context.generation()?;
         let (instruction, base) = policy.unwrap_or_else(|| {
             (
@@ -351,7 +350,8 @@ impl Account {
         let (version, mut system, mut tool) = if recovery {
             templates::recovery()
         } else {
-            let (version, system) = templates::select(j, direct, guarded, generation, &instruction);
+            let (version, system) =
+                templates::select(j, direct, guarded, has_history, generation, &instruction);
             (
                 version,
                 system,
@@ -381,6 +381,7 @@ impl Account {
             history::offer_read(j, &mut tool);
         }
         j.restrict_decision(&mut tool, !tasks.is_empty());
+        self.restrict_team_action(j, &mut tool);
         if !recovery && repository::eligible(j, &tools) {
             repository::offer(&mut system, &mut tool);
         }
@@ -412,7 +413,7 @@ impl Account {
         let required_count = required_history.len();
         let fixed_updates = updates.len();
         let mut ctx = json!({
-            "identity":{"name":b.name,"purpose":b.description,"role":b.role,"instructions":b.instructions,"skills":b.skills,"memory":[]},
+            "identity":{"name":b.name,"purpose":b.description,"role":b.role,"instructions":b.instructions,"skills":b.skills,"memory":[],"is_main":b.is_main==Some(true),"private":b.private==Some(true)},
             "request":j.task.objective,"request_source":if j.depth>0 {"delegation"}else if j.task.routine_id.is_some() {"routine"}else{"user"},
             "message_id":j.context.origin,"requirements":requirements,"revision":j.context.revision,"mentions":j.mentions,
             "updates":updates,"history":required_history,"active_tasks":[],"targets":targets,"tools":tools,

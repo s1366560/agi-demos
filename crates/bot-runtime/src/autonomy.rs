@@ -36,6 +36,7 @@ impl Account {
                     other.id != b.id
                         && !other.archived
                         && !other.disabled
+                        && other.private != Some(true)
                         && room.is_none_or(|id| {
                             self.rooms.get(id).is_some_and(|r| {
                                 !r.archived

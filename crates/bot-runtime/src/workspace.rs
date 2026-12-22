@@ -362,6 +362,19 @@ impl Runtime {
                 candidates.extend(self.managed_workspace(c, &live.workspace).await);
             }
         }
+        let protected = self.protected_canonical_workspaces(c, a).await;
+        if !protected.is_empty() {
+            candidates.retain(|candidate| {
+                let candidate_path = candidate
+                    .folder()
+                    .map(|f| f.path.as_str())
+                    .or_else(|| candidate.directory())
+                    .unwrap_or_default();
+                !protected
+                    .iter()
+                    .any(|ws| privacy::paths_overlap(candidate_path, ws))
+            });
+        }
         candidates.sort_by_key(|v| !v.current);
         candidates
     }

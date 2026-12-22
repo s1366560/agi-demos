@@ -86,6 +86,16 @@ impl Runtime {
                 account.approvals.remove(&b.id).unwrap_or_default(),
             )
         };
+        let is_private = b.private.or_else(|| old.as_ref().and_then(|v| v.private)) == Some(true);
+        if is_private {
+            if b.autonomous == Some(true)
+                || (b.autonomous.is_none()
+                    && old.as_ref().is_some_and(|v| v.autonomous == Some(true)))
+            {
+                return Err("Private Bot cannot run in autonomous mode".into());
+            }
+            b.autonomous = Some(false);
+        }
         // Unversioned clients editing an existing definition must not change its mode.
         // Explicit v1 tool lists and the trusted define_bound API remain custom policies.
         let implicit = supplied.is_none()

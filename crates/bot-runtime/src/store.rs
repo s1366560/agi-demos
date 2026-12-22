@@ -213,7 +213,11 @@ impl Store {
                     ..Default::default()
                 },
             )),
-            Some((rev, body)) => Ok((rev, serde_json::from_str(&body).map_err(sql)?)),
+            Some((rev, body)) => {
+                let mut account: Account = serde_json::from_str(&body).map_err(sql)?;
+                account.clean_sections();
+                Ok((rev, account))
+            }
         }
     }
     pub(crate) async fn read(&self, key: &Owner) -> Result<Account> {

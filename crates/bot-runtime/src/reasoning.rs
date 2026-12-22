@@ -43,6 +43,9 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
     let artifact = d["artifact"]["kind"].as_str().filter(|kind| {
         action == "answer" && allows_artifact(j) && matches!(*kind, "page" | "file")
     });
+    let team_op = (action == "team_action")
+        .then(|| d["team_action"]["op"].as_str())
+        .flatten();
     json!({
         "action":action,"at":now(),"usage":used,
         "input_tokens":response["input_tokens"].as_u64(),
@@ -50,7 +53,7 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
         "checked":d["verified"].as_bool(),"announce":d["announce"].as_bool(),
         "verification_present":d["verification"].as_str().is_some_and(|s|!s.trim().is_empty()),
         "reminder_permission":d["reminder_permission"].as_str().filter(|s|matches!(*s,"conflict"|"allowed")),
-        "tool":tool,"related":related,"reply_to_question":reply,"artifact_kind":artifact,"observe":j.phase==Phase::Observe,
+        "tool":tool,"related":related,"reply_to_question":reply,"artifact_kind":artifact,"team_op":team_op,"observe":j.phase==Phase::Observe,
     })
 }
 
@@ -150,8 +153,12 @@ impl Account {
         }
         targets.retain(|t| {
             !j.trail.contains(t)
-                && t.strip_prefix("bot:")
-                    .is_none_or(|id| id != j.task.bot_id && self.active(id).is_ok())
+                && t.strip_prefix("bot:").is_none_or(|id| {
+                    id != j.task.bot_id
+                        && self
+                            .active(id)
+                            .is_ok_and(|other| other.private != Some(true))
+                })
         });
         targets.sort();
         targets.dedup();
@@ -266,7 +273,7 @@ impl Account {
         {
             return Err("delegation budget exceeded".into());
         }
-        let mut children = vec![];
+        let mut planned = vec![];
         let mut seen = std::collections::BTreeSet::new();
         for item in assignments {
             let target = item["target"].as_str().ok_or("missing target")?;
@@ -277,17 +284,55 @@ impl Account {
             if !allowed.iter().any(|t| t == target) {
                 return Err("target not granted or cycle".into());
             }
-            let child = self.prepare_assignment(
+            let choose_workspace = item["choose_workspace"] == true;
+            // Validate child preparation before gating or dispatching.
+            let _ = self.prepare_assignment(
                 j,
                 target,
-                objective,
-                (item["choose_workspace"] != true).then_some(j),
+                objective.clone(),
+                (!choose_workspace).then_some(j),
             )?;
             let required = item["required"] != false
                 || target
                     .strip_prefix("bot:")
                     .is_some_and(|id| j.mentions.iter().any(|m| m == id));
-            children.push((child, required))
+            planned.push((target.to_owned(), objective, required, choose_workspace));
+        }
+        if j.is_private() {
+            return self.pause_private_peer_delegate(j, d, planned);
+        }
+        self.dispatch_planned_delegation(j, d, planned)
+    }
+
+    pub(super) fn dispatch_delegation(&mut self, j: &mut Job, proposal: &Value) -> Result<()> {
+        let assignments = proposal["assignments"]
+            .as_array()
+            .ok_or("missing assignments")?;
+        let mut planned = Vec::with_capacity(assignments.len());
+        for item in assignments {
+            let target = item["target"].as_str().ok_or("missing target")?.to_owned();
+            let objective = item["objective"]
+                .as_str()
+                .ok_or("missing objective")?
+                .to_owned();
+            let required = item["required"].as_bool().unwrap_or(true);
+            let choose_workspace = item["choose_workspace"].as_bool().unwrap_or(false);
+            planned.push((target, objective, required, choose_workspace));
+        }
+        self.dispatch_planned_delegation(j, proposal, planned)
+    }
+
+    fn dispatch_planned_delegation(
+        &mut self,
+        j: &mut Job,
+        d: &Value,
+        planned: Vec<(String, String, bool, bool)>,
+    ) -> Result<()> {
+        let mut children = Vec::with_capacity(planned.len());
+        for (target, objective, required, choose_workspace) in planned {
+            let child =
+                self.prepare_assignment(j, &target, objective, (!choose_workspace).then_some(j))?;
+            children.push((child, required));
         }
         j.plan_reports(d, children.len());
         j.audit.push(json!({"action":"review_plan","at":now(),"report_first":j.report_first,
@@ -371,8 +416,9 @@ impl Account {
                 })
         };
         let external = name.starts_with("mcp__") || name == "bash" && j.config.allow_network;
+        let private_external = j.is_private() && external;
         let allowed = read
-            || !(j.tainted_for_tool() || external && j.context.guarded)
+            || !(j.tainted_for_tool() || external && j.context.guarded || private_external)
                 && pinned
                 && j.config.preapproved.iter().any(|x| x == name)
                 && (j.autonomous() || live.preapproved.iter().any(|x| x == name));
@@ -393,7 +439,7 @@ impl Account {
         }
         Ok(())
     }
-    fn announce_step(&mut self, j: &mut Job, d: &Value) {
+    pub(super) fn announce_step(&mut self, j: &mut Job, d: &Value) {
         let announce = d["announce"].as_bool().unwrap_or(j.steps == 1);
         self.progress(j, d["text"].as_str().unwrap_or_default(), announce);
     }
@@ -448,7 +494,8 @@ impl Account {
                 | "read_material"
                 | "schedule"
                 | "propose_memory"
-                | "select_workspace"),
+                | "select_workspace"
+                | "team_action"),
             ) => a,
             _ => {
                 j.audit
@@ -606,6 +653,7 @@ impl Account {
             "fail" => self.finish_decision_failure(j, text),
             "delegate" | "message" => self.delegate(j, d)?,
             "tool" => self.tool(j, d, tools)?,
+            "team_action" => self.team_action(j, d)?,
             "append" | "status" | "cancel" => self.route_control(j, action, d)?,
             _ => return Err("invalid or unverified decision".into()),
         }

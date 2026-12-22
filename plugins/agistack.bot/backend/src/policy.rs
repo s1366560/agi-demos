@@ -93,4 +93,40 @@ mod tests {
             assert_eq!(actions.contains(&json!("tool")), !observe && !direct);
         }
     }
+
+    #[test]
+    fn team_action_is_in_main_decision_contract_and_prompt_fits_budget() {
+        let reply = process(
+            "bot.execute",
+            json!({"observe": false, "direct": false, "report": false}),
+        )
+        .unwrap();
+        let system = reply[0].as_str().unwrap();
+        assert!(
+            system.len() <= 4096,
+            "system prompt exceeded 4096 bytes: {}",
+            system.len()
+        );
+        let actions = reply[1]["parameters"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(actions.contains(&json!("team_action")));
+        assert!(reply[1]["parameters"]["properties"]
+            .get("team_action")
+            .is_some());
+        assert_eq!(reply[1], contract(false, false));
+
+        for (observe, direct) in [(true, false), (false, true)] {
+            let other = process(
+                "bot.execute",
+                json!({"observe": observe, "direct": direct, "report": false}),
+            )
+            .unwrap();
+            assert!(other[0].as_str().unwrap().len() <= 4096);
+            let other_actions = other[1]["parameters"]["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap();
+            assert!(!other_actions.contains(&json!("team_action")));
+        }
+    }
 }

@@ -16,6 +16,14 @@ pub(super) struct MemoryBook {
     manual_version: u32,
 }
 
+impl MemoryBook {
+    pub(super) fn pending_entries(&self) -> impl Iterator<Item = &BotMemory> {
+        self.entries
+            .iter()
+            .filter(|e| e.state == BotMemoryStatus::Pending)
+    }
+}
+
 fn private_job(j: &Job) -> bool {
     !j.once_workspace
         && j.depth == 0

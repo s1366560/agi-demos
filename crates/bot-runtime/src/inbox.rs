@@ -104,21 +104,35 @@ impl Runtime {
         b.timeout_seconds = 0;
         b.context_tokens = limit(b.context_tokens, 16000, 1024, 128000);
         b.token_budget = 0;
+        let (candidate_canon, resolved_ws) = self
+            .resolve_account_workspaces(
+                Some(caller),
+                key,
+                &b.workspace,
+                b.private == Some(true),
+                (!b.id.is_empty()).then_some(b.id.as_str()),
+            )
+            .await?;
         let result = self
             .store
             .update(key, |a| {
                 let mut b = b.clone();
-                if b.id.is_empty() {
+                let old = if b.id.is_empty() {
                     b.id = id();
-                    b.version = 0
+                    b.version = 0;
+                    None
                 } else {
-                    let old = a.bots.get(&b.id).ok_or("unknown bot")?;
-                    check(old.version == b.version, "version conflict")?;
-                }
-                let moved = a
-                    .bots
-                    .get(&b.id)
-                    .is_some_and(|old| old.workspace != b.workspace);
+                    let prev = a.bots.get(&b.id).ok_or("unknown bot")?.clone();
+                    check(prev.version == b.version, "version conflict")?;
+                    Some(prev)
+                };
+                a.validate_bot_identity(&mut b, old.as_ref())?;
+                a.validate_private_bot(&mut b, old.as_ref())?;
+                a.check_bot_workspace_isolation(&b, &candidate_canon, &resolved_ws)?;
+                a.sync_model_blocked_on_save(&mut b, old.as_ref());
+                let moved = old
+                    .as_ref()
+                    .is_some_and(|prev| prev.workspace != b.workspace);
                 let pinned = a.approvals.entry(b.id.clone()).or_default();
                 pinned.retain(|tool, _| {
                     b.preapproved.contains(tool) && (!moved || tool.starts_with("mcp__"))
@@ -127,13 +141,16 @@ impl Runtime {
                 b.version += 1;
                 let revoked = b.disabled || b.archived;
                 a.sync_definition_memory(&mut b)?;
+                a.sync_private_archive(&b, old.as_ref(), &candidate_canon);
                 a.bots.insert(b.id.clone(), b.clone());
+                a.clean_sections();
+                let saved = a.bots[&b.id].clone();
                 a.tick();
                 if revoked {
                     let ids = a
                         .jobs
                         .iter()
-                        .filter(|(_, j)| j.task.bot_id == b.id && !j.task.state.terminal())
+                        .filter(|(_, j)| j.task.bot_id == saved.id && !j.task.state.terminal())
                         .map(|(k, _)| k.clone())
                         .collect::<Vec<_>>();
                     for task in ids {
@@ -141,16 +158,49 @@ impl Runtime {
                     }
                 }
                 a.cancel_revoked();
-                if b.version == 1 && !revoked && b.introduce == Some(true) {
-                    a.queue_introduction(&b, caller);
+                if saved.version == 1 && !revoked && saved.introduce == Some(true) {
+                    a.queue_introduction(&saved, caller);
                 }
-                Ok(b)
+                Ok(saved)
             })
             .await?;
         self.notify.notify_one();
         Ok(result)
     }
     pub async fn room(&self, key: &Owner, r: BotRoom) -> Result<BotRoom> {
+        self.save_room(
+            &Caller {
+                owner: key.clone(),
+                auth: Value::Null,
+            },
+            r,
+        )
+        .await
+    }
+    pub async fn save_room(&self, caller: &Caller, mut r: BotRoom) -> Result<BotRoom> {
+        let key = &caller.owner;
+        if let Some(ws) = r.workspace.as_deref() {
+            let trimmed = ws.trim();
+            r.workspace = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
+        let room_ws = r.workspace.as_deref().unwrap_or_default();
+        if !room_ws.is_empty() {
+            let workspace = Path::new(room_ws);
+            check(
+                !room_ws.contains('\0')
+                    && workspace.components().all(|part| match part {
+                        Component::Normal(_) | Component::CurDir => true,
+                        Component::ParentDir => false,
+                        Component::RootDir | Component::Prefix(_) => {
+                            workspace.is_absolute() && workspace.parent().is_some()
+                        }
+                    }),
+                "invalid workspace",
+            )?;
+        }
+        let (candidate_canon, resolved_ws) = self
+            .resolve_account_workspaces(Some(caller), key, room_ws, false, None)
+            .await?;
         self.store
             .update(key, |a| {
                 let mut r = r.clone();
@@ -176,11 +226,15 @@ impl Runtime {
                 for member in &r.members {
                     a.active(member)?;
                 }
+                a.validate_room_members_privacy(&r)?;
+                a.check_room_workspace_isolation(&r, &candidate_canon, &resolved_ws)?;
                 r.version += 1;
                 a.rooms.insert(r.id.clone(), r.clone());
+                a.clean_sections();
+                let saved = a.rooms[&r.id].clone();
                 a.tick();
                 a.cancel_revoked();
-                Ok(r)
+                Ok(saved)
             })
             .await
     }
@@ -243,7 +297,8 @@ impl Runtime {
                 )?;
                 check(
                     mentions.iter().all(|id| {
-                        a.active(id).is_ok()
+                        a.active(id)
+                            .is_ok_and(|other| other.private != Some(true) || id == owner)
                             && if kind == "room" {
                                 members.contains(id)
                             } else {

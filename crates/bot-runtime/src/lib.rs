@@ -9,6 +9,7 @@ mod event_inbox;
 mod failure;
 mod history;
 mod inbox;
+mod inbox_view;
 mod legacy;
 mod library;
 mod memory;
@@ -16,6 +17,7 @@ mod metering;
 mod mission;
 mod onboarding;
 mod permissions;
+pub mod privacy;
 mod publication;
 pub use agistack_runtime::ExecutionBinding;
 pub use publication::Publication;
@@ -24,7 +26,9 @@ mod reasoning;
 mod recovery;
 mod repository;
 mod review;
+mod roles;
 mod routines;
+mod sections;
 mod steering;
 mod store;
 mod templates;
@@ -137,6 +141,18 @@ pub trait Ports: Send + Sync {
     /// Best-effort invalidation only. All messages remain recoverable by cursor.
     async fn changed(&self, _caller: &Caller, _revision: i64) {}
 
+    /// Resolve a workspace path to its canonical host path for privacy overlap checks.
+    async fn resolve_folder(&self, caller: &Caller, path: &str) -> Option<String> {
+        let reply = self
+            .request(caller, "tools.catalog", json!({"workspace": path}))
+            .await
+            .ok()?;
+        reply["root"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+    }
+
     async fn request(&self, caller: &Caller, topic: &str, input: Value) -> Result<Value>;
 }
 
@@ -177,6 +193,10 @@ struct Account {
     unread: Option<store::Unread>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     missions: BTreeMap<String, BotMissionLedger>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sections: Vec<BotSection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    private_archives: Vec<BotPrivateArchive>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct BridgeOwner {
@@ -270,6 +290,8 @@ struct Job {
     coordinator_inbox: Vec<BotDomainEvent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     seen_event_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_peer: Option<Value>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 enum Phase {
@@ -353,9 +375,19 @@ impl Runtime {
                 ..Default::default()
             });
         }
+        let inbox = a.project_inbox();
+        let unread_by_conversation = a
+            .unread
+            .as_ref()
+            .map(|u| u.by_conversation(&a))
+            .unwrap_or_default();
         let mut snap = BotSnapshot {
             activity_reads: Some(a.activity_reads),
+            sections: Some(a.sections),
+            inbox: Some(inbox),
+            unread_by_conversation: Some(unread_by_conversation),
             missions: (!a.missions.is_empty()).then_some(a.missions),
+            private_archives: Some(a.private_archives),
             has_more: None,
             revision: a.seq,
             bots: a.bots.into_values().collect(),
@@ -559,6 +591,7 @@ impl Job {
         self.fence.clear();
         if s != BotState::WaitingApproval {
             self.task.approval = None;
+            self.pending_peer = None;
         } else if let Phase::Tool(call) = &self.phase {
             let file = self.task.changes.is_some();
             self.task.approval = Some(BotApproval {
@@ -644,6 +677,7 @@ impl Job {
             acp_selection: None,
             coordinator_inbox: vec![],
             seen_event_keys: vec![],
+            pending_peer: None,
         }
     }
 }
