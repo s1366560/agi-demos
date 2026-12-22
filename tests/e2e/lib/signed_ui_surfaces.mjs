@@ -172,4 +172,32 @@ export async function checkSettingsSurfaces(page) {
     guest.getByText('Progressive Skills',{exact:false}).first());
   await modal.getByTestId('settings-cat-section:agistack.cloud-edge').click();
   await checkGuest(modal, 'agistack.cloud-edge', guest => guest.getByTestId('edge-refresh'));
+
+  // Hold the write at the browser boundary. The host must keep the settings
+  // frame alive through both a section change and an attempt to close it.
+  const edge = modal.frameLocator(guestSelector('agistack.cloud-edge'));
+  const endpoint = '**/api/v1/p/agistack.cloud-edge/cloud/connect*';
+  const release = Promise.withResolvers();
+  const cloudUrl = 'https://cloud.invalid';
+  const respond = async route => {
+    await release.promise;
+    await route.fulfill({ json: { connected: true, cloud_url: cloudUrl } });
+  };
+  await page.route(endpoint, respond);
+  try {
+    await edge.getByTestId('edge-url').fill(cloudUrl);
+    await edge.getByTestId('edge-token').fill('synthetic');
+    await Promise.all([page.waitForRequest(endpoint), edge.getByTestId('edge-connect').click()]);
+    const refresh = edge.getByTestId('edge-refresh');
+    assert.equal(await refresh.isDisabled(), true);
+    await modal.getByTestId('settings-cat-models').click();
+    assert.equal(await refresh.isVisible(), true, 'cannot switch sections during a connection change');
+    await modal.getByTestId('settings-close-btn').click();
+    assert.equal(await refresh.isVisible(), true, 'cannot close settings during a connection change');
+    release.resolve();
+    await edge.locator('[data-testid="edge-refresh"]:enabled').waitFor();
+  } finally {
+    release.resolve();
+    await page.unroute(endpoint, respond);
+  }
 }

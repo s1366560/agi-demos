@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ClientPluginViewProps, PluginSettingsViewProps, PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CloudEdgeSettingsView, DevicesAndTasksView, ExecutionTargetSelector } from './client';
@@ -199,6 +199,51 @@ it('requires an explicit secure endpoint and clears the token before an uncertai
   expect(token).toHaveValue('');
   expect(button).toBeDisabled();
 });
+
+for (const outcome of ['success', 'failure']) {
+  it.each(['connect', 'disconnect', 'dispatch'])(
+    'publishes a busy close guard during %s and releases it on ' + outcome,
+    async operation => {
+      const endpoint = 'https://example.test';
+      let finish!: () => void;
+      const pending = new Promise<void>(resolve => { finish = resolve; });
+      const write = vi.fn(async () => {
+        await pending;
+        if (outcome === 'failure') throw Error('Unconfirmed update');
+        return { ...bound, connected: operation !== 'disconnect', cloud_url: operation === 'connect' ? endpoint : null };
+      });
+      const { settings } = fixture(url => url === '/cloud/status'
+        ? { ...bound, connected: operation !== 'connect' }
+        : write());
+      const sdk = { ...settings.sdk, settings: { get: async () => ({}), update: write } };
+      // Isolated editors send a snapshot on registration. The host cannot call
+      // the original function when the user attempts to leave.
+      let mayClose = true;
+      const registerCloseGuard = (guard: () => boolean) => {
+        mayClose = guard();
+        return () => { mayClose = true; };
+      };
+      render(<CloudEdgeSettingsView {...settings} sdk={sdk} registerCloseGuard={registerCloseGuard} />);
+      await screen.findByTestId('edge-status');
+      expect(mayClose).toBe(true);
+      if (operation === 'connect') {
+        fireEvent.change(screen.getByTestId('edge-url'), { target: { value: endpoint } });
+        fireEvent.change(screen.getByTestId('edge-token'), { target: { value: 'synthetic' } });
+        fireEvent.click(screen.getByTestId('edge-connect'));
+      } else if (operation === 'disconnect') {
+        fireEvent.click(screen.getByTestId('edge-disconnect'));
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Disconnect' }));
+      } else {
+        fireEvent.click(screen.getByRole('checkbox'));
+      }
+      expect(write).toHaveBeenCalledOnce();
+      expect(mayClose).toBe(false);
+      await act(async () => finish());
+      expect(mayClose).toBe(true);
+      expect(Boolean(screen.queryByRole('alert'))).toBe(outcome === 'failure');
+    },
+  );
+}
 
 it('routes the linked desktop through Cloud only when the explicit device option is chosen', async () => {
   const { sdk, fetch } = fixture((url, init) => {
