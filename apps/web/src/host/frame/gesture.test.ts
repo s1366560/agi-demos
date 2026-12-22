@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { connectFrame } from './bridge';
 import { frameGestures } from './gesture';
+import { openChatLink } from './chatLinks';
 
 function setup(channel='agent-sidebar') {
   vi.useFakeTimers();
@@ -21,8 +22,33 @@ function setup(channel='agent-sidebar') {
 
 afterEach(()=>{
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   document.querySelectorAll('iframe').forEach(frame=>frame.remove());
+});
+
+it('defers chat links until the initiating agent frame has focus',()=>{
+  const {request,endpoint,frame}=setup('agent');
+  request('externalLink');
+  expect(endpoint).not.toHaveBeenCalled();
+  frame.focus();
+  vi.advanceTimersByTime(60);
+  expect(endpoint).toHaveBeenCalledWith('externalLink',[],true);
+});
+
+it('opens absolute web links without a referrer or opener and rejects other destinations',()=>{
+  const open=vi.spyOn(window,'open').mockReturnValue(null);
+  for (const href of [null,{},'','/relative','#section','//example.org','http://','file:///test',
+    'data:text/plain,example','javascript:void(0)','https://user@example.org','https://example.org/\n']) {
+    openChatLink(href);
+  }
+  expect(open).not.toHaveBeenCalled();
+  openChatLink('https://example.org/guide?q=a#b');
+  openChatLink('http://example.org/');
+  expect(open.mock.calls).toEqual([
+    ['https://example.org/guide?q=a#b','_blank','noopener,noreferrer'],
+    ['http://example.org/','_blank','noopener,noreferrer'],
+  ]);
 });
 
 it('reveals a measured composer popup only after focus and never after the following close',()=>{

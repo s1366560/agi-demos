@@ -5,6 +5,7 @@ import { draftWorkspace,restoreWorkspace } from '@/plugins/packages/WorkspaceSna
 import { restoreStage } from '../restoreStage';
 import { guestPage } from './guestPage';
 import { agentAnchors } from './agentAnchors';
+import { bindChatLinks } from './chatLinks';
 import type { AgentState,SessionList,Timeline } from './agentSurface';
 import type { GuestEnvironment,GuestExtension } from './channel';
 import type { guestAgentTransport } from './agentTransportGuest';
@@ -168,6 +169,7 @@ export function agentGuest(env:GuestEnvironment, transport?:ReturnType<typeof gu
     const {timeline,active,sidebar,rightbar,canRight,canBottom,plan,workspaceInfo,workspaceRevision,
       skillsRevision,mode,todoCount,pendingApproval}=state();
     useLayoutEffect(()=>plugin.useTimelinePreferences.setState(timeline),[timeline]);
+    useLayoutEffect(()=>bindChatLinks(href=>send('externalLink',href)),[]);
     const ports:AgentPorts={...common,workspace:workspaceInfo===undefined?undefined:workspace,workspaceRevision,
       skillsRevision,mode,todoCount,pendingApproval,changeMode:plan?changeMode:undefined,applyDraftMode:plan?applyDraftMode:undefined};
     return <RecoveryProvider value={recovery}><Ports value={ports}><Provider sdk={sdk} hostRuntime={runtime}>

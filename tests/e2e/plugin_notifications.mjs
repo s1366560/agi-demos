@@ -408,9 +408,13 @@ test('Chrome handles session proposals and plugin recommendations in the host co
   const page = await browser.newPage({ viewport: { width: 1280, height: 920 } });
   const origin = new URL(host.url).origin;
   const install = '/api/v1/plugins/install';
-  await page.route('**/*', route => {
+  const guide = 'https://docs.example.invalid/guide?topic=sessions';
+  // A popup's first navigation is only intercepted at the context level.
+  await page.context().route('**/*', route => {
     const request = route.request();
     const url = new URL(request.url());
+    if (url.href === guide && request.isNavigationRequest())
+      return route.fulfill({ contentType: 'text/html', body: '<h1>Local guide fixture</h1>' });
     if (url.origin !== origin) return route.abort();
     if ([install, '/api/v1/plugins/inspect'].includes(url.pathname) && request.postDataJSON()?.spec !== source)
       return route.abort();
@@ -422,7 +426,8 @@ test('Chrome handles session proposals and plugin recommendations in the host co
 
   const session = api + '/sessions/' + B;
   async function invoke(id, name, args) {
-    mock.enqueueTurns([{ toolCalls: [{ id, name, arguments: args }] }, { text: 'Proposed ' + id }]);
+    const text = 'Proposed ' + id + (id === 'approve' ? ' [Read guide](' + guide + ')' : '');
+    mock.enqueueTurns([{ toolCalls: [{ id, name, arguments: args }] }, { text }]);
     await host.json('POST', session + '/messages', { json: { message: 'Propose ' + id } });
     const events = await host.json('GET', session + '/events');
     assert.equal(findToolResults(events, id)[0]?.is_error, false, id);
@@ -462,6 +467,23 @@ test('Chrome handles session proposals and plugin recommendations in the host co
   await select(page, B);
   await content.waitFor();
   assert.equal(await slot.getByTestId('session-plugin-approval-card').count(), 0);
+
+  const original = page.url();
+  const link = chat(page).getByRole('link', { name: 'Read guide', exact: true });
+  assert.equal(await link.getAttribute('href'), guide);
+  await input(page).fill('Unsent while reading');
+  const [opened] = await Promise.all([
+    page.context().waitForEvent('page', { timeout: 10000 }),
+    link.click(),
+  ]);
+  await opened.getByRole('heading', { name: 'Local guide fixture' }).waitFor();
+  assert.equal(opened.url(), guide);
+  assert.equal(await opened.evaluate(() => window.opener === null && document.referrer === ''), true);
+  await opened.close();
+  assert.equal(page.url(), original);
+  assert.equal(await input(page).inputValue(), 'Unsent while reading');
+  await content.waitFor();
+  await input(page).fill('');
 
   const installed = async () => (await host.json('GET', '/api/v1/plugins')).plugins.find(row => row.id === plugin);
   const card = slot.getByTestId('plugin-recommendation-card');

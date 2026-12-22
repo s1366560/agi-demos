@@ -5,6 +5,7 @@ import type { Chat,AgentState } from '@/host/frame/agentSurface';
 import type { Anchor,Placement } from '@/host/frame/agentAnchors';
 import { box as rectangle,clip,intersect,valid } from '@/host/frame/layoutGeometry';
 import { agentRecovery } from '@/host/frame/agentRecovery';
+import { openChatLink } from '@/host/frame/chatLinks';
 import { TurnTails, useTurnTails } from '@/host/frame/agentTurnTails';
 import { SlotHost } from '@/slots/SlotRegistry';
 import { usePackageBindings } from './composition';
@@ -166,6 +167,7 @@ export function ChatSurface({chat,session,sdk,host,active,covered}:Props) {
         }
         if (!gesture || !active || covered) throw Error();
         switch(method) {
+          case 'externalLink':return openChatLink(a);
           case 'right':return host.onToggleRightbar?.();
           case 'bottom':return host.onToggleBottom?.();
           case 'sidebar':return host.onToggleSidebar();

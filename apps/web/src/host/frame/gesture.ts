@@ -4,7 +4,7 @@
 const interactions = new Set(['manageModels','settings','pickWorkspace','copyDiagnostic','planInvoke','panelShortcut','rescan']);
 const channelActions = new Set([
   'showLayers','presentFullscreen','replace',
-  'right','bottom','sidebar','palette','file','changes','settings','preferences',
+  'right','bottom','sidebar','palette','file','changes','settings','preferences','externalLink',
   'new','select','menu','delete','rename','meta','mount','popup','copy','pick','folders','copyPath','openPath',
 ]);
 
