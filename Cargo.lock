@@ -870,8 +870,10 @@ dependencies = [
 name = "agistack-operator"
 version = "0.2.0"
 dependencies = [
+ "agistack-core",
  "agistack-storage-s3",
  "agistack-vault-auth",
+ "async-trait",
  "chrono",
  "cron",
  "k8s-openapi",
@@ -881,10 +883,13 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

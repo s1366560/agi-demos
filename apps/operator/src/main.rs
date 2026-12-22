@@ -3,16 +3,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use agistack_operator::backup_exec::{
+    run_backup_exec, run_restore_exec, BackupExecEnv, RestoreExecEnv,
+};
 use agistack_operator::crd::{render_crd_files, render_crds_yaml};
 
 const USAGE: &str = "\
 Usage: agistack-operator <subcommand> [options]
 
 Subcommands:
-  crds [--out-dir <dir>]   Emit deterministic agistack.io/v1alpha1 CRD YAML to stdout or files
-  run                      Run Kubernetes controllers, leader election, and metrics server
-  backup-exec              Run inside backup Job Pods to dump PostgreSQL and sync S3 artifacts
-  restore-exec             Run inside restore Job Pods to validate and restore PostgreSQL and S3
+  crds [--out-dir <dir>]         Emit deterministic agistack.io/v1alpha1 CRD YAML to stdout or files
+  run                            Run Kubernetes controllers, leader election, and metrics server
+  backup-exec                    Run inside backup Job Pods to dump PostgreSQL and sync S3 artifacts
+  restore-exec [--validate-only] Run inside restore Job Pods to validate and restore PostgreSQL and S3
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20,7 +23,7 @@ enum Command {
     Crds { out_dir: Option<PathBuf> },
     Run,
     BackupExec,
-    RestoreExec,
+    RestoreExec { validate_only: bool },
     Help,
 }
 
@@ -32,8 +35,8 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         "-h" | "--help" | "help" => Ok(Command::Help),
         "crds" => parse_crds_args(rest),
         "run" => Ok(Command::Run),
-        "backup-exec" => Ok(Command::BackupExec),
-        "restore-exec" => Ok(Command::RestoreExec),
+        "backup-exec" => parse_backup_exec_args(rest),
+        "restore-exec" => parse_restore_exec_args(rest),
         other => Err(format!("unknown subcommand '{other}'\n\n{USAGE}")),
     }
 }
@@ -67,6 +70,34 @@ fn parse_crds_args(args: &[String]) -> Result<Command, String> {
     Ok(Command::Crds { out_dir })
 }
 
+fn parse_backup_exec_args(args: &[String]) -> Result<Command, String> {
+    if let Some(arg) = args.first() {
+        return match arg.as_str() {
+            "-h" | "--help" => Ok(Command::Help),
+            other => Err(format!(
+                "unknown flag '{other}' for `backup-exec` subcommand"
+            )),
+        };
+    }
+    Ok(Command::BackupExec)
+}
+
+fn parse_restore_exec_args(args: &[String]) -> Result<Command, String> {
+    let mut validate_only = false;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--validate-only" => validate_only = true,
+            other => {
+                return Err(format!(
+                    "unknown flag '{other}' for `restore-exec` subcommand"
+                ));
+            }
+        }
+    }
+    Ok(Command::RestoreExec { validate_only })
+}
+
 fn write_crds_to_dir(dir: &Path) -> Result<usize, String> {
     fs::create_dir_all(dir).map_err(|err| {
         format!(
@@ -83,7 +114,7 @@ fn write_crds_to_dir(dir: &Path) -> Result<usize, String> {
     Ok(files.len())
 }
 
-fn dispatch(args: &[String]) -> Result<Option<String>, String> {
+async fn dispatch(args: &[String]) -> Result<Option<String>, String> {
     match parse_args(args)? {
         Command::Help => Ok(Some(USAGE.to_string())),
         Command::Crds { out_dir: None } => Ok(Some(render_crds_yaml()?)),
@@ -95,8 +126,16 @@ fn dispatch(args: &[String]) -> Result<Option<String>, String> {
             Ok(None)
         }
         Command::Run => Err("`agistack-operator run` is not yet wired".into()),
-        Command::BackupExec => Err("`agistack-operator backup-exec` is not yet wired".into()),
-        Command::RestoreExec => Err("`agistack-operator restore-exec` is not yet wired".into()),
+        Command::BackupExec => {
+            let env = BackupExecEnv::from_env()?;
+            let summary = run_backup_exec(env).await?;
+            Ok(Some(format!("{}\n", summary.to_compact_json()?)))
+        }
+        Command::RestoreExec { validate_only } => {
+            let env = RestoreExecEnv::from_env(validate_only)?;
+            let summary = run_restore_exec(env).await?;
+            Ok(Some(format!("{}\n", summary.to_compact_json()?)))
+        }
     }
 }
 
@@ -116,7 +155,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match dispatch(&args) {
+    match dispatch(&args).await {
         Ok(Some(output)) => {
             use std::io::Write;
             let mut stdout = std::io::stdout().lock();
@@ -137,17 +176,19 @@ mod tests {
     use super::*;
     use agistack_operator::crd::{BACKUP_CRD_FILE, CLUSTER_CRD_FILE, RESTORE_CRD_FILE};
 
-    #[test]
-    fn cli_crds_stdout_and_out_dir_match_render_helpers() {
+    #[tokio::test]
+    async fn cli_crds_stdout_and_out_dir_match_render_helpers() {
         let stdout = dispatch(&["crds".into()])
+            .await
             .expect("crds stdout")
             .expect("stdout string");
         assert_eq!(stdout, render_crds_yaml().expect("render_crds_yaml"));
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let out_arg = tmp.path().to_string_lossy().to_string();
-        let written =
-            dispatch(&["crds".into(), "--out-dir".into(), out_arg]).expect("crds --out-dir");
+        let written = dispatch(&["crds".into(), "--out-dir".into(), out_arg])
+            .await
+            .expect("crds --out-dir");
         assert!(written.is_none());
 
         let expected = render_crd_files().expect("render_crd_files");
@@ -158,17 +199,39 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cli_parses_placeholder_subcommands_cleanly() {
-        for sub in ["run", "backup-exec", "restore-exec"] {
-            let err =
-                dispatch(&[sub.into()]).expect_err("placeholder subcommand should return Err");
-            assert!(
-                err.contains("not yet wired"),
-                "unexpected error for {sub}: {err}"
-            );
-        }
-        assert!(dispatch(&["--help".into()]).expect("help").is_some());
-        assert!(dispatch(&["crds".into(), "--unknown".into()]).is_err());
+    #[tokio::test]
+    async fn cli_parses_backup_restore_and_placeholder_subcommands_cleanly() {
+        assert_eq!(
+            parse_args(&["backup-exec".into()]).expect("parse backup-exec"),
+            Command::BackupExec
+        );
+        assert_eq!(
+            parse_args(&["restore-exec".into()]).expect("parse restore-exec"),
+            Command::RestoreExec {
+                validate_only: false
+            }
+        );
+        assert_eq!(
+            parse_args(&["restore-exec".into(), "--validate-only".into()])
+                .expect("parse restore-exec --validate-only"),
+            Command::RestoreExec {
+                validate_only: true
+            }
+        );
+        assert!(parse_args(&["backup-exec".into(), "--unknown".into()]).is_err());
+        assert!(parse_args(&["restore-exec".into(), "--unknown".into()]).is_err());
+
+        let err = dispatch(&["run".into()])
+            .await
+            .expect_err("placeholder run subcommand should return Err");
+        assert!(
+            err.contains("not yet wired"),
+            "unexpected error for run: {err}"
+        );
+
+        assert!(dispatch(&["--help".into()]).await.expect("help").is_some());
+        assert!(dispatch(&["crds".into(), "--unknown".into()])
+            .await
+            .is_err());
     }
 }
