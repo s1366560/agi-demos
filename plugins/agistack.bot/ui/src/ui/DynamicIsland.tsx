@@ -170,6 +170,7 @@ export function DynamicIsland({
   const hasPods = visiblePods.length > 0;
   const anyOpen = expanded || visiblePods.some((entry) => entry.open === true);
   const compact = hoverReveal && hasPods && !anyOpen && !hovered;
+  const hasVisiblePods = !compact && hasPods;
   const canDismiss = (anyOpen || dismissible) && typeof onClose === 'function';
 
   useEffect(() => {
@@ -186,19 +187,21 @@ export function DynamicIsland({
 
   useEffect(() => () => { if (wasOpenRef.current) restoreElementFocus(previousFocusRef.current); }, []);
   useEscapeLayer(() => { onClose?.(); }, canDismiss, ESCAPE_PRIORITY.ISLAND);
-  useOutsidePointerDown(islandRef, canDismiss, () => { onClose?.(); }, '[aria-modal="true"],[role="alertdialog"]');
+  useOutsidePointerDown(islandRef, canDismiss, () => { onClose?.(); }, '.bt-dialog-mask,[aria-modal="true"],[role="alertdialog"]');
 
   const hasTop = (pill !== null && pill !== undefined) || Boolean(compact && compactBadge);
   return (
     <div
       ref={islandRef} role="region" aria-label={label}
       className={className ? `bt-island ${className}` : 'bt-island'}
-      data-open={anyOpen ? 'true' : undefined} data-compact={compact ? 'true' : undefined}
+      data-open={anyOpen ? 'true' : undefined}
+      data-compact={compact ? 'true' : undefined}
+      data-has-pods={hasVisiblePods ? 'true' : 'false'}
       onMouseEnter={hoverReveal ? () => setHovered(true) : undefined}
       onMouseLeave={hoverReveal ? () => setHovered(false) : undefined}
     >
       {hasTop ? <div className="bt-island-top">{pill}{compact ? compactBadge : null}</div> : null}
-      {!compact && hasPods ? (
+      {hasVisiblePods ? (
         <div className="bt-island-pods">
           {visiblePods.map((entry, idx) => (
             <Fragment key={entry.id}>

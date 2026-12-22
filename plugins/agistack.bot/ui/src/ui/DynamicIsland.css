@@ -21,6 +21,10 @@
     box-shadow var(--bt-dur-fast) ease;
 }
 
+.bt-island[data-has-pods='true'] {
+  border-radius: var(--bt-radius-console);
+}
+
 .bt-island[data-open='true'] {
   width: min(460px, calc(100% - 24px));
   border-radius: var(--bt-radius-console);

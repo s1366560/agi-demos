@@ -106,13 +106,13 @@ function handleGlobalEscape(event: KeyboardEvent) {
 function ensureEscapeListener() {
   if (escapeListening || typeof document === 'undefined') return;
   escapeListening = true;
-  document.addEventListener('keydown', handleGlobalEscape, true);
+  document.addEventListener('keydown', handleGlobalEscape, false);
 }
 
 function releaseEscapeListenerIfEmpty() {
   if (!escapeListening || escapeStack.length > 0 || typeof document === 'undefined') return;
   escapeListening = false;
-  document.removeEventListener('keydown', handleGlobalEscape, true);
+  document.removeEventListener('keydown', handleGlobalEscape, false);
 }
 
 /**

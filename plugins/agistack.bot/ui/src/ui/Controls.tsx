@@ -2,6 +2,7 @@ import {
   useEffect, useId, useRef, useState,
   type JSX, type KeyboardEventHandler, type ReactNode, type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ESCAPE_PRIORITY, getFocusableElements, isImeComposing,
   restoreElementFocus, useEscapeLayer, useOutsidePointerDown,
@@ -21,8 +22,20 @@ function createMenuKeyHandler(ref: RefObject<HTMLDivElement | null>): KeyboardEv
     if (items.length === 0) return;
     event.preventDefault();
     const idx = items.indexOf(document.activeElement as HTMLElement);
-    items[(idx + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+    const nextIdx = idx === -1
+      ? (event.key === 'ArrowDown' ? 0 : items.length - 1)
+      : (idx + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items[nextIdx]?.focus();
   };
+}
+
+function useMenuAutoFocus(ref: RefObject<HTMLDivElement | null>, open: boolean, preferSelected = false) {
+  useEffect(() => {
+    if (!open) return;
+    const items = getFocusableElements(ref.current);
+    const target = (preferSelected ? items.find((el) => el.getAttribute('aria-selected') === 'true') : null) ?? items[0];
+    target?.focus({ preventScroll: true });
+  }, [open, ref, preferSelected]);
 }
 
 export interface SwitchProps {
@@ -94,6 +107,7 @@ export function SelectMenu<T extends string>({
   const closeAndFocus = () => { setOpen(false); restoreElementFocus(triggerRef.current); };
   useEscapeLayer(closeAndFocus, open, ESCAPE_PRIORITY.SELECT_MENU);
   useOutsidePointerDown(wrapRef, open, () => setOpen(false));
+  useMenuAutoFocus(listRef, open, true);
 
   return (
     <div ref={wrapRef} className={className ? `bt-menu-wrap ${className}` : 'bt-menu-wrap'}>
@@ -101,6 +115,11 @@ export function SelectMenu<T extends string>({
         ref={triggerRef} type="button" className="bt-select-trigger" aria-label={label}
         aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
         disabled={disabled} onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (!open && !disabled && !isImeComposing(e) && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault(); setOpen(true);
+          }
+        }}
       >
         <span>{selected?.label ?? placeholder}</span>
         <ChevronDownSvg />
@@ -111,7 +130,7 @@ export function SelectMenu<T extends string>({
             <button
               key={opt.value} type="button" role="option" aria-selected={opt.value === value}
               disabled={opt.disabled} className="bt-menu-item"
-              onClick={() => { if (!opt.disabled) { onChange(opt.value); closeAndFocus(); } }}
+              onClick={() => { if (!opt.disabled) { closeAndFocus(); onChange(opt.value); } }}
             >
               <span>{opt.label}</span>
               {opt.value === value ? <CheckSvg /> : null}
@@ -146,6 +165,7 @@ export function PopoverMenu({
   const closeAndFocus = () => { setOpen(false); restoreElementFocus(triggerRef.current); };
   useEscapeLayer(closeAndFocus, open, ESCAPE_PRIORITY.MENU);
   useOutsidePointerDown(wrapRef, open, () => setOpen(false));
+  useMenuAutoFocus(menuRef, open);
 
   return (
     <div ref={wrapRef} className={className ? `bt-menu-wrap ${className}` : 'bt-menu-wrap'}>
@@ -158,7 +178,7 @@ export function PopoverMenu({
               <button
                 type="button" role="menuitem" disabled={item.disabled}
                 data-danger={item.danger ? 'true' : undefined} className="bt-menu-item"
-                onClick={() => { if (!item.disabled) { item.onSelect(); closeAndFocus(); } }}
+                onClick={() => { if (!item.disabled) { closeAndFocus(); item.onSelect(); } }}
               >
                 <span>{item.label}</span>
                 {item.icon}
@@ -198,15 +218,19 @@ export function Dialog({
   const onKeyDown: KeyboardEventHandler<HTMLDivElement> = (event) => {
     if (event.key !== 'Tab' || isImeComposing(event)) return;
     const focusables = getFocusableElements(dialogRef.current);
-    if (focusables.length === 0) return;
+    if (focusables.length === 0) { event.preventDefault(); dialogRef.current?.focus({ preventScroll: true }); return; }
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    const active = document.activeElement;
+    if (active === dialogRef.current || !dialogRef.current?.contains(active)) {
+      event.preventDefault(); (event.shiftKey ? last : first).focus(); return;
+    }
+    if (event.shiftKey && active === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && active === last) { event.preventDefault(); first.focus(); }
   };
 
   if (!open) return null;
-  return (
+  const modal = (
     <div className="bt-dialog-mask" onMouseDown={(e) => { if (closeOnBackdrop && e.target === e.currentTarget) onClose(); }}>
       <div
         ref={dialogRef} role="dialog" aria-modal="true"
@@ -225,12 +249,10 @@ export function Dialog({
       </div>
     </div>
   );
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
 }
 
-export interface HoverTipProps {
-  content: ReactNode; delayMs?: number; placement?: 'top' | 'bottom'; className?: string; children: ReactNode;
-}
-
+export interface HoverTipProps { content: ReactNode; delayMs?: number; placement?: 'top' | 'bottom'; className?: string; children: ReactNode; }
 export function HoverTip({ content, delayMs = 380, placement = 'top', className = '', children }: HoverTipProps): JSX.Element {
   const [shown, setShown] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -260,43 +282,27 @@ export function splitMiddleEllipsis(
   if (kind === 'path' || (kind === 'auto' && /[\\/]/.test(text))) {
     const trimmed = text.replace(/[\\/]+$/, '');
     const sep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-    if (sep > 0 && sep < text.length - 1) {
-      const tail = text.slice(sep);
-      if (tail.length <= 24) return { head: text.slice(0, sep), tail };
-    }
+    if (sep > 0 && sep < text.length - 1 && text.length - sep <= 24) return { head: text.slice(0, sep), tail: text.slice(sep) };
   }
   const keep = Math.min(12, Math.max(4, Math.floor(text.length * 0.35)));
   return { head: text.slice(0, text.length - keep), tail: text.slice(text.length - keep) };
 }
 
-export interface MiddleEllipsisProps {
-  text: string; kind?: 'auto' | 'path' | 'id' | 'text'; minLength?: number; className?: string; title?: string | null;
-}
-
+export interface MiddleEllipsisProps { text: string; kind?: 'auto' | 'path' | 'id' | 'text'; minLength?: number; className?: string; title?: string | null; }
 export function MiddleEllipsis({ text, kind = 'auto', minLength = 12, className = '', title }: MiddleEllipsisProps): JSX.Element {
   const { head, tail } = splitMiddleEllipsis(text, { kind, minLength });
   const resolvedTitle = title === null ? undefined : (title ?? text);
   const classes = className ? `bt-mid-ellipsis ${className}` : 'bt-mid-ellipsis';
   if (!tail) return <span className={classes} title={resolvedTitle}>{text}</span>;
-  return (
-    <span className={classes} title={resolvedTitle}>
-      <span className="bt-mid-head">{head}</span>
-      <span className="bt-mid-tail">{tail}</span>
-    </span>
-  );
+  return <span className={classes} title={resolvedTitle}><span className="bt-mid-head">{head}</span><span className="bt-mid-tail">{tail}</span></span>;
 }
 
-export interface EmptyStateProps {
-  icon?: ReactNode; title: ReactNode; description?: ReactNode; action?: ReactNode; className?: string;
-}
-
+export interface EmptyStateProps { icon?: ReactNode; title: ReactNode; description?: ReactNode; action?: ReactNode; className?: string; }
 export function EmptyState({ icon, title, description, action, className = '' }: EmptyStateProps): JSX.Element {
   return (
     <div className={className ? `bt-empty ${className}` : 'bt-empty'}>
-      {icon}
-      <div className="bt-empty-title">{title}</div>
-      {description ? <div className="bt-empty-desc">{description}</div> : null}
-      {action}
+      {icon}<div className="bt-empty-title">{title}</div>
+      {description ? <div className="bt-empty-desc">{description}</div> : null}{action}
     </div>
   );
 }
@@ -306,10 +312,8 @@ export interface SearchInputProps {
   autoFocus?: boolean; disabled?: boolean; className?: string;
   inputRef?: RefObject<HTMLInputElement | null>; onKeyDown?: KeyboardEventHandler<HTMLInputElement>;
 }
-
 export function SearchInput({
-  value, onChange, placeholder = 'Search', label, autoFocus = false,
-  disabled = false, className = '', inputRef, onKeyDown,
+  value, onChange, placeholder = 'Search', label, autoFocus = false, disabled = false, className = '', inputRef, onKeyDown,
 }: SearchInputProps): JSX.Element {
   const innerRef = useRef<HTMLInputElement>(null);
   const resolvedRef = inputRef ?? innerRef;
@@ -317,15 +321,12 @@ export function SearchInput({
     <div className={className ? `bt-search ${className}` : 'bt-search'}>
       <span className="bt-search-ico" aria-hidden="true"><SearchSvg /></span>
       <input
-        ref={resolvedRef} type="search" className="bt-search-input" value={value}
-        placeholder={placeholder} aria-label={label ?? placeholder} autoFocus={autoFocus}
-        disabled={disabled} spellCheck={false}
+        ref={resolvedRef} type="search" className="bt-search-input" value={value} placeholder={placeholder}
+        aria-label={label ?? placeholder} autoFocus={autoFocus} disabled={disabled} spellCheck={false}
         onChange={(e) => onChange(e.target.value)} onKeyDown={onKeyDown}
       />
       {value && !disabled ? (
-        <button type="button" className="bt-search-clear" aria-label="Clear search" onClick={() => { onChange(''); resolvedRef.current?.focus(); }}>
-          <CloseSvg />
-        </button>
+        <button type="button" className="bt-search-clear" aria-label="Clear search" onClick={() => { onChange(''); resolvedRef.current?.focus(); }}><CloseSvg /></button>
       ) : null}
     </div>
   );
