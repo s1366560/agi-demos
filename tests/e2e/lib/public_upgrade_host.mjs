@@ -13,6 +13,9 @@ const networkFailure = /MARKET_DNS_FAILED|MARKET_UNAVAILABLE(?!: \S+ HTTP 4\d\d)
 // Only approve the exact changes between the pinned public baselines
 // and the new releases. A different permission set needs a fresh review.
 const grantChanges = new Map([
+  ['agistack.browser', {
+    from:'0.3.0', to:'0.3.9', added:['ui:client_module', 'ui:slot:rightbar.tab.body'], removed:[],
+  }],
   ['agistack.orchestration', {from:'0.3.0', added:['storage:journal:self'], removed:[]}],
   ['agistack.workflows', {from:'0.3.0', added:['storage:journal:self'], removed:[]}],
   ['agistack.rightbar', {from:'0.2.3', added:['route:register:/layout'], removed:[]}],
@@ -44,14 +47,17 @@ const grantChanges = new Map([
 
 function grantsFor(id, from, to) {
   const change = grantChanges.get(id);
-  if (id !== 'agistack.skills-rules') return change?.from === from ? change : undefined;
+  if (id !== 'agistack.skills-rules') {
+    return change?.from === from && (!change.to || change.to === to) ? change : undefined;
+  }
 
   // Published 0.3.0–0.3.3 use the two-tool contract. 0.3.4 unifies the
   // tools, and 0.3.5 adds the settings view without changing tools again.
-  if (from === '0.3.4' && to === '0.3.5') return { added: ['ui:view'], removed: [] };
+  const settings = ['0.3.5', '0.3.6'].includes(to);
+  if (from === '0.3.4' && settings) return { added: ['ui:view'], removed: [] };
   if (!['0.3.0', '0.3.1', '0.3.2', '0.3.3'].includes(from)) return undefined;
   if (to === '0.3.4') return change;
-  if (to === '0.3.5') return { added: [...change.added, 'ui:view'], removed: change.removed };
+  if (settings) return { added: [...change.added, 'ui:view'], removed: change.removed };
 }
 
 function checkReview(review, from, target, digest, permissions) {
@@ -74,6 +80,23 @@ function approvedGrantChange(pkg, report) {
   const from = { version: report.installed_version, signer: pkg.signer };
   checkReview(report.update_review, from, pkg, report.package_sha256, expected.added);
   return { approved_review: report.update_review };
+}
+
+export async function allowMarketWithLoopbackModel(host, auth) {
+  const devMarketDns = process.env.DEV_MARKET_FAKE_DNS === '1';
+  // The model runs on loopback, but upgrades still fetch signed releases from the market.
+  const path = '/api/v1/security/network-policy';
+  const current = await host.json('GET', path, { auth });
+  assert.equal(current.policy.mode, 'strict');
+  assert.equal(current.dev_market_fake_dns ?? false, devMarketDns);
+  const updated = await host.json('PUT', path, { auth, json: {
+    revision: current.revision,
+    policy: {
+      ...current.policy, mode: 'custom', allow_loopback: true,
+      allowed_hosts: ['127.0.0.1', 's1366560.github.io', 'github.com', 'release-assets.githubusercontent.com'],
+    },
+  } });
+  assert.equal(updated.policy.allow_synthetic_dns, false);
 }
 
 export function publicHost({ t, host, auth, profile, dataDir }) {
@@ -195,12 +218,25 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
   }
 
   async function acquire(pkg, sessionId) {
-    if (!pkg.client) return;
+    const browser = pkg.id === 'agistack.browser';
+    if (!pkg.client && !browser) return;
     const assembly = await get('/api/v1/ui/assembly');
-    assert.ok(assembly.parallel_plugins.includes(pkg.id));
     const entry = [...assembly.views, ...assembly.slots]
       .find(row => row.plugin_id === pkg.id && row.module_url)?.module_url ??
       assembly.settings_sections.find(row => row.plugin_id === pkg.id)?.settings_module_url;
+    // MCP programs switch in parallel but their UI is served from the
+    // active package. The original Browser release has no client module.
+    if (browser) {
+      assert.ok(!assembly.parallel_plugins.includes(pkg.id));
+      if (!pkg.client) {
+        assert.equal(entry, undefined);
+        return;
+      }
+      assert.ok(entry?.startsWith(plugins + '/' + pkg.id + '/assets/ui/client.mjs?rev='));
+      await verifyClient(entry, pkg.client);
+      return;
+    }
+    assert.ok(assembly.parallel_plugins.includes(pkg.id));
     assert.ok(entry, pkg.id + ' requires a published client entry');
     const request = { plugin_id: pkg.id, scope: 'page-' + randomUUID(), entry };
     if (assembly.session_plugins.includes(pkg.id)) {
@@ -215,11 +251,7 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
       assert.equal(snapshot.entry, page.entry);
       assert.equal(snapshot.generation, page.generation);
       assert.equal(snapshot.graph.plugins.find(row => row.plugin_id === pkg.id)?.version, pkg.version);
-      const response = await fetch(host.url + snapshot.entry, {
-        headers: host.authHeaders(auth), redirect: 'error', signal: AbortSignal.timeout(15000),
-      });
-      assert.equal(response.status, 200);
-      assert.equal(sha256(Buffer.from(await response.arrayBuffer())), pkg.client);
+      await verifyClient(snapshot.entry, pkg.client);
     }
     await verify(page);
     return {
@@ -230,6 +262,14 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
         assert.ok(reply.status >= 200 && reply.status < 300);
       },
     };
+  }
+
+  async function verifyClient(entry, digest) {
+    const response = await fetch(host.url + entry, {
+      headers: host.authHeaders(auth), redirect: 'error', signal: AbortSignal.timeout(15000),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(sha256(Buffer.from(await response.arrayBuffer())), digest);
   }
 
   return { get, post, inspect, install, update, rollback, installed, siblings, acquire, running };

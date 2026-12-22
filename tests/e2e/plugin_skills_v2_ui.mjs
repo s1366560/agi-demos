@@ -146,7 +146,12 @@ async function waitDesktopBooted(page) {
 }
 
 async function openSkillsSettings(page) {
-  if (!new URL(page.url()).hash.includes('/settings/')) await page.getByTestId('nav-host:settings').click();
+  await page.getByTestId('nav-host:settings').click();
+  return selectSkillsSection(page);
+}
+
+async function selectSkillsSection(page) {
+  await page.getByTestId('settings-close-btn').waitFor();
   const cat = page.getByTestId('settings-cat-section:agistack.skills-rules');
   await cat.waitFor({ timeout: 20_000 });
   await cat.click();
@@ -356,7 +361,8 @@ test('SKILL v2 full 4-item manual verification checklist across Desktop and Clou
   // Refresh browser page and confirm toggle persisted!
   await page.reload();
   await waitDesktopBooted(page);
-  skills = await openSkillsSettings(page);
+  // The settings route restores the modal. Its background navigation is inert.
+  skills = await selectSkillsSection(page);
   assert.equal(
     await skills.getByLabel('Enable skill disabled-skill').isChecked(),
     false,

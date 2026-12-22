@@ -208,3 +208,66 @@ test('Skills adds just the settings view when upgrading from the single-tool rel
   await assert.rejects(api.update(target));
   assert.equal(sent.length, 1);
 });
+
+test('public upgrade baselines isolate obsolete guest contracts and verify Browser gains a UI', async () => {
+  const load = async (id,version) => ({id,version,signer:pkg.signer,
+    client: id === 'agistack.browser' && version === '0.3.0' ? undefined : 'client'});
+  for (const [id, obsolete, first] of [
+    ['agistack.cua','0.3.2','0.3.7'],
+    ['agistack.workflows','0.3.0','0.3.6'],
+  ]) {
+    const pair = (await loadTargets([{id,version:first}], load)).get(id);
+    assert.equal(pair.rejected.version, obsolete);
+    assert.equal(pair.original.version, first);
+    assert.equal(pair.updated, undefined);
+    const next = (await loadTargets([{id,version:'0.3.8'}], load)).get(id);
+    assert.equal(next.original.version, first);
+    assert.equal(next.updated.version, '0.3.8');
+    await assert.rejects(loadTargets([{id,version:first}], async (id,version) => ({
+      ...await load(id,version), signer:version,
+    })), new RegExp(id));
+  }
+  const browser = [{id:'agistack.browser',version:'0.3.9'}];
+  const pair = (await loadTargets(browser,load)).get(browser[0].id);
+  assert.equal(pair.original.client, undefined);
+  assert.equal(pair.updated.client, 'client');
+  await assert.rejects(loadTargets(browser, async (id,version) => ({
+    ...await load(id,version),client:undefined,
+  })), /agistack.browser/);
+});
+
+test('Browser verifies the active MCP client bytes and removes the slot after rollback', async t => {
+  const {createHash} = await import('node:crypto');
+  const {createServer} = await import('node:http');
+  const body = 'export const browser = true;';
+  const client = createHash('sha256').update(body).digest('hex');
+  const id = 'agistack.browser';
+  const entry = '/api/v1/plugins/' + id + '/assets/ui/client.mjs?rev=test';
+  const assembly = {
+    parallel_plugins:[], views:[], settings_sections:[], slots:[{plugin_id:id, module_url:entry}],
+  };
+  const server = createServer((req, res) => {
+    res.writeHead(req.url === entry ? 200 : 404).end(body);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const host = {
+    child:{pid:1}, url:'http://127.0.0.1:' + server.address().port,
+    json:async () => assembly, authHeaders:() => ({}),
+  };
+  const api = publicHost({t,host,profile:'desktop',dataDir:tmpdir()});
+  assert.equal(await api.acquire({id,client}), undefined);
+  await assert.rejects(api.acquire({id,client:'0'.repeat(64)}));
+  await assert.rejects(api.acquire({id}));
+  assembly.slots = [];
+  assert.equal(await api.acquire({id}), undefined);
+});
+
+test('public client and catalog tests only opt loopback Cloud into market Fake DNS', async () => {
+  const { publicMarketArgs } = await import('../tests/e2e/lib/public_market.mjs');
+  for (const setting of [undefined, '0', '1']) {
+    const env = { DEV_MARKET_FAKE_DNS: setting };
+    assert.deepEqual(publicMarketArgs('desktop', env), []);
+    assert.deepEqual(publicMarketArgs('cloud', env), setting === '1' ? ['--dev-market-fake-dns'] : []);
+  }
+});

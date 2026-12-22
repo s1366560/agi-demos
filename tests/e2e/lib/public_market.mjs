@@ -9,6 +9,10 @@ import { checkVersions, officialPlugins } from '../../../scripts/check-market-pu
 import { pgFixture } from './plan_pg.mjs';
 import { REPO_ROOT, assertBinaryExists, createEphemeralDirs } from './env.mjs';
 
+export function publicMarketArgs(profile, env = process.env) {
+  return profile === 'cloud' && env.DEV_MARKET_FAKE_DNS === '1' ? ['--dev-market-fake-dns'] : [];
+}
+
 export function onlineProfileEnv(profile, rootDir) {
   const storage = profile === 'cloud' && process.env.AGISTACK_MINIO_FIXTURE_ENDPOINT ? pgFixture() : {};
   return { ...storage, HOME: rootDir, LLM_PROVIDER: 'local', LLM_MODEL: 'echo', AGISTACK_MODELS_DEV_OFFLINE: '1' };
