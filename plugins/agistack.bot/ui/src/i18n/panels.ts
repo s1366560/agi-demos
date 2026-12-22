@@ -191,6 +191,10 @@ export const panelsEn = {
   'bot.inbox.goalWaitingBadge': 'Waiting for you',
   'bot.inbox.memoryConfirm': 'Remember',
   'bot.inbox.memoryReject': 'Dismiss',
+  'bot.inbox.title.question': '{name} has a question',
+  'bot.inbox.title.missingModel': '{name} model unavailable',
+  'bot.inbox.title.memoryProposal': '{name} memory suggestion',
+  'bot.inbox.title.failed': '{name} failed',
 
   'bot.goal.podLabel': 'Group goal',
   'bot.goal.stages': 'Goal stages',
@@ -413,6 +417,10 @@ export const panelsZh: Record<keyof typeof panelsEn, string> = {
   'bot.inbox.goalWaitingBadge': '等你确认',
   'bot.inbox.memoryConfirm': '确认记住',
   'bot.inbox.memoryReject': '忽略',
+  'bot.inbox.title.question': '{name} 向你提问',
+  'bot.inbox.title.missingModel': '{name} 的模型不可用',
+  'bot.inbox.title.memoryProposal': '{name} 的记忆建议',
+  'bot.inbox.title.failed': '{name} 执行失败',
 
   'bot.goal.podLabel': '群目标',
   'bot.goal.stages': '目标阶段',

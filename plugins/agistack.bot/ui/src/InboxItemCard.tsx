@@ -87,6 +87,7 @@ export function InboxItemCard({
       ? data.tasks.find((t) => t.approval_id === item.ref_id)
       : data.tasks.find((t) => t.task_id === item.ref_id);
 
+  const actorName = bot?.name ?? room?.name ?? item.conversation_id;
   const sourceName = room
     ? bot && item.kind !== 'room_paused' && item.kind !== 'goal_waiting'
       ? `${room.name} · ${bot.name}`
@@ -194,14 +195,14 @@ export function InboxItemCard({
     }
 
     if (item.kind === 'room_paused') {
-      if (room) {
+      if (room && (room.idle_paused || isSettled)) {
         return <RoomPausedCard room={room} control={wrappedControl} settled={isSettled} />;
       }
       const roomId = item.room_id ?? item.ref_id;
       return (
         <DeepView
-          title={item.title}
-          detail={item.summary}
+          title={bt('bot.recovery.roomPausedTitle')}
+          detail={item.summary || bt('bot.recovery.roomPausedDetail')}
           dotTone="warn"
           settled={isSettled}
           settledLabel={settledLabel}
@@ -222,8 +223,14 @@ export function InboxItemCard({
     }
 
     if (item.kind === 'workspace_choice' || item.kind === 'policy_block') {
-      if (!isSettled && task) {
-        const card = (
+      if (
+        !isSettled &&
+        task &&
+        task.state === 'waiting_input' &&
+        !task.successor_id &&
+        Boolean(task.workspace_choices?.length || task.blocked_tool)
+      ) {
+        return (
           <RecoveryActions
             checkpointRevision={prompt?.requirements_revision}
             task={task}
@@ -234,12 +241,15 @@ export function InboxItemCard({
             reply={handleReply}
           />
         );
-        if (task.workspace_choices?.length || task.blocked_tool) return card;
       }
+      const fallbackTitle =
+        item.kind === 'workspace_choice'
+          ? bt('bot.recovery.chooseWorkspaceForTask')
+          : bt('bot.recovery.checkToolPermissions');
       return (
         <DeepView
-          title={item.title}
-          detail={item.summary}
+          title={fallbackTitle}
+          detail={task?.objective || item.summary}
           dotTone="warn"
           settled={isSettled}
           settledLabel={settledLabel}
@@ -248,7 +258,15 @@ export function InboxItemCard({
     }
 
     if (item.kind === 'question') {
-      if (!isSettled && task && (task.pending_control || task.budget_block || task.pending_reviews?.length)) {
+      const canDelegateQuestionRecovery =
+        !isSettled &&
+        task &&
+        task.state === 'waiting_input' &&
+        !task.successor_id &&
+        (['status', 'cancel', 'append'].includes(task.pending_control ?? '') ||
+          Boolean(task.budget_block) ||
+          Boolean(task.pending_reviews?.length));
+      if (canDelegateQuestionRecovery) {
         return (
           <RecoveryActions
             checkpointRevision={prompt?.requirements_revision}
@@ -264,7 +282,7 @@ export function InboxItemCard({
       const promptText = prompt?.payload.text?.trim() || item.summary;
       return (
         <DeepView
-          title={item.title}
+          title={bt('bot.inbox.title.question', { name: actorName })}
           detail={task?.objective}
           icon={<MessageCircleQuestion size={16} />}
           dotTone="warn"
@@ -310,7 +328,7 @@ export function InboxItemCard({
       const currentStage = stageIdx >= 0 ? goal?.stages[stageIdx] : undefined;
       return (
         <DeepView
-          title={goal?.title || item.title}
+          title={goal?.title || item.title || bt('bot.goal.podLabel')}
           detail={goal?.objective || item.summary}
           icon={<Target size={16} />}
           dotTone="warn"
@@ -397,7 +415,7 @@ export function InboxItemCard({
           : bt('bot.inbox.modelBlockedDetail');
       return (
         <DeepView
-          title={item.title}
+          title={bt('bot.inbox.title.missingModel', { name: actorName })}
           detail={detailText}
           icon={<Settings size={16} />}
           dotTone="danger"
@@ -425,7 +443,7 @@ export function InboxItemCard({
     if (item.kind === 'memory_proposal') {
       return (
         <DeepView
-          title={item.title}
+          title={bt('bot.inbox.title.memoryProposal', { name: actorName })}
           detail={item.summary}
           icon={<Sparkles size={16} />}
           dotTone="accent"
@@ -480,7 +498,7 @@ export function InboxItemCard({
     return (
       <>
         <DeepView
-          title={item.title}
+          title={bt('bot.inbox.title.failed', { name: actorName })}
           detail={task?.objective}
           icon={<CircleAlert size={16} />}
           dotTone="danger"

@@ -210,11 +210,12 @@ export function InboxView({
   useEscapeLayer(
     () => {
       if (tab === 'all' && detailId) selectDetail('');
-      else onClose();
+      else if (canClose) onClose();
     },
     true,
     INBOX_ESCAPE_PRIORITY,
     () => {
+      if (!(tab === 'all' && detailId) && !canClose) return false;
       if (hasBlockingModal(null)) return false;
       if (typeof document !== 'undefined' && isTypingTarget(document.activeElement)) return false;
       return true;

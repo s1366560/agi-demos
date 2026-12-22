@@ -31,7 +31,6 @@ export function deriveFallbackInboxItems(data: BotSnapshot): BotInboxItem[] {
   for (const t of data.tasks) {
     if (t.control || t.tracking_stopped) continue;
     const roomId = t.conversation_id.startsWith('room:') ? t.conversation_id.slice(5) : undefined;
-    const actor = data.bots.find((b) => b.id === t.bot_id)?.name || t.bot_id;
     const ts = Math.max(t.updated_at, t.created_at);
     if (t.state === 'waiting_approval') {
       const refId = t.approval_id || t.task_id;
@@ -44,7 +43,7 @@ export function deriveFallbackInboxItems(data: BotSnapshot): BotInboxItem[] {
         bot_id: t.bot_id,
         room_id: roomId,
         task_id: t.task_id,
-        title: `${actor} needs approval`,
+        title: '',
         summary: t.approval_text || t.objective,
         created_at: ts,
       });
@@ -77,7 +76,7 @@ export function deriveFallbackInboxItems(data: BotSnapshot): BotInboxItem[] {
         bot_id: t.bot_id,
         room_id: roomId,
         task_id: t.task_id,
-        title: `${actor} outcome needs review`,
+        title: '',
         summary: t.objective,
         created_at: ts,
       });
@@ -97,7 +96,7 @@ export function deriveFallbackInboxItems(data: BotSnapshot): BotInboxItem[] {
         bot_id: t.bot_id,
         room_id: roomId,
         task_id: t.task_id,
-        title: `${actor} failed`,
+        title: '',
         summary: t.failure?.code ?? '',
         created_at: ts,
       });
@@ -128,7 +127,7 @@ export function deriveFallbackInboxItems(data: BotSnapshot): BotInboxItem[] {
         conversation_id: 'room:' + r.id,
         bot_id: r.host_id,
         room_id: r.id,
-        title: `${r.name} paused`,
+        title: '',
         summary: r.idle_pause_reason ?? '',
         created_at: 0,
       });
@@ -143,7 +142,7 @@ export function deriveFallbackInboxItems(data: BotSnapshot): BotInboxItem[] {
       ref_id: b.id,
       conversation_id: 'bot:' + b.id,
       bot_id: b.id,
-      title: `${b.name} model unavailable`,
+      title: '',
       summary: b.model_blocked,
       created_at: 0,
     });

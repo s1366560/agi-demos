@@ -2,12 +2,14 @@ import '@testing-library/jest-dom/vitest';
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
+import { UiSurfaceProvider } from '@agistack/plugin-ui-sdk';
 
 import BotWorkspace from './BotWorkspace';
 import { ActionSessions } from './ActionSessions';
 import { GoalIslandPod } from './GoalIslandPod';
 import { HeaderIsland } from './HeaderIsland';
 import { InboxView } from './InboxView';
+import { deriveFallbackInboxItems } from './inboxModel';
 import { draftBot, useBotClient, type BotClient } from './client';
 import { message, task } from './fixtures';
 import { RecoveryProvider } from './recovery';
@@ -560,3 +562,154 @@ describe('GoalIslandPod & client room mutations', () => {
     window.localStorage.clear();
   });
 });
+
+describe('Task 9 review regression guards', () => {
+  it('defers /history fetch in InboxAllTasks until Task details <details> is expanded', async () => {
+    const alpha = makeBot();
+    const runTask = task({ task_id: 't-hist', root_task_id: 't-hist', conversation_id: 'bot:alpha', bot_id: 'alpha', target: 'bot:alpha', state: 'running', objective: 'Trace history' });
+    const data: BotSnapshot = {
+      revision: 3, bots: [alpha], rooms: [], tasks: [runTask], messages: [],
+      inbox: { count: 0, decide_count: 0, fix_count: 0, suggest_count: 0, items: [] },
+    };
+    const page = vi.fn(async () => []);
+    const { sdk } = createTestUiSdk('agistack.bot');
+    const { container } = render(
+      <InboxView
+        sdk={sdk} data={data} client={makeClient({ data, page })}
+        onOpenConversation={vi.fn()} onJumpToTask={vi.fn()} onClose={vi.fn()} onOpenSettings={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /All tasks/ }));
+    fireEvent.click(screen.getByText('Trace history'));
+    expect(screen.getByText('Task details')).toBeVisible();
+    expect(page).not.toHaveBeenCalled();
+
+    const details = container.querySelector('details') as HTMLDetailsElement;
+    details.open = true;
+    fireEvent(details, new Event('toggle'));
+    await waitFor(() =>
+      expect(page).toHaveBeenCalledWith(
+        '/history?conversation_id=bot%3Aalpha&task_id=t-hist',
+        undefined,
+        expect.any(AbortSignal),
+      ),
+    );
+  });
+
+  it('localizes InboxItemCard headings in zh-CN and omits hardcoded English titles in deriveFallbackInboxItems', () => {
+    const alpha = makeBot({ id: 'alpha', name: 'Alpha' });
+    const beta = makeBot({ id: 'beta', name: 'Beta', model_blocked: 'MODEL_UNAVAILABLE' });
+    const room = makeRoom({ idle_paused: false, goal: makeGoal({ title: '发布候选版', waiting_user: true }) });
+    const failedTask = task({ task_id: 't-f', root_task_id: 't-f', conversation_id: 'bot:alpha', bot_id: 'alpha', target: 'bot:alpha', state: 'failed', objective: '检查报告', revision: 1 });
+    const fallbackItems = deriveFallbackInboxItems({
+      revision: 1, bots: [alpha, beta], rooms: [makeRoom({ idle_paused: true, goal: makeGoal({ title: '发布候选版', waiting_user: true }) })],
+      tasks: [failedTask], messages: [],
+    });
+    expect(fallbackItems.find((i) => i.kind === 'failed')?.title).toBe('');
+    expect(fallbackItems.find((i) => i.kind === 'missing_model')?.title).toBe('');
+    expect(fallbackItems.find((i) => i.kind === 'room_paused')?.title).toBe('');
+    expect(fallbackItems.find((i) => i.kind === 'goal_waiting')?.title).toBe('发布候选版');
+
+    const items: BotInboxItem[] = [
+      makeItem({ id: 'question:q1', group: 'decide', kind: 'question', ref_id: 'q1', conversation_id: 'bot:alpha', bot_id: 'alpha', title: 'Alpha has a question', summary: '需要确认方案' }),
+      makeItem({ id: 'workspace_choice:w1', group: 'decide', kind: 'workspace_choice', ref_id: 'w1', conversation_id: 'bot:alpha', bot_id: 'alpha', title: 'Alpha needs a workspace', summary: '选择目录' }),
+      makeItem({ id: 'policy_block:p1', group: 'decide', kind: 'policy_block', ref_id: 'p1', conversation_id: 'bot:alpha', bot_id: 'alpha', title: 'Alpha blocked on bash', summary: 'POLICY_DENIED' }),
+      makeItem({ id: 'goal_waiting:goal-1', group: 'decide', kind: 'goal_waiting', ref_id: 'goal-1', conversation_id: 'room:eng', bot_id: 'alpha', room_id: 'eng', title: '发布候选版', summary: '完成发布' }),
+      makeItem({ id: 'missing_model:beta', group: 'fix', kind: 'missing_model', ref_id: 'beta', conversation_id: 'bot:beta', bot_id: 'beta', title: 'Beta model unavailable', summary: 'MODEL_UNAVAILABLE' }),
+      makeItem({ id: 'room_paused:eng', group: 'fix', kind: 'room_paused', ref_id: 'eng', conversation_id: 'room:eng', bot_id: 'alpha', room_id: 'eng', title: 'Engineering paused', summary: '自动暂停' }),
+      makeItem({ id: 'failed:t-f', group: 'fix', kind: 'failed', ref_id: 't-f', conversation_id: 'bot:alpha', bot_id: 'alpha', task_id: 't-f', title: 'Alpha failed', summary: '' }),
+      makeItem({ id: 'memory_proposal:m1', group: 'suggest', kind: 'memory_proposal', ref_id: 'm1', conversation_id: 'bot:alpha', bot_id: 'alpha', title: 'Alpha memory suggestion', summary: '偏好简洁回复' }),
+    ];
+    const data: BotSnapshot = {
+      revision: 2, bots: [alpha, beta], rooms: [room], tasks: [failedTask], messages: [],
+      inbox: { count: items.length, decide_count: 4, fix_count: 3, suggest_count: 1, items },
+    };
+    const { sdk } = createTestUiSdk('agistack.bot', { scope: { locale: 'zh-CN' } });
+    render(
+      <UiSurfaceProvider value={{
+        i18n: { locale: 'zh-CN', t: (k: string) => k, formatDuration: (ms: number) => `${ms}ms`, formatRelativeTime: (ts: number) => String(ts) },
+        Outlet: ({ children, fallback }) => children ?? fallback ?? null,
+      }}>
+        <InboxView
+          sdk={sdk} data={data} client={makeClient({ data })}
+          onOpenConversation={vi.fn()} onJumpToTask={vi.fn()} onClose={vi.fn()} onOpenSettings={vi.fn()}
+        />
+      </UiSurfaceProvider>,
+    );
+
+    expect(screen.getByText('Alpha 向你提问')).toBeVisible();
+    expect(screen.getByText('请选择本次任务的工作区')).toBeVisible();
+    expect(screen.getByText('需要检查工具权限')).toBeVisible();
+    expect(screen.getByText('发布候选版')).toBeVisible();
+    expect(screen.getByText('Beta 的模型不可用')).toBeVisible();
+    expect(screen.getByText('群聊已暂停')).toBeVisible();
+    expect(screen.getByText('Alpha 执行失败')).toBeVisible();
+    expect(screen.getByText('Alpha 的记忆建议')).toBeVisible();
+    expect(screen.queryByText('Alpha has a question')).toBeNull();
+    expect(screen.queryByText('Beta model unavailable')).toBeNull();
+    expect(screen.queryByText('Engineering paused')).toBeNull();
+    expect(screen.queryByText('Alpha failed')).toBeNull();
+    expect(screen.queryByText('Alpha memory suggestion')).toBeNull();
+  });
+
+  it('ignores Escape when canClose is false while still closing All tasks detail on Escape', () => {
+    const alpha = makeBot();
+    const runTask = task({ task_id: 't-1', root_task_id: 't-1', conversation_id: 'bot:alpha', bot_id: 'alpha', target: 'bot:alpha', state: 'running', objective: 'Inspect logs' });
+    const data: BotSnapshot = {
+      revision: 1, bots: [alpha], rooms: [], tasks: [runTask], messages: [],
+      inbox: { count: 0, decide_count: 0, fix_count: 0, suggest_count: 0, items: [] },
+    };
+    const onClose = vi.fn();
+    const { sdk } = createTestUiSdk('agistack.bot');
+    render(
+      <InboxView
+        sdk={sdk} data={data} client={makeClient({ data })} canClose={false}
+        onOpenConversation={vi.fn()} onJumpToTask={vi.fn()} onClose={onClose} onOpenSettings={vi.fn()}
+      />,
+    );
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /All tasks/ }));
+    fireEvent.click(screen.getByText('Inspect logs'));
+    expect(screen.getByRole('button', { name: 'Follow up' })).toBeVisible();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByPlaceholderText('Search tasks or assignees')).toBeVisible();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('never renders orphan eyebrows on transient state skew for room_paused, workspace_choice, policy_block, and question', () => {
+    const alpha = makeBot();
+    const resumedRoom = makeRoom({ idle_paused: false });
+    const staleWs = task({ task_id: 't-ws-stale', root_task_id: 't-ws-stale', conversation_id: 'bot:alpha', bot_id: 'alpha', target: 'bot:alpha', state: 'running', objective: 'Pick repo', workspace_choices: [{ id: 'w1', label: 'Repo' }] });
+    const supersededPolicy = task({ task_id: 't-pol-old', root_task_id: 't-pol-old', conversation_id: 'bot:alpha', bot_id: 'alpha', target: 'bot:alpha', state: 'waiting_input', successor_id: 't-next', objective: 'Run cmd', blocked_tool: 'bash' });
+    const customPendingQ = task({ task_id: 't-q-custom', root_task_id: 't-q-custom', conversation_id: 'bot:alpha', bot_id: 'alpha', target: 'bot:alpha', state: 'waiting_input', pending_control: 'unknown_mode', objective: 'Clarify' });
+
+    const items: BotInboxItem[] = [
+      makeItem({ id: 'room_paused:eng', group: 'fix', kind: 'room_paused', ref_id: 'eng', conversation_id: 'room:eng', bot_id: 'alpha', room_id: 'eng', title: '', summary: 'Paused' }),
+      makeItem({ id: 'workspace_choice:t-ws-stale', group: 'decide', kind: 'workspace_choice', ref_id: 't-ws-stale', conversation_id: 'bot:alpha', bot_id: 'alpha', task_id: 't-ws-stale', title: '', summary: 'Pick repo' }),
+      makeItem({ id: 'policy_block:t-pol-old', group: 'decide', kind: 'policy_block', ref_id: 't-pol-old', conversation_id: 'bot:alpha', bot_id: 'alpha', task_id: 't-pol-old', title: '', summary: 'bash' }),
+      makeItem({ id: 'question:t-q-custom', group: 'decide', kind: 'question', ref_id: 't-q-custom', conversation_id: 'bot:alpha', bot_id: 'alpha', task_id: 't-q-custom', title: '', summary: 'Clarify?' }),
+    ];
+    const data: BotSnapshot = {
+      revision: 4, bots: [alpha], rooms: [resumedRoom], tasks: [staleWs, supersededPolicy, customPendingQ], messages: [],
+      inbox: { count: items.length, decide_count: 3, fix_count: 1, suggest_count: 0, items },
+    };
+    const { sdk } = createTestUiSdk('agistack.bot');
+    const { container } = render(
+      <InboxView
+        sdk={sdk} data={data} client={makeClient({ data })}
+        onOpenConversation={vi.fn()} onJumpToTask={vi.fn()} onClose={vi.fn()} onOpenSettings={vi.fn()}
+      />,
+    );
+
+    for (const item of items) {
+      const article = container.querySelector(`[data-inbox-id="${item.id}"]`) as HTMLElement;
+      expect(article).toBeTruthy();
+      expect(article.querySelector('.bt-deepview')).toBeTruthy();
+    }
+  });
+});
+

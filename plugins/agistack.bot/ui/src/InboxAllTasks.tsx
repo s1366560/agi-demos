@@ -90,7 +90,7 @@ function projectedEvent(event: BotEnvelope, task: BotTask) {
   );
 }
 
-function TaskHistoryDetails({
+function TaskHistoryActivity({
   messages,
   bots,
   task,
@@ -102,13 +102,64 @@ function TaskHistoryDetails({
   page: BotClient['page'];
 }) {
   const { bt, locale } = useBotI18n();
-  const [expanded, setExpanded] = useState(false);
   const query =
     '/history?conversation_id=' +
     encodeURIComponent(task.conversation_id) +
     '&task_id=' +
     encodeURIComponent(task.task_id);
   const timeline = useTimeline(messages, page, query);
+
+  return (
+    <>
+      <small>{nameFor(task.target, bots)}</small>
+      <div className="bot-text">
+        <code>
+          {task.request_id}
+          <br />
+          {task.task_id}
+        </code>
+      </div>
+      {timeline.messages.slice().reverse().map((event) => {
+        if (!projectedEvent(event, task)) return null;
+        const by = event.from === 'user' ? bt('bot.common.you') : nameFor(event.from, bots);
+        return (
+          <section key={event.seq} className="bot-activity">
+            <div className="bot-row">
+              <strong>{bt(eventKey(event.type))}</strong>
+              <time>{new Date(event.created_at).toLocaleString(locale)}</time>
+            </div>
+            <span className="bot-text">
+              {by}
+              {event.type !== 'task.failed' ? (
+                <> · {event.payload.text || event.payload.objective || nameFor(event.to, bots)}</>
+              ) : null}
+            </span>
+          </section>
+        );
+      })}
+      <Older timeline={timeline} />
+      {timeline.archived ? (
+        <button
+          type="button"
+          className="btn ghost sm"
+          onClick={() => void timeline.reloadLatest()}
+        >
+          {bt('bot.conversation.jumpToLatest')}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+function TaskHistoryDetails(props: {
+  messages: BotEnvelope[];
+  bots: BotDefinition[];
+  task: BotTask;
+  page: BotClient['page'];
+}) {
+  const { bt, locale } = useBotI18n();
+  const [expanded, setExpanded] = useState(false);
+  const { messages, bots, task } = props;
   const recent = messages.filter((event) => projectedEvent(event, task)).slice(-4);
 
   return (
@@ -137,46 +188,7 @@ function TaskHistoryDetails({
       ) : null}
       <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
         <summary>{bt('bot.inspector.taskDetails')}</summary>
-        {expanded ? (
-          <>
-            <small>{nameFor(task.target, bots)}</small>
-            <div className="bot-text">
-              <code>
-                {task.request_id}
-                <br />
-                {task.task_id}
-              </code>
-            </div>
-            {timeline.messages.slice().reverse().map((event) => {
-              if (!projectedEvent(event, task)) return null;
-              const by = event.from === 'user' ? bt('bot.common.you') : nameFor(event.from, bots);
-              return (
-                <section key={event.seq} className="bot-activity">
-                  <div className="bot-row">
-                    <strong>{bt(eventKey(event.type))}</strong>
-                    <time>{new Date(event.created_at).toLocaleString(locale)}</time>
-                  </div>
-                  <span className="bot-text">
-                    {by}
-                    {event.type !== 'task.failed' ? (
-                      <> · {event.payload.text || event.payload.objective || nameFor(event.to, bots)}</>
-                    ) : null}
-                  </span>
-                </section>
-              );
-            })}
-            <Older timeline={timeline} />
-            {timeline.archived ? (
-              <button
-                type="button"
-                className="btn ghost sm"
-                onClick={() => void timeline.reloadLatest()}
-              >
-                {bt('bot.conversation.jumpToLatest')}
-              </button>
-            ) : null}
-          </>
-        ) : null}
+        {expanded ? <TaskHistoryActivity {...props} /> : null}
       </details>
     </>
   );
