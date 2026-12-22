@@ -717,17 +717,24 @@ describe('Task 5 review regressions', () => {
     fireEvent(handle, ptr('pointerdown', 280));
     fireEvent(handle, ptr('pointermove', 360));
     fireEvent(handle, ptr('pointerup', 360));
-    expect((container.querySelector('.bot-app') as HTMLElement).style.getPropertyValue('--bot-sidebar-width')).toBe('360px');
+    const appEl = container.querySelector('.bot-app') as HTMLElement;
+    expect(appEl).toHaveAttribute('data-sidebar-mode', 'wide');
+    expect(appEl).not.toHaveClass('bot-sidebar-collapsed');
+    expect(appEl.style.getPropertyValue('--bot-sidebar-width')).toBe('360px');
 
     fireEvent.click(screen.getByRole('button', { name: 'Task center' }));
     fireEvent.click(screen.getByRole('button', { name: 'Switch to compact rail' }));
     fireEvent.click(screen.getByRole('button', { name: 'Hide sidebar' }));
     expect(screen.queryByRole('navigation')).toBeNull();
-    expect((container.querySelector('.bot-app') as HTMLElement).style.getPropertyValue('--bot-sidebar-width')).toBe('0px');
+    expect(appEl).toHaveClass('bot-sidebar-collapsed');
+    expect(appEl).toHaveAttribute('data-sidebar-mode', 'collapsed');
+    expect(appEl.style.getPropertyValue('--bot-sidebar-width')).toBe('0px');
 
     fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
     expect(screen.getByRole('navigation')).toHaveAttribute('data-mode', 'wide');
-    expect((container.querySelector('.bot-app') as HTMLElement).style.getPropertyValue('--bot-sidebar-width')).toBe('360px');
+    expect(appEl).not.toHaveClass('bot-sidebar-collapsed');
+    expect(appEl).toHaveAttribute('data-sidebar-mode', 'wide');
+    expect(appEl.style.getPropertyValue('--bot-sidebar-width')).toBe('360px');
     window.localStorage.clear();
   });
 

@@ -416,7 +416,9 @@ function Workspace({ sdk, host }: WorkspaceProps) {
       ? `${SIDEBAR_RAIL_WIDTH}px`
       : `${sidebar.width}px`;
 
-  return <ActionSessions tasks={data?.tasks}><div className={'bot-app' + (side ? ' bot-guide-open' : '')}
+  return <ActionSessions tasks={data?.tasks}><div
+    className={'bot-app' + (side ? ' bot-guide-open' : '') + (sidebar.mode === 'collapsed' ? ' bot-sidebar-collapsed' : '')}
+    data-sidebar-mode={sidebar.mode}
     onKeyDown={event => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' &&
           !event.defaultPrevented && !isImeComposing(event) && !editor && entries.length > 0 &&
