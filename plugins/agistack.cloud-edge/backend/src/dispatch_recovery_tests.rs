@@ -523,6 +523,25 @@ async fn postgres_stops_routing_after_close_or_heartbeat_expiry() {
     let alice = user_principal(&uuid::Uuid::new_v4().to_string(), "alice");
     let (mut closing, _reader) = tunnel(&a, &alice, "leaving").await;
     let (_silent, _reader2) = tunnel(&a, &alice, "silent").await;
+    let (mut live, mut replies) = tunnel(&a, &alice, "healthy").await;
+    let heartbeats = tokio::spawn(async move {
+        loop {
+            let frame =
+                json!({"type":"heartbeat","device_id":"healthy","active_tasks":0,"ts_ms":1});
+            live.send_frame(WsFrame::Text(frame.to_string()))
+                .await
+                .unwrap();
+            let ack = timeout(Duration::from_secs(3), replies.next_frame())
+                .await
+                .unwrap();
+            assert!(matches!(ack, Some(WsFrame::Text(s)) if s.contains("heartbeat_ack")));
+            // Include a small network delay between normal client ticks.
+            tokio::time::sleep(
+                crate::cloud_client::DEFAULT_HEARTBEAT_INTERVAL + Duration::from_millis(250),
+            )
+            .await;
+        }
+    });
     let visible = async |device: &str| {
         let (code, list) = request(&b, &alice, "/devices", Value::Null).await;
         assert_eq!(code, 200);
@@ -552,6 +571,14 @@ async fn postgres_stops_routing_after_close_or_heartbeat_expiry() {
         assert_eq!(code, 400, "{reply:?}");
         assert!(reply["error"].as_str().unwrap().contains("offline"));
     }
+    // Wait past both the lease boundary and a delayed renewal attempt.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        visible("healthy").await,
+        "normal heartbeats must outlive the shortest lease"
+    );
+    heartbeats.abort();
+    assert!(heartbeats.await.unwrap_err().is_cancelled());
     a.dispose().await;
     b.dispose().await;
 }

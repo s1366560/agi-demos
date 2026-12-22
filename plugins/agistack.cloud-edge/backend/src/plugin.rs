@@ -99,12 +99,6 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
         {
             client.set_allow_remote_dispatch(allow);
         }
-        let ttl_secs = initial_settings
-            .get("heartbeat_ttl_secs")
-            .and_then(Value::as_u64)
-            .unwrap_or(45)
-            .clamp(15, 600);
-
         // A signed candidate cannot persist its identity and must not take
         // over the active tunnel before its generation is published.
         if !self.runtime_profile.eq_ignore_ascii_case("cloud") {
@@ -127,7 +121,9 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
             loop {
                 interval.tick().await;
-                let _ = reaper_devices.reap_stale(ttl_secs).await;
+                let _ = reaper_devices
+                    .reap_stale(reaper_devices.heartbeat_ttl_secs())
+                    .await;
             }
         });
         let client_dispose = Arc::clone(&client);

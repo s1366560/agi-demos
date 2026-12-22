@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, Notify};
 pub(crate) mod shared;
 
 pub const TOPIC_DEVICE_CHANGED: &str = "cloud_edge.device.changed";
+pub(crate) const MIN_HEARTBEAT_TTL_SECS: u64 = 15;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct DeviceKey {
@@ -82,6 +83,15 @@ pub(crate) struct TunnelDeviceInfo {
 }
 
 impl DeviceRegistry {
+    pub(crate) fn heartbeat_ttl_secs(&self) -> u64 {
+        self.host
+            .settings_get()
+            .get("heartbeat_ttl_secs")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(45)
+            .clamp(MIN_HEARTBEAT_TTL_SECS, 600)
+    }
+
     pub fn new(host: ScopedHostApi) -> Self {
         Self {
             host,
@@ -265,11 +275,14 @@ impl DeviceRegistry {
         drop(device.tunnel);
         device.dto.status = DeviceStatus::Offline;
         device.dto.active_tasks = 0;
-        if self
-            .host
-            .storage_set(&key.tenant_id, &key.storage_key(), json!(device.dto))
-            .await
-            .is_err()
+        // A browser may have refreshed on a different host. Never overwrite
+        // that heartbeat (or resurrect a forgotten tab) from this local timer.
+        if device.dto.kind != DeviceKind::Web
+            && self
+                .host
+                .storage_set(&key.tenant_id, &key.storage_key(), json!(device.dto))
+                .await
+                .is_err()
         {
             tracing::warn!("could not save disconnected device metadata");
         }
@@ -316,13 +329,16 @@ impl DeviceRegistry {
         Ok(existed)
     }
 
-    /// Local view, before merging authenticated live tunnel leases.
+    /// Derive browser presence from the last persisted heartbeat. Only a
+    /// live tunnel can make an execution device available.
     pub async fn list_for_principal(
         &self,
         principal: &PrincipalContext,
     ) -> RuntimeResult<Vec<UserDeviceDto>> {
         let mut by_id = BTreeMap::new();
         let prefix = DeviceKey::user_prefix(&principal.user_id);
+        let ttl_ms = self.heartbeat_ttl_secs() * 1000;
+        let now = now_ms();
         for key in self
             .host
             .storage_list(&principal.tenant_id, &prefix)
@@ -340,12 +356,20 @@ impl DeviceRegistry {
             {
                 continue;
             }
-            dto.status = DeviceStatus::Offline;
+            if dto.kind != DeviceKind::Web
+                || !dto.device_id.starts_with("web-")
+                || now.saturating_sub(dto.last_seen_at_ms) >= ttl_ms
+            {
+                dto.status = DeviceStatus::Offline;
+            }
             dto.active_tasks = 0;
             by_id.insert(dto.device_id.clone(), dto);
         }
         for (k, device) in self.devices.read().map_err(|_| unavailable())?.iter() {
-            if k.tenant_id == principal.tenant_id && k.user_id == principal.user_id {
+            if device.dto.kind != DeviceKind::Web
+                && k.tenant_id == principal.tenant_id
+                && k.user_id == principal.user_id
+            {
                 let mut dto = device.dto.clone();
                 if device.tunnel.as_ref().is_some_and(|t| t.tx.is_closed()) {
                     dto.status = DeviceStatus::Offline;

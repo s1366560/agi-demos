@@ -57,7 +57,9 @@ impl Connection {
 }
 
 const STORAGE_DEVICE_ID: &str = "client/device_id";
-const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+// Leave room for a delayed renewal even with the shortest server lease.
+pub(crate) const DEFAULT_HEARTBEAT_INTERVAL: Duration =
+    Duration::from_secs(crate::device_registry::MIN_HEARTBEAT_TTL_SECS / 3);
 const DEFAULT_STABLE_CONNECTION_DURATION: Duration = Duration::from_secs(30);
 
 /// Manages Desktop/Client outbound Cloud binding, reverse WS tunnel, and session target routing.

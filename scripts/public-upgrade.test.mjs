@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { candidates, loadTargets } from '../tests/e2e/lib/public_upgrade_catalog.mjs';
 import { publicHost } from '../tests/e2e/lib/public_upgrade_host.mjs';
+import { businessProbe } from '../tests/e2e/lib/public_upgrade_probes.mjs';
 
 const pkg = { id:'agistack.cua', version:'0.3.6', signer:'1'.repeat(32), spec:'agistack.cua@0.3.6' };
 const permissions = [
@@ -11,6 +13,70 @@ const permissions = [
   'event:request:skills.register_runtime',
   'event:request:skills.unregister_runtime',
 ];
+
+test('cloud upgrades retain all prior targets and exercise the single Sandbox release once', async () => {
+  const { sources, targets, cloud } = candidates();
+  assert.equal(targets.length, 20);
+  assert.equal(sources.length, targets.length + cloud.length + 2);
+  const calls = [];
+  const load = async (id, version) => {
+    calls.push([id, version]);
+    return { id, version, signer:pkg.signer, client:'fixture' };
+  };
+  const sandboxId = 'agistack.cloud-sandbox';
+  const first = cloud.map(row => row.id === sandboxId ? { ...row, version:'0.2.3' } : row);
+  const pairs = await loadTargets(first, load);
+  const edge = pairs.get('agistack.cloud-edge');
+  assert.equal(edge.original.version, '0.2.6');
+  assert.equal(edge.updated.version, cloud.find(row => row.id === edge.original.id).version);
+  const sandbox = pairs.get(sandboxId);
+  assert.equal(sandbox.original.version, '0.2.3');
+  assert.equal(sandbox.updated, undefined);
+  assert.equal(calls.length, 3);
+  const next = await loadTargets([{id:sandboxId, version:'0.2.4'}], load);
+  assert.equal(next.get(sandboxId).updated.version, '0.2.4');
+  await assert.rejects(loadTargets(cloud, async (id, version) => ({
+    ...await load(id, version), signer:version,
+  })), /agistack.cloud-edge/);
+});
+
+test('Cloud Edge checks Web device history through upgrade and rollback', async () => {
+  const devices = [];
+  const probe = await businessProbe({
+    id:'agistack.cloud-edge', profile:'cloud',
+    get:async path => path.endsWith('/devices')
+      ? { devices } : { runtime_profile:'cloud', connected:false, tunnel_state:'server_mode' },
+    post:async (path, body) => {
+      assert.ok(path.endsWith('/devices/presence'));
+      devices.push(body);
+      return body;
+    },
+  });
+  await probe('original');
+  await probe('updated');
+  devices.shift();
+  await assert.rejects(probe('rollback'), /web/);
+});
+
+test('cloud probes check stable Desktop identity and active Sandbox provider', async () => {
+  let device_id = 'dev-aa1234567890';
+  const probe = await businessProbe({
+    id:'agistack.cloud-edge', profile:'desktop',
+    get:async () => ({ runtime_profile:'desktop', connected:false, tunnel_state:'disconnected', device_id }),
+  });
+  await probe('original');
+  await probe('updated');
+  device_id = 'dev-bb1234567890';
+  await assert.rejects(probe('rollback'), /device identity/);
+
+  const sandbox = await businessProbe({
+    id:'agistack.cloud-sandbox',
+    get:async path => path.endsWith('/providers')
+      ? { providers:[{provider_id:'docker', active:false}, {provider_id:'cubesandbox', active:true}] }
+      : { active_provider:'cubesandbox', fallback_provider:'docker', fallback_enabled:true },
+  });
+  await sandbox('original');
+});
 
 function fixture(t) {
   const dir = mkdtempDisposableSync(join(tmpdir(), 'release-review-'));

@@ -232,7 +232,9 @@ method = "POST"
 path = "/tasks/{task_id}/approve"
 auth = "required"
 permission = "agistack.cloud-edge:dispatch"
-description = "Reject remote approval and direct the user to approve on the target device"
+# Keep the exact 0.2.x route contract for installed hosts. This legacy
+# endpoint rejects remote decisions and directs approval to the device.
+description = "Forward an approval decision to a waiting task on the target device"
 
 [[routes]]
 response_mode = "unary"

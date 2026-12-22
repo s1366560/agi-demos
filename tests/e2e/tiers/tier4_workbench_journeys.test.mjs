@@ -144,10 +144,11 @@ test('T4-PJOURNEY-03: Decoupled plugin-carried Edge-Cloud hybrid, revocable devi
   await deskHost.stop({ keepDirs: true });
   const deskRestarted = await startHost({ profile: 'desktop', dataDir: deskDirs.dataDir, workspaceDir: deskDirs.workspaceDir });
   cleanup.add(() => deskRestarted.stop({ keepDirs: true }));
-  await waitUntil(async () => {
+  const restoredDevice = await waitUntil(async () => {
     const st = await deskRestarted.json('GET', '/api/v1/p/agistack.cloud-edge/cloud/status');
     return st.connected === true && st.tunnel_state === 'connected' ? st : null;
   }, { timeoutMs: 10_000, intervalMs: 50, label: 'j03 desktop restart auto-reconnect' });
+  assert.equal(restoredDevice.device_id, connectedDeviceId);
   assert.deepEqual((await deskRestarted.json('GET', `/api/v1/p/agistack.cloud-edge/sessions/${sid}/target`)).target, { mode: 'cloud' });
 
   const frames2 = await sendWsTurnAndWait(deskRestarted, { sessionId: sid, message: 'J03_PROXY_TURN_2' });
@@ -185,6 +186,12 @@ test('T4-PJOURNEY-03: Decoupled plugin-carried Edge-Cloud hybrid, revocable devi
   cleanup.add(() => ws2.close());
   ws2.sendJson(simHello);
   await ws2.waitForJson((f) => f.type === 'hello_ack');
+  const heartbeat = setInterval(() => {
+    if (!ws2.isClosed()) ws2.sendJson({
+      type: 'heartbeat', device_id: simHello.device_id, active_tasks: 0, ts_ms: Date.now(),
+    });
+  }, 5_000);
+  cleanup.add(() => clearInterval(heartbeat));
   await waitUntil(() => ws1.isClosed(), { timeoutMs: 5_000, label: 'j03 zombie ws1 eviction' });
 
   const task = await cloudHost.json('POST', '/api/v1/p/agistack.cloud-edge/tasks', {
@@ -238,8 +245,14 @@ test('T4-PJOURNEY-03: Decoupled plugin-carried Edge-Cloud hybrid, revocable devi
 
     const edge = '/api/v1/p/agistack.cloud-edge';
     const auth = edgeOrg.member.auth;
+    const web = { device_id: 'web-j03', kind: 'web', device_name: 'Browser' };
+    await cloudHost.json('POST', edge + '/devices/presence', { auth, json: web });
     const peerDevices = await replicaB.json('GET', edge + '/devices', { auth });
     assert.equal(peerDevices.devices.find((d) => d.device_id === simHello.device_id)?.status, 'online');
+    assert.equal(peerDevices.devices.find((d) => d.device_id === web.device_id)?.status, 'online');
+    await replicaB.json('DELETE', edge + '/devices/' + web.device_id, { auth });
+    const afterForget = await cloudHost.json('GET', edge + '/devices', { auth });
+    assert.ok(!afterForget.devices.some((d) => d.device_id === web.device_id));
     const cross = {
       device_id: simHello.device_id, prompt: 'J03 cross-replica dispatch',
       idempotency_key: 'j03-cross', workspace_hint: '/tmp/j03', timeout_ms: 15_000,

@@ -73,13 +73,7 @@ impl DeviceRegistry {
         change: PresenceChange,
     ) -> RuntimeResult<()> {
         let key = DeviceKey::new(&p.tenant_id, &p.user_id, device);
-        let ttl = self
-            .host
-            .settings_get()
-            .get("heartbeat_ttl_secs")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(45)
-            .clamp(15, 600);
+        let ttl = self.heartbeat_ttl_secs();
         for _ in 0..16 {
             let (rev, body) = j
                 .load(&p.tenant_id, &p.user_id)
