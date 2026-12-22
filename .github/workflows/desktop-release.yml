@@ -286,20 +286,21 @@ jobs:
           CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
           mkdir -p "$CARGO_DIR/registry" "$CARGO_DIR/git" target
           docker run --rm \
-            -v "$GITHUB_WORKSPACE:/workspace" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -v "$CARGO_DIR/registry:/opt/cargo/registry" \
             -v "$CARGO_DIR/git:/opt/cargo/git" \
-            -w /workspace \
+            -w "$GITHUB_WORKSPACE" \
             -e CARGO_HOME=/opt/cargo \
             -e RUSTUP_HOME=/opt/rustup \
             -e RUSTUP_TOOLCHAIN=1.100.1 \
+            -e WORKSPACE="$GITHUB_WORKSPACE" \
             -e TARGET="$TARGET" \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -e CARGO_TERM_COLOR=always \
             ubuntu:22.04 \
             bash -euo pipefail -c '
-              trap "chown -R \"$HOST_UID:$HOST_GID\" /workspace/target /opt/cargo/registry /opt/cargo/git 2>/dev/null || true" EXIT
+              trap "chown -R \"$HOST_UID:$HOST_GID\" \"$WORKSPACE/target\" /opt/cargo/registry /opt/cargo/git 2>/dev/null || true" EXIT
               export DEBIAN_FRONTEND=noninteractive
               apt-get update
               apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev curl ca-certificates
@@ -424,17 +425,19 @@ jobs:
 
           if [[ "$OS_SIGNED" != "true" || "$PLATFORM" == "linux" ]]; then
             export CSC_IDENTITY_AUTO_DISCOVERY=false
-            unset APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID WIN_CSC_KEY_PASSWORD
+            unset CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK WIN_CSC_KEY_PASSWORD
+            unset APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
           elif [[ "$PLATFORM" == "darwin" ]]; then
-            unset WIN_CSC_KEY_PASSWORD
+            unset WIN_CSC_LINK WIN_CSC_KEY_PASSWORD
             write_b64_secret APPLE_CERT_B64 apple-cert.p12
             export CSC_LINK="$RUNNER_TEMP/apple-cert.p12"
             export CSC_KEY_PASSWORD="$APPLE_CERT_PASSWORD"
-            if [[ -n "${APPLE_API_KEY_B64:-}" ]]; then
-              write_b64_secret APPLE_API_KEY_B64 AuthKey.p8
-              export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
-            elif [[ -n "${APPLE_API_KEY_RAW:-}" ]]; then
-              if [[ "$APPLE_API_KEY_RAW" == *"-----BEGIN"* ]]; then
+            # Disambiguate notarization credentials because app-builder-lib checks APPLE_ID before APPLE_API_KEY.
+            if [[ ( -n "${APPLE_API_KEY_B64:-}" || -n "${APPLE_API_KEY_RAW:-}" ) && -n "${APPLE_API_KEY_ID:-}" && -n "${APPLE_API_ISSUER:-}" ]]; then
+              if [[ -n "${APPLE_API_KEY_B64:-}" ]]; then
+                write_b64_secret APPLE_API_KEY_B64 AuthKey.p8
+                export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
+              elif [[ "$APPLE_API_KEY_RAW" == *"-----BEGIN"* ]]; then
                 node -e '
                   const fs = require("node:fs");
                   const path = require("node:path");
@@ -446,14 +449,24 @@ jobs:
               else
                 export APPLE_API_KEY="$APPLE_API_KEY_RAW"
               fi
+              unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+            elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+              unset APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
+            else
+              echo "ERROR: Complete Apple notarization credentials are required when OS_SIGNED=true." >&2
+              exit 1
             fi
           elif [[ "$PLATFORM" == "win32" ]]; then
-            unset APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+            unset CSC_LINK CSC_KEY_PASSWORD
+            unset APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
             # Decode PFX to a file path rather than passing raw base64 in WIN_CSC_LINK (avoids 8,192-char Windows env truncation).
             write_b64_secret WIN_CSC_CERT_B64 win-cert.pfx
             export WIN_CSC_LINK="$(cygpath -w "$RUNNER_TEMP/win-cert.pfx")"
             export WIN_CSC_KEY_PASSWORD="$WIN_CSC_KEY_PASSWORD"
           fi
+
+          # Strip raw signing secret inputs before invoking child build and packaging processes.
+          unset APPLE_CERT_B64 APPLE_CERT_PASSWORD APPLE_API_KEY_B64 APPLE_API_KEY_RAW WIN_CSC_CERT_B64
 
           pnpm --filter @agistack/desktop build
           # Pass ONLY --config staged/builder-override.json (it extends ./electron-builder.yml and replaces array publish).
@@ -564,6 +577,7 @@ jobs:
           rm -f "$STAGE_DIR/latest-mac-arm64.yml" "$STAGE_DIR/latest-mac-x64.yml"
 
           # Prepare Ed25519 signing key (ephemeral keypair allowed in dry_run when secret is absent).
+          rm -f "$KEY_FILE"
           if [[ -n "${DESKTOP_UPDATE_SIGNING_KEY_B64:-}" ]]; then
             node -e '
               const fs = require("node:fs");
@@ -571,6 +585,7 @@ jobs:
               fs.writeFileSync(process.argv[1], Buffer.from(raw, "base64"), { mode: 0o600 });
               fs.chmodSync(process.argv[1], 0o600);
             ' "$KEY_FILE"
+            unset DESKTOP_UPDATE_SIGNING_KEY_B64
             if [[ "$DRY_RUN" == "true" ]]; then
               HAS_KEYS="$(node -e 'process.stdout.write(String(Object.keys(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))).length > 0))' "$TRUSTED_KEYS")"
               if [[ "$HAS_KEYS" != "true" ]]; then
@@ -585,6 +600,7 @@ jobs:
               fi
             fi
           elif [[ "$DRY_RUN" == "true" ]]; then
+            unset DESKTOP_UPDATE_SIGNING_KEY_B64
             TRUSTED_KEYS="$RUNNER_TEMP/ephemeral-trusted-keys.json"
             node scripts/desktop-update-manifest.mjs keygen \
               --out "$KEY_FILE" \
@@ -613,6 +629,14 @@ jobs:
               | xargs -0 -r sha256sum > SHA256SUMS.txt
           )
           test -s "$STAGE_DIR/SHA256SUMS.txt"
+
+          # Assert exact 23 staged release files (6 installers + 2 DMGs + 4 blockmaps + 5 manifests + 5 sigs + SHA256SUMS.txt)
+          # for both dry-run and real releases.
+          STAGED_COUNT="$(find "$STAGE_DIR" -maxdepth 1 -type f | wc -l | tr -d ' ')"
+          if [[ "$STAGED_COUNT" -ne 23 ]]; then
+            echo "ERROR: Expected exactly 23 staged release files, found $STAGED_COUNT." >&2
+            exit 1
+          fi
 
       - name: Clean up temporary signing key
         if: always()
