@@ -541,37 +541,17 @@ test('Review Focus #5: IPC sender verification, preference validation, release U
 
   let managerCallCount = 0;
   const wrappedManager = {
-    getState: () => {
-      managerCallCount += 1;
-      return manager.getState();
-    },
-    checkForUpdates: (src) => {
-      managerCallCount += 1;
-      return manager.checkForUpdates(src);
-    },
-    downloadUpdate: () => {
-      managerCallCount += 1;
-      return manager.downloadUpdate();
-    },
-    installAndRestart: () => {
-      managerCallCount += 1;
-      return manager.installAndRestart();
-    },
-    setPreferences: (patch) => {
-      managerCallCount += 1;
-      return manager.setPreferences(patch);
-    },
-    openReleasePage: (url) => {
-      managerCallCount += 1;
-      return manager.openReleasePage(url);
-    },
+    getState: () => { managerCallCount += 1; return manager.getState(); },
+    checkForUpdates: (src) => { managerCallCount += 1; return manager.checkForUpdates(src); },
+    downloadUpdate: () => { managerCallCount += 1; return manager.downloadUpdate(); },
+    installAndRestart: () => { managerCallCount += 1; return manager.installAndRestart(); },
+    setPreferences: (patch) => { managerCallCount += 1; return manager.setPreferences(patch); },
+    openReleasePage: (url) => { managerCallCount += 1; return manager.openReleasePage(url); },
   };
 
   const ipcBridge = bindDesktopUpdateIpc({
     ipcMain,
-    assertTrustedSender: () => {
-      if (!trusted) throw new Error('Untrusted IPC sender');
-    },
+    assertTrustedSender: () => { if (!trusted) throw new Error('Untrusted IPC sender'); },
     manager: wrappedManager,
     getWebContents: () => webContents,
     throttleMs: 60,
@@ -579,12 +559,8 @@ test('Review Focus #5: IPC sender verification, preference validation, release U
   t.after(() => ipcBridge.dispose());
 
   const channels = [
-    'desktop:update-get-state',
-    'desktop:update-check',
-    'desktop:update-download',
-    'desktop:update-install',
-    'desktop:update-set-preferences',
-    'desktop:update-open-release',
+    'desktop:update-get-state', 'desktop:update-check', 'desktop:update-download',
+    'desktop:update-install', 'desktop:update-set-preferences', 'desktop:update-open-release',
   ];
 
   // Untrusted sender rejected on all 6 channels without invoking manager.
@@ -596,27 +572,16 @@ test('Review Focus #5: IPC sender verification, preference validation, release U
   // Trusted sender: reject invalid preferences.
   trusted = true;
   for (const badPatch of [
-    { track: 'nightly' },
-    { autoCheck: 'yes' },
-    { autoDownload: 1 },
-    null,
-    ['beta'],
-    { unexpected: true },
+    { track: 'nightly' }, { autoCheck: 'yes' }, { autoDownload: 1 }, null, ['beta'], { unexpected: true },
   ]) {
-    await assert.rejects(
-      () => ipcMain.invoke('desktop:update-set-preferences', {}, badPatch),
-      /invalid/i,
-    );
+    await assert.rejects(() => ipcMain.invoke('desktop:update-set-preferences', {}, badPatch), /invalid/i);
   }
   assert.equal(manager.getState().preferences.track, 'stable');
   assert.equal(manager.getState().preferences.autoCheck, true);
   assert.equal(manager.getState().preferences.autoDownload, true);
 
   // Valid preferences update succeeds.
-  const updatedPrefs = await ipcMain.invoke('desktop:update-set-preferences', {}, {
-    track: 'beta',
-    autoCheck: false,
-  });
+  const updatedPrefs = await ipcMain.invoke('desktop:update-set-preferences', {}, { track: 'beta', autoCheck: false });
   assert.deepEqual(updatedPrefs, { track: 'beta', autoCheck: false, autoDownload: true });
 
   // open-release rejects non-HTTPS, off-repo, off-host, and path-traversal URLs.
@@ -637,19 +602,12 @@ test('Review Focus #5: IPC sender verification, preference validation, release U
   const validUrl = `https://github.com/${DEFAULT_UPDATE_RELEASE_REPO}/releases/tag/v0.9.0`;
   assert.equal(await ipcMain.invoke('desktop:update-open-release', {}, validUrl), true);
   assert.equal(await ipcMain.invoke('desktop:update-open-release', {}), true);
-  assert.deepEqual(openedUrls, [
-    validUrl,
-    `https://github.com/${DEFAULT_UPDATE_RELEASE_REPO}/releases`,
-  ]);
+  assert.deepEqual(openedUrls, [validUrl, `https://github.com/${DEFAULT_UPDATE_RELEASE_REPO}/releases`]);
 
   // Rapid downloading broadcasts emit leading immediately + trailing after throttleMs (<=4Hz).
   const baseState = manager.getState();
   for (let pct = 5; pct <= 50; pct += 5) {
-    ipcBridge.broadcastState({
-      ...baseState,
-      phase: 'downloading',
-      progress: { percent: pct, bytesPerSecond: 1000, transferred: pct * 10, total: 1000 },
-    });
+    ipcBridge.broadcastState({ ...baseState, phase: 'downloading', progress: { percent: pct, bytesPerSecond: 1000, transferred: pct * 10, total: 1000 } });
   }
   assert.equal(sent.length, 1, 'only leading downloading frame sent immediately');
   assert.equal(sent[0].channel, 'desktop:update-state');
@@ -661,19 +619,10 @@ test('Review Focus #5: IPC sender verification, preference validation, release U
 
   // Subsequent burst cancelled cleanly when downloaded transition flushes immediately.
   for (let pct = 60; pct <= 90; pct += 10) {
-    ipcBridge.broadcastState({
-      ...baseState,
-      phase: 'downloading',
-      progress: { percent: pct, bytesPerSecond: 1000, transferred: pct * 10, total: 1000 },
-    });
+    ipcBridge.broadcastState({ ...baseState, phase: 'downloading', progress: { percent: pct, bytesPerSecond: 1000, transferred: pct * 10, total: 1000 } });
   }
   const beforeDownloaded = sent.length;
-  ipcBridge.broadcastState({
-    ...baseState,
-    phase: 'downloaded',
-    downloadedVersion: '0.9.0',
-    progress: null,
-  });
+  ipcBridge.broadcastState({ ...baseState, phase: 'downloaded', downloadedVersion: '0.9.0', progress: null });
   assert.equal(sent.length, beforeDownloaded + 1);
   assert.equal(sent[sent.length - 1].payload.phase, 'downloaded');
 
@@ -681,10 +630,8 @@ test('Review Focus #5: IPC sender verification, preference validation, release U
   assert.equal(sent.length, beforeDownloaded + 1, 'stale downloading frame must not emit after downloaded');
 });
 
-test('disabled mode stays unsupported and quiet auto check failure preserves verified available state', async (t) => {
-  const { manager: disabledMgr, adapter: disabledAdapter } = createHarness(t, {
-    deps: { isPackaged: false, env: {} },
-  });
+test('disabled mode stays unsupported and quiet auto check failure preserves verified available state only when adapter was not mutated', async (t) => {
+  const { manager: disabledMgr, adapter: disabledAdapter } = createHarness(t, { deps: { isPackaged: false, env: {} } });
   assert.equal(disabledMgr.getState().capability, 'disabled');
   assert.equal(disabledMgr.getState().phase, 'unsupported');
   await disabledMgr.checkForUpdates('manual');
@@ -693,24 +640,143 @@ test('disabled mode stays unsupported and quiet auto check failure preserves ver
   const { manager, adapter } = createHarness(t);
   await manager.setPreferences({ autoDownload: false });
   const info = makeUpdateInfo('0.7.0');
-  adapter.onCheck = async () => {
-    adapter.emit('update-available', info);
-    return { isUpdateAvailable: true, updateInfo: info };
-  };
+  adapter.onCheck = async () => { adapter.emit('update-available', info); return { isUpdateAvailable: true, updateInfo: info }; };
   await manager.checkForUpdates('manual');
   assert.equal(manager.getState().phase, 'available');
 
-  // Subsequent background check fails transiently; verified available state stays downloadable.
-  adapter.onCheck = async () => {
-    throw new Error('ETIMEDOUT');
-  };
-  const reverted = await manager.checkForUpdates('auto');
-  assert.equal(reverted.phase, 'available');
-  adapter.onDownload = async () => {
-    adapter.emit('update-downloaded', { ...info, downloadedFile: '/tmp/u.AppImage' });
-    return ['/tmp/u.AppImage'];
-  };
-  const dl = await manager.downloadUpdate();
-  assert.equal(dl.phase, 'downloaded');
+  // Background check fails BEFORE adapter returns update info -> prior verified state stays downloadable.
+  adapter.onCheck = async () => { throw new Error('ETIMEDOUT'); };
+  assert.equal((await manager.checkForUpdates('auto')).phase, 'available');
+  adapter.onDownload = async () => { adapter.emit('update-downloaded', { ...info, downloadedFile: '/tmp/u.AppImage' }); return ['/tmp/u.AppImage']; };
+  assert.equal((await manager.downloadUpdate()).phase, 'downloaded');
   assert.equal(adapter.downloadCalls, 1);
+});
+
+test('Finding #1: background re-check that mutates adapter then hits verifyManifest network_error clears verification and reverts to idle', async (t) => {
+  let failVerifyWithNetwork = false;
+  const { manager, adapter } = createHarness(t, {
+    deps: {
+      verifyManifest: async (opts) => {
+        if (failVerifyWithNetwork) throw new UpdateVerificationError('network_error', 'HTTP 503 fetching .sig');
+        return {
+          keyId: '0123456789abcdef0123456789abcdef',
+          createdAtUtc: '2026-12-22T00:00:00Z',
+          manifest: { version: opts.updateInfo.version, files: [{ url: opts.updateInfo.path ?? 'u.bin', sha512: opts.updateInfo.sha512 ?? 'abc' }] },
+        };
+      },
+    },
+  });
+  await manager.setPreferences({ autoDownload: false });
+  const v1 = makeUpdateInfo('0.7.0');
+  adapter.onCheck = async () => { adapter.emit('update-available', v1); return { isUpdateAvailable: true, updateInfo: v1 }; };
+  assert.equal((await manager.checkForUpdates('manual')).phase, 'available');
+
+  // Subsequent auto check mutates adapter with a new/tampered payload whose .sig fetch hits 503 on both attempts.
+  failVerifyWithNetwork = true;
+  const tamperedSameVer = { ...v1, sha512: 'tampered-sha512' };
+  adapter.onCheck = async () => { adapter.emit('update-available', tamperedSameVer); return { isUpdateAvailable: true, updateInfo: tamperedSameVer }; };
+  const after = await manager.checkForUpdates('auto');
+  assert.equal(after.phase, 'idle');
+  assert.equal(after.availableVersion, null);
+  assert.equal(after.downloadedVersion, null);
+  assert.equal(after.releaseUrl, null);
+  assert.equal(after.errorCode, null);
+
+  // Must refuse downloading the unverified adapter payload.
+  await manager.downloadUpdate();
+  assert.equal(adapter.downloadCalls, 0);
+});
+
+test('Finding #2: recovers host when quitAndInstall emits error synchronously, both emits+throws, or emits asynchronously', async (t) => {
+  const info = makeUpdateInfo('0.8.0');
+  const setupDownloaded = async (onQuit) => {
+    const h = createHarness(t);
+    h.adapter.onCheck = async () => { h.adapter.emit('update-available', info); return { isUpdateAvailable: true, updateInfo: info }; };
+    h.adapter.onDownload = async () => { h.adapter.emit('update-downloaded', { ...info, downloadedFile: '/tmp/u.AppImage' }); return ['/tmp/u.AppImage']; };
+    h.adapter.onQuitAndInstall = onQuit(h.adapter);
+    await h.manager.checkForUpdates('manual');
+    assert.equal(h.manager.getState().phase, 'downloaded');
+    return h;
+  };
+
+  // 1) Synchronous error event without throwing (real BaseUpdater.install behavior)
+  const hSync = await setupDownloaded((ad) => () => { ad.emit('error', new Error('No update filepath provided')); });
+  assert.equal(await hSync.manager.installAndRestart(), false);
+  assert.equal(hSync.manager.isInstalling, false);
+  assert.equal(hSync.manager.getState().phase, 'error');
+  assert.equal(hSync.manager.getState().errorCode, 'install_failed');
+  assert.deepEqual(hSync.events, ['beginUpdateQuit', 'stopHost:start', 'stopHost:done', 'endUpdateQuit', 'restartHost']);
+
+  // 2) Both emits error synchronously AND throws synchronously -> recovers exactly once
+  const hBoth = await setupDownloaded((ad) => () => { ad.emit('error', new Error('spawn failed')); throw new Error('spawn failed'); });
+  assert.equal(await hBoth.manager.installAndRestart(), false);
+  assert.equal(hBoth.manager.isInstalling, false);
+  assert.deepEqual(hBoth.events, ['beginUpdateQuit', 'stopHost:start', 'stopHost:done', 'endUpdateQuit', 'restartHost']);
+
+  // 3) Asynchronous error event emitted after quitAndInstall returns (spawn/Squirrel failure)
+  const hAsync = await setupDownloaded((ad) => () => { setTimeout(() => ad.emit('error', new Error('Squirrel install failed')), 5); });
+  assert.equal(await hAsync.manager.installAndRestart(), true);
+  assert.equal(hAsync.manager.isInstalling, true);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(hAsync.manager.isInstalling, false);
+  assert.equal(hAsync.manager.getState().phase, 'error');
+  assert.equal(hAsync.manager.getState().errorCode, 'install_failed');
+  assert.deepEqual(hAsync.events, ['beginUpdateQuit', 'stopHost:start', 'stopHost:done', 'endUpdateQuit', 'restartHost']);
+});
+
+test('Finding #3: packaged non-AppImage Linux sets forceDevUpdateConfig=true for notify-only checks while blocking download', async (t) => {
+  const { manager, adapter } = createHarness(t, {
+    deps: { platform: 'linux', arch: 'x64', isPackaged: true, env: {} },
+  });
+  assert.equal(manager.getState().capability, 'notify-only');
+  assert.equal(adapter.forceDevUpdateConfig, true);
+  assert.equal(adapter.feedCalls.length, 0);
+
+  const info = makeUpdateInfo('0.8.1');
+  adapter.onCheck = async () => { adapter.emit('update-available', info); return { isUpdateAvailable: true, updateInfo: info }; };
+  const state = await manager.checkForUpdates('manual');
+  assert.equal(state.phase, 'available');
+  assert.equal(state.availableVersion, '0.8.1');
+  assert.equal(adapter.downloadCalls, 0);
+  await manager.downloadUpdate();
+  assert.equal(adapter.downloadCalls, 0);
+  assert.equal(await manager.installAndRestart(), false);
+});
+
+test('Finding #4: rejects out-of-phase/malformed update-downloaded events and never hangs in downloading phase', async (t) => {
+  const info = makeUpdateInfo('0.8.2');
+
+  // 1) Out-of-phase update-downloaded while phase=available (autoDownload=false) is ignored.
+  const h1 = createHarness(t);
+  await h1.manager.setPreferences({ autoDownload: false });
+  h1.adapter.onCheck = async () => { h1.adapter.emit('update-available', info); return { isUpdateAvailable: true, updateInfo: info }; };
+  await h1.manager.checkForUpdates('manual');
+  h1.adapter.emit('update-downloaded', { ...info, downloadedFile: '/tmp/out-of-phase.AppImage' });
+  assert.equal(h1.manager.getState().phase, 'available');
+  assert.equal(await h1.manager.installAndRestart(), false);
+
+  // 2) Malformed/missing-version or mismatched update-downloaded during download transitions to error, not stuck downloading.
+  for (const badPayload of [undefined, {}, { version: '' }, { version: '9.9.9' }]) {
+    const hBad = createHarness(t);
+    await hBad.manager.setPreferences({ autoDownload: false });
+    hBad.adapter.onCheck = async () => { hBad.adapter.emit('update-available', info); return { isUpdateAvailable: true, updateInfo: info }; };
+    hBad.adapter.onDownload = async () => { hBad.adapter.emit('update-downloaded', badPayload); return ['/tmp/bad.AppImage']; };
+    await hBad.manager.checkForUpdates('manual');
+    const st = await hBad.manager.downloadUpdate();
+    assert.equal(st.phase, 'error');
+    assert.equal(st.errorCode, 'verification_failed');
+    assert.equal(st.progress, null);
+    assert.equal(await hBad.manager.installAndRestart(), false);
+  }
+
+  // 3) downloadUpdate resolves without emitting update-downloaded -> transitions to download_failed error.
+  const hSilent = createHarness(t);
+  await hSilent.manager.setPreferences({ autoDownload: false });
+  hSilent.adapter.onCheck = async () => { hSilent.adapter.emit('update-available', info); return { isUpdateAvailable: true, updateInfo: info }; };
+  hSilent.adapter.onDownload = async () => [];
+  await hSilent.manager.checkForUpdates('manual');
+  const stSilent = await hSilent.manager.downloadUpdate();
+  assert.equal(stSilent.phase, 'error');
+  assert.equal(stSilent.errorCode, 'download_failed');
+  assert.equal(stSilent.progress, null);
 });

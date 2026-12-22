@@ -1,10 +1,10 @@
 import path from 'node:path';
 import type { BoundedLogBuffer } from './hostRecovery';
 import { redactSecrets } from './hostRecovery';
-import { isSafeExternalUrl } from './securityGuards';
 import {
-  buildReleaseTagUrl, detectUpdateCapability, loadUpdatePreferences, readBuildMeta, resolveUpdateChannel,
-  saveUpdatePreferences, type DesktopUpdatePreferences, type DesktopUpdateProgress, type DesktopUpdateState,
+  buildReleaseTagUrl, detectUpdateCapability, isAllowedReleaseUrl, loadUpdatePreferences,
+  readBuildMeta, resolveUpdateChannel, saveUpdatePreferences, validatePreferencesPatch,
+  type DesktopUpdatePreferences, type DesktopUpdateProgress, type DesktopUpdateState,
   type UpdateCapabilityMode, type UpdateErrorCode, type UpdateStatusPhase,
 } from './updaterConfig';
 import {
@@ -12,6 +12,7 @@ import {
   type UpdateInfoLike, type VerifiedManifestResult, type VerifyRemoteManifestOptions,
 } from './updateSignature';
 
+export { isAllowedReleaseUrl, validatePreferencesPatch } from './updaterConfig';
 export const STARTUP_CHECK_DELAY_MS = 15_000;
 export const PERIODIC_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 export const BACKGROUND_RETRY_DELAY_MS = 2_000;
@@ -48,42 +49,12 @@ export interface DesktopUpdateManagerDeps {
   readonly startupDelayMs?: number; readonly periodicIntervalMs?: number; readonly retryDelayMs?: number;
 }
 
-const ALLOWED_PREF_KEYS = new Set(['track', 'autoCheck', 'autoDownload']);
 const NO_RELEASE_CODES = new Set(['ERR_UPDATER_NO_PUBLISHED_VERSIONS', 'ERR_UPDATER_LATEST_VERSION_NOT_FOUND', 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND']);
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const errMsg = (err: unknown, fallback: string): string =>
   err instanceof Error && err.message.trim() ? err.message.trim() : typeof err === 'string' && err.trim() ? err.trim() : fallback;
 const toUpdateInfoLike = (v: unknown): UpdateInfoLike | null =>
   isRecord(v) && typeof v.version === 'string' && v.version.trim() ? (v as unknown as UpdateInfoLike) : null;
-
-export function validatePreferencesPatch(patch: unknown): Partial<DesktopUpdatePreferences> {
-  if (!isRecord(patch)) throw new Error('Invalid update preferences patch');
-  for (const key of Object.keys(patch)) if (!ALLOWED_PREF_KEYS.has(key)) throw new Error(`Invalid update preference key: ${key}`);
-  const out: Partial<DesktopUpdatePreferences> = {};
-  if ('track' in patch && patch.track !== undefined) {
-    if (patch.track !== 'stable' && patch.track !== 'beta') throw new Error('Invalid update preference: track');
-    out.track = patch.track;
-  }
-  for (const key of ['autoCheck', 'autoDownload'] as const) {
-    if (key in patch && patch[key] !== undefined) {
-      if (typeof patch[key] !== 'boolean') throw new Error(`Invalid update preference: ${key}`);
-      out[key] = patch[key];
-    }
-  }
-  return out;
-}
-
-export function isAllowedReleaseUrl(rawUrl: unknown, releaseRepo: string): rawUrl is string {
-  if (!isSafeExternalUrl(rawUrl)) return false;
-  let parsed: URL;
-  try { parsed = new URL(rawUrl); } catch { return false; }
-  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com'
-      || parsed.port !== '' || parsed.username !== '' || parsed.password !== '') return false;
-  const prefix = `/${releaseRepo}/releases`;
-  if (parsed.pathname !== prefix && !parsed.pathname.startsWith(`${prefix}/`)) return false;
-  try { const decoded = decodeURIComponent(parsed.pathname); return !decoded.includes('..') && !decoded.includes('\\'); }
-  catch { return false; }
-}
 
 function classifyError(err: unknown, stage: 'check' | 'download'): UpdateErrorCode {
   if (err instanceof UpdateVerificationError) return err.code;
@@ -113,10 +84,11 @@ export class DesktopUpdateManager {
   private state: DesktopUpdateState;
   private verified: { ok: boolean; version: string | null } = { ok: false, version: null };
   private flags = { installing: false, shuttingDown: false, started: false, disposed: false };
+  private install: { phase: 'none' | 'stopping' | 'sync-quit' | 'post-quit'; syncErr: { triggered: boolean; err: unknown } | null } = { phase: 'none', syncErr: null };
   private inflight: {
     check: Promise<DesktopUpdateState> | null; source: 'auto' | 'manual';
-    download: Promise<DesktopUpdateState> | null; available: UpdateInfoLike | null;
-  } = { check: null, source: 'auto', download: null, available: null };
+    download: Promise<DesktopUpdateState> | null; downloadRejected: boolean; available: UpdateInfoLike | null;
+  } = { check: null, source: 'auto', download: null, downloadRejected: false, available: null };
   private timers: {
     startup: ReturnType<typeof setTimeout> | null; periodic: ReturnType<typeof setInterval> | null;
     retry: ReturnType<typeof setTimeout> | null; retryCancel: (() => void) | null;
@@ -186,10 +158,7 @@ export class DesktopUpdateManager {
   async checkForUpdates(source: 'auto' | 'manual' = 'manual'): Promise<DesktopUpdateState> {
     if (this.flags.disposed || this.capability === 'disabled' || !this.adapter || this.flags.installing || this.inflight.download) return this.getState();
     if (source === 'auto' && this.state.phase === 'downloaded') return this.getState();
-    if (this.inflight.check) {
-      if (source === 'manual') this.inflight.source = 'manual';
-      return this.inflight.check;
-    }
+    if (this.inflight.check) { if (source === 'manual') this.inflight.source = 'manual'; return this.inflight.check; }
     this.inflight.source = source;
     const run = this.executeCheck(this.adapter, this.state.phase).finally(() => { if (this.inflight.check === run) this.inflight.check = null; });
     this.inflight.check = run;
@@ -202,11 +171,21 @@ export class DesktopUpdateManager {
     if (this.state.phase === 'downloaded' && this.state.downloadedVersion === this.verified.version) return this.getState();
     if (this.inflight.download) return this.inflight.download;
     this.syncAdapterFlags(this.adapter, false);
+    this.inflight.downloadRejected = false;
     this.updateState({ phase: 'downloading', errorCode: null, errorMessage: null, progress: { percent: 0, bytesPerSecond: 0, transferred: 0, total: 0 } });
     const adapter = this.adapter;
     const promise = (async (): Promise<DesktopUpdateState> => {
-      try { await adapter.downloadUpdate(); }
-      catch (err) {
+      try {
+        await adapter.downloadUpdate();
+        if (!this.flags.disposed && this.state.phase !== 'downloaded') {
+          const errorCode: UpdateErrorCode = this.inflight.downloadRejected ? 'verification_failed' : 'download_failed';
+          const message = this.inflight.downloadRejected
+            ? 'Downloaded update metadata failed version verification'
+            : 'Update download completed without a verified update-downloaded event';
+          this.log(`download incomplete (${errorCode}): ${message}`);
+          this.updateState({ phase: 'error', errorCode, errorMessage: message, progress: null });
+        }
+      } catch (err) {
         if (!this.flags.disposed) {
           const errorCode = classifyError(err, 'download');
           const message = redactSecrets(errMsg(err, 'Update download failed'));
@@ -219,19 +198,26 @@ export class DesktopUpdateManager {
     this.inflight.download = promise;
     return promise;
   }
-
   async installAndRestart(): Promise<boolean> {
     if (this.flags.disposed || this.flags.installing || this.flags.shuttingDown || this.capability !== 'auto'
         || this.state.phase !== 'downloaded' || !this.verified.ok || !this.adapter) return false;
     this.flags.installing = true;
+    this.install = { phase: 'stopping', syncErr: null };
     this.syncAdapterFlags(this.adapter, false);
     this.deps.beginUpdateQuit();
     try { await this.deps.stopHost(); } catch (err) { return this.recoverFailedInstall(err); }
-    if (this.flags.shuttingDown || this.flags.disposed) { this.flags.installing = false; this.deps.endUpdateQuit(); return false; }
-    try { this.adapter.quitAndInstall(true, true); return true; }
-    catch (err) { return this.recoverFailedInstall(err); }
+    if (this.flags.shuttingDown || this.flags.disposed) {
+      this.flags.installing = false; this.install = { phase: 'none', syncErr: null }; this.deps.endUpdateQuit(); return false;
+    }
+    this.install = { phase: 'sync-quit', syncErr: { triggered: false, err: null } };
+    try { this.adapter.quitAndInstall(true, true); }
+    catch (err) { this.install.syncErr = null; return this.recoverFailedInstall(err); }
+    const syncErr = this.install.syncErr;
+    this.install.syncErr = null;
+    if (syncErr?.triggered) return this.recoverFailedInstall(syncErr.err);
+    this.install.phase = 'post-quit';
+    return true;
   }
-
   async setPreferences(patch: unknown): Promise<DesktopUpdatePreferences> {
     const saved = saveUpdatePreferences(this.deps.dataDir, { ...this.state.preferences, ...validatePreferencesPatch(patch) });
     this.updateState({ preferences: saved });
@@ -240,14 +226,12 @@ export class DesktopUpdateManager {
     else if (this.flags.started && !this.flags.disposed && this.capability !== 'disabled' && !this.timers.periodic) this.schedulePeriodicTimer();
     return { ...saved };
   }
-
   async openReleasePage(rawUrl?: unknown): Promise<boolean> {
     const target = rawUrl !== undefined ? rawUrl : (this.state.releaseUrl ?? `https://github.com/${this.state.releaseRepo}/releases`);
     if (!isAllowedReleaseUrl(target, this.state.releaseRepo)) return false;
     await this.deps.openExternal(target);
     return true;
   }
-
   private syncAdapterFlags(adapter: AutoUpdaterAdapter, initial: boolean): void {
     adapter.autoDownload = false;
     adapter.autoInstallOnAppQuit = false;
@@ -256,15 +240,11 @@ export class DesktopUpdateManager {
     else if (initial && adapter.channel === undefined) adapter.channel = null;
     // electron-updater flips allowDowngrade = true inside `set channel(...)`; re-assert false after.
     adapter.allowDowngrade = false;
+    if (initial && (this.feedBaseUrlOverride || (this.capability === 'notify-only' && this.deps.platform === 'linux'))) adapter.forceDevUpdateConfig = true;
     if (initial && this.feedBaseUrlOverride) {
-      if ('forceDevUpdateConfig' in adapter) adapter.forceDevUpdateConfig = true;
-      adapter.setFeedURL({
-        provider: 'generic', url: this.feedBaseUrlOverride, useMultipleRangeRequest: false,
-        ...(this.channel ? { channel: this.channel } : {}),
-      });
+      adapter.setFeedURL({ provider: 'generic', url: this.feedBaseUrlOverride, useMultipleRangeRequest: false, ...(this.channel ? { channel: this.channel } : {}) });
     }
   }
-
   private attachAdapterListeners(adapter: AutoUpdaterAdapter): void {
     const bind = (event: string, fn: (...args: unknown[]) => void): void => { adapter.on(event, fn); this.listeners.push([event, fn]); };
     bind('update-available', (info) => { const p = toUpdateInfoLike(info); if (p) this.inflight.available = p; });
@@ -275,17 +255,29 @@ export class DesktopUpdateManager {
     });
     bind('update-downloaded', (raw) => {
       if (this.flags.disposed) return;
-      if (!this.verified.ok || !this.verified.version || this.capability !== 'auto') { this.log('ignoring unverified update-downloaded event'); return; }
+      if (!this.verified.ok || !this.verified.version || this.capability !== 'auto' || (this.state.phase !== 'downloading' && !this.inflight.download)) {
+        this.log('ignoring unverified or out-of-phase update-downloaded event'); return;
+      }
       const info = toUpdateInfoLike(raw);
-      if (info && info.version !== this.verified.version) { this.log(`ignoring update-downloaded version mismatch (${info.version} !== ${this.verified.version})`); return; }
+      if (!info || info.version !== this.verified.version) {
+        this.inflight.downloadRejected = true;
+        this.log(`ignoring malformed or mismatched update-downloaded event (${info?.version ?? 'missing'} !== ${this.verified.version})`); return;
+      }
       this.updateState({ phase: 'downloaded', availableVersion: this.verified.version, downloadedVersion: this.verified.version, progress: null, errorCode: null, errorMessage: null });
     });
-    bind('error', (err) => { if (!this.flags.disposed) this.log(`adapter error: ${redactSecrets(errMsg(err, 'updater error'))}`); });
+    bind('error', (err) => {
+      if (this.flags.disposed) return;
+      this.log(`adapter error: ${redactSecrets(errMsg(err, 'updater error'))}`);
+      if (!this.flags.installing) return;
+      if (this.install.phase === 'sync-quit' && this.install.syncErr && !this.install.syncErr.triggered) this.install.syncErr = { triggered: true, err };
+      else if (this.install.phase === 'post-quit') void this.recoverFailedInstall(err);
+    });
   }
 
   private async executeCheck(adapter: AutoUpdaterAdapter, prevPhase: UpdateStatusPhase): Promise<DesktopUpdateState> {
     this.syncAdapterFlags(adapter, false);
     const prevVerified = { ...this.verified };
+    let adapterMutated = false;
     this.verified = { ok: false, version: null };
     this.updateState({ phase: 'checking', errorCode: null, errorMessage: null });
     const maxAttempts = this.inflight.source === 'auto' ? 2 : 1;
@@ -301,10 +293,12 @@ export class DesktopUpdateManager {
           this.updateState({ phase: 'not-available', availableVersion: null, releaseUrl: null, progress: null, lastCheckedAt: new Date().toISOString(), errorCode: null, errorMessage: null });
           return this.getState();
         }
+        adapterMutated = true;
         await this.verifyAndAccept(info);
         return this.getState();
       } catch (err) {
         if (this.flags.disposed) return this.getState();
+        if (this.inflight.available) adapterMutated = true;
         const errorCode = classifyError(err, 'check');
         const message = redactSecrets(errMsg(err, 'Update check failed'));
         this.log(`check failed (${this.inflight.source}, attempt=${attempt}, ${errorCode}): ${message}`);
@@ -314,10 +308,14 @@ export class DesktopUpdateManager {
         }
         if (this.inflight.source === 'manual' || errorCode === 'verification_failed') {
           this.updateState({ phase: 'error', errorCode, errorMessage: message, progress: null });
+        } else if (!adapterMutated && prevPhase === 'available') {
+          this.verified = prevVerified;
+          this.updateState({ phase: 'available', errorCode: null, errorMessage: null });
+        } else if (!adapterMutated && prevPhase === 'not-available') {
+          this.updateState({ phase: 'not-available', errorCode: null, errorMessage: null });
         } else {
-          const quiet: UpdateStatusPhase = prevPhase === 'not-available' || prevPhase === 'available' || prevPhase === 'downloaded' ? prevPhase : 'idle';
-          if (quiet === 'available' || quiet === 'downloaded') this.verified = prevVerified;
-          this.updateState({ phase: quiet, errorCode: null, errorMessage: null });
+          this.verified = { ok: false, version: null };
+          this.updateState({ phase: 'idle', availableVersion: null, downloadedVersion: null, releaseUrl: null, progress: null, errorCode: null, errorMessage: null });
         }
         return this.getState();
       }
@@ -350,10 +348,13 @@ export class DesktopUpdateManager {
     });
     if (this.capability === 'auto' && this.state.preferences.autoDownload) void this.downloadUpdate();
   }
+
   private async recoverFailedInstall(err: unknown): Promise<boolean> {
+    if (!this.flags.installing) return false;
     const message = redactSecrets(errMsg(err, 'Failed to install update'));
     this.log(`install failed: ${message}`);
     this.flags.installing = false;
+    this.install = { phase: 'none', syncErr: null };
     this.deps.endUpdateQuit();
     this.updateState({ phase: 'error', errorCode: 'install_failed', errorMessage: message });
     try { await this.deps.restartHost(); } catch (e) { this.log(`host restart after failed install failed: ${redactSecrets(errMsg(e, 'restart failed'))}`); }

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { isProtectedWorkspaceRoot } from './securityGuards';
+import { isProtectedWorkspaceRoot, isSafeExternalUrl } from './securityGuards';
 
 export const DEFAULT_UPDATE_RELEASE_REPO = 's1366560/agi-demos-releases';
 export const UPDATE_PREFERENCES_FILE = 'update-preferences.json';
@@ -310,4 +310,51 @@ export function buildReleaseTagUrl(releaseRepo: string, version: string): string
   const parsed = parseSemver(version);
   if (!parsed) throw new Error(`Invalid release version: ${version}`);
   return `https://github.com/${releaseRepo}/releases/tag/v${parsed.normalized}`;
+}
+
+const ALLOWED_PREF_KEYS = new Set(['track', 'autoCheck', 'autoDownload']);
+
+export function validatePreferencesPatch(patch: unknown): Partial<DesktopUpdatePreferences> {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new Error('Invalid update preferences patch');
+  }
+  const rec = patch as Record<string, unknown>;
+  for (const key of Object.keys(rec)) {
+    if (!ALLOWED_PREF_KEYS.has(key)) throw new Error(`Invalid update preference key: ${key}`);
+  }
+  const out: Partial<DesktopUpdatePreferences> = {};
+  if ('track' in rec && rec.track !== undefined) {
+    if (rec.track !== 'stable' && rec.track !== 'beta') throw new Error('Invalid update preference: track');
+    out.track = rec.track;
+  }
+  for (const key of ['autoCheck', 'autoDownload'] as const) {
+    if (key in rec && rec[key] !== undefined) {
+      if (typeof rec[key] !== 'boolean') throw new Error(`Invalid update preference: ${key}`);
+      out[key] = rec[key];
+    }
+  }
+  return out;
+}
+
+export function isAllowedReleaseUrl(rawUrl: unknown, releaseRepo: string): rawUrl is string {
+  if (!isValidReleaseRepo(releaseRepo) || !isSafeExternalUrl(rawUrl)) return false;
+  let parsed: URL;
+  try { parsed = new URL(rawUrl); } catch { return false; }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.hostname.toLowerCase() !== 'github.com' ||
+    parsed.port !== '' ||
+    parsed.username !== '' ||
+    parsed.password !== ''
+  ) {
+    return false;
+  }
+  const prefix = `/${releaseRepo}/releases`;
+  if (parsed.pathname !== prefix && !parsed.pathname.startsWith(`${prefix}/`)) return false;
+  try {
+    const decoded = decodeURIComponent(parsed.pathname);
+    return !decoded.includes('..') && !decoded.includes('\\');
+  } catch {
+    return false;
+  }
 }

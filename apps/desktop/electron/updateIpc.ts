@@ -1,9 +1,9 @@
-import type { DesktopUpdateState } from './updaterConfig';
 import {
   isAllowedReleaseUrl,
   validatePreferencesPatch,
-  type DesktopUpdateManager,
-} from './updateManager';
+  type DesktopUpdateState,
+} from './updaterConfig';
+import type { DesktopUpdateManager } from './updateManager';
 
 export const DEFAULT_UPDATE_BROADCAST_THROTTLE_MS = 250;
 
