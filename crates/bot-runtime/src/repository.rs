@@ -219,6 +219,12 @@ impl Account {
                 for b in batches {
                     p.record_batch(&b)?;
                     record(j, "review_sources", &b.verdict);
+                    self.record_verdict_usage(
+                        j,
+                        b.verdict.input,
+                        b.verdict.output,
+                        b.verdict.usage,
+                    );
                     let seq = self.tick();
                     self.additions.push(store::Entry{seq, category:"source_review",channel:j.task.task_id.clone(),
                         item:p.batches.to_string(),body:json!({"scope":p.snapshot.as_ref().unwrap().fingerprint,
@@ -255,11 +261,14 @@ impl Account {
                     }],
                 );
                 record(j, "review_digest", &verdict);
+                self.record_verdict_usage(j, verdict.input, verdict.output, verdict.usage);
                 (String::new(), false)
             }
             Step::Select { verdict, targets } if p.complete() => {
                 let n = targets.len();
+                let (v_in, v_out, v_use) = (verdict.input, verdict.output, verdict.usage);
                 recheck::select(j, p, verdict, targets)?;
+                self.record_verdict_usage(j, v_in, v_out, v_use);
                 (
                     if p.zh {
                         format!(
@@ -278,7 +287,9 @@ impl Account {
                 calls,
                 entire,
             } if p.complete() => {
+                let (v_in, v_out, v_use) = (verdict.input, verdict.output, verdict.usage);
                 recheck::checked(j, p, verdict, path, version, calls, entire)?;
+                self.record_verdict_usage(j, v_in, v_out, v_use);
                 (String::new(), false)
             }
             Step::Accept(verdict) if p.complete() && p.revision == j.context.revision => {
@@ -304,6 +315,7 @@ impl Account {
                 };
                 text.push_str(&format!("\n\n{scope}"));
                 j.audit.push(json!({"action":"repository_accepted","files":files,"lines":lines,"batches":batches,"at":now()}));
+                self.record_verdict_usage(j, verdict.input, verdict.output, verdict.usage);
                 return Ok(Some(
                     json!({"usage":verdict.usage,"input_tokens":verdict.input,"output_tokens":verdict.output,
                     "arguments":{"action":"answer","verified":true,"verification":d["verification"],"text":text}}),
@@ -544,5 +556,160 @@ mod tests {
         plan.record_batch(&batch("b", "two", 1, 600, 2, 0)).unwrap();
         assert!(plan.complete());
         assert_eq!(plan.lines, 1200);
+    }
+
+    #[test]
+    fn repository_review_usage_skips_inventory_and_meters_verdict_steps() {
+        let mut acct = Account::default();
+        let def = BotDefinition {
+            id: "reviewer".into(),
+            name: "Reviewer".into(),
+            provider: "openai".into(),
+            model: "gpt-4o".into(),
+            workspace: ".".into(),
+            tools: vec!["read".into(), "list".into()],
+            ..Default::default()
+        };
+        acct.bots.insert(def.id.clone(), def.clone());
+        let mut job = Job::new(
+            def,
+            Value::Null,
+            "bot:reviewer".into(),
+            "Review repo".into(),
+        );
+        job.phase = Phase::Review;
+        job.task.state = BotState::Running;
+        job.fence = "lease-1".into();
+        job.due = now() + 60_000;
+        job.context.repository = Some(Plan {
+            read: "r".into(),
+            list: "l".into(),
+            zh: false,
+            revision: 0,
+            snapshot: None,
+            cursor: Cursor::default(),
+            last_file: None,
+            lines: 0,
+            batches: 0,
+            notes: vec![],
+            pending: vec![],
+            focus: None,
+            accepted: false,
+        });
+        acct.jobs.insert(job.task.task_id.clone(), job.clone());
+
+        // 1) Step::Inventory performs zero LLM calls -> must emit 0 "usage" rows.
+        let inv = Step::Inventory(Snapshot {
+            count: 1,
+            bytes: 100,
+            groups: BTreeMap::new(),
+            fingerprint: "fp1".into(),
+        });
+        let inv_val = serde_json::to_value(inv).unwrap();
+        acct.complete(&job, &Ok((inv_val, vec![]))).unwrap();
+        let usage_after_inv: Vec<_> = acct
+            .additions
+            .iter()
+            .filter(|e| e.category == crate::usage::USAGE_CATEGORY)
+            .collect();
+        assert_eq!(
+            usage_after_inv.len(),
+            0,
+            "Step::Inventory must not log a bogus 0-token usage row"
+        );
+
+        // 2) Step::Review with real Verdict token counts -> logs exact usage row.
+        let mut job2 = acct.jobs.get(&job.task.task_id).unwrap().clone();
+        job2.fence = "lease-2".into();
+        job2.due = now() + 60_000;
+        acct.jobs.insert(job2.task.task_id.clone(), job2.clone());
+        let mut b = batch("lib.rs", "v1", 1, 600, 1, 0);
+        b.verdict.input = 320;
+        b.verdict.output = 80;
+        b.verdict.usage = 400;
+        let rev_val = serde_json::to_value(Step::Review(vec![b])).unwrap();
+        acct.complete(&job2, &Ok((rev_val, vec![]))).unwrap();
+
+        let usage_rows: Vec<crate::usage::UsageRecord> = acct
+            .additions
+            .iter()
+            .filter(|e| e.category == crate::usage::USAGE_CATEGORY)
+            .map(|e| serde_json::from_str(&e.body).unwrap())
+            .collect();
+        assert_eq!(usage_rows.len(), 1);
+        assert_eq!(usage_rows[0].input_tokens, 320);
+        assert_eq!(usage_rows[0].output_tokens, 80);
+        assert_eq!(usage_rows[0].total_tokens, 400);
+        assert_eq!(usage_rows[0].provider, "openai");
+        assert_eq!(usage_rows[0].model, "gpt-4o");
+        assert_eq!(usage_rows[0].kind, BotUsageKind::Turn);
+
+        // 3) Step::Select + Step::Check + Step::Accept each meter real Verdict tokens.
+        let mut job3 = acct.jobs.get(&job.task.task_id).unwrap().clone();
+        job3.fence = "lease-3".into();
+        job3.due = now() + 60_000;
+        acct.jobs.insert(job3.task.task_id.clone(), job3.clone());
+        let sel = Step::Select {
+            verdict: Verdict {
+                arguments: json!({"complete_review": "Check lib.rs:1"}),
+                input: 150,
+                output: 50,
+                usage: 200,
+                corrections: 0,
+            },
+            targets: vec!["lib.rs".into()],
+        };
+        acct.complete(&job3, &Ok((serde_json::to_value(sel).unwrap(), vec![])))
+            .unwrap();
+
+        let mut job4 = acct.jobs.get(&job.task.task_id).unwrap().clone();
+        job4.fence = "lease-4".into();
+        job4.due = now() + 60_000;
+        acct.jobs.insert(job4.task.task_id.clone(), job4.clone());
+        let chk = Step::Check {
+            verdict: Verdict {
+                arguments: json!({"complete_review": "Confirmed lib.rs:1"}),
+                input: 110,
+                output: 40,
+                usage: 150,
+                corrections: 0,
+            },
+            path: "lib.rs".into(),
+            version: "v1".into(),
+            calls: vec!["c1".into()],
+            entire: true,
+        };
+        acct.complete(&job4, &Ok((serde_json::to_value(chk).unwrap(), vec![])))
+            .unwrap();
+
+        let mut job5 = acct.jobs.get(&job.task.task_id).unwrap().clone();
+        job5.fence = "lease-5".into();
+        job5.due = now() + 60_000;
+        acct.jobs.insert(job5.task.task_id.clone(), job5.clone());
+        let acc = Step::Accept(Verdict {
+            arguments: json!({
+                "verified": true,
+                "verification": "checked lib.rs",
+                "text": "Findings for lib.rs"
+            }),
+            input: 210,
+            output: 90,
+            usage: 300,
+            corrections: 0,
+        });
+        acct.complete(&job5, &Ok((serde_json::to_value(acc).unwrap(), vec![])))
+            .unwrap();
+
+        let all_usage: Vec<crate::usage::UsageRecord> = acct
+            .additions
+            .iter()
+            .filter(|e| e.category == crate::usage::USAGE_CATEGORY)
+            .map(|e| serde_json::from_str(&e.body).unwrap())
+            .collect();
+        assert_eq!(all_usage.len(), 4);
+        assert_eq!(
+            all_usage.iter().map(|r| r.total_tokens).collect::<Vec<_>>(),
+            vec![400, 200, 150, 300]
+        );
     }
 }

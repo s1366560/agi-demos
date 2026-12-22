@@ -217,8 +217,12 @@ struct Account {
     room_goal_stagnant: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     side_chat_counts: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    side_chat_seqs: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     deleted_side_chats: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    room_mission_cutoffs: BTreeMap<String, BTreeMap<String, u32>>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct BridgeOwner {

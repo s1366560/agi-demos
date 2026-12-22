@@ -108,6 +108,7 @@ impl Account {
             claim.phase,
             Phase::Decide | Phase::Review | Phase::Observe | Phase::Introduce
         ) || claim.context.billed.is_some()
+            || j.context.repository.is_some()
         {
             return;
         }
@@ -120,6 +121,35 @@ impl Account {
         let (input_tokens, output_tokens, total_tokens) = extract_tokens(response);
         let (provider, model) = resolve_provider_model(
             response,
+            j.context.metered_provider.as_deref(),
+            j.context.metered_model.as_deref(),
+            &j.config.provider,
+            &j.config.model,
+        );
+        self.push_usage(UsageRecord {
+            ts: now(),
+            bot_id: j.task.bot_id.clone(),
+            conversation_id: j.task.conversation_id.clone(),
+            provider,
+            model,
+            kind,
+            input_tokens,
+            output_tokens,
+            total_tokens,
+        });
+    }
+
+    pub(super) fn record_verdict_usage(&mut self, j: &Job, input: u32, output: u32, usage: u32) {
+        let kind = if j.task.routine_id.is_some() {
+            BotUsageKind::Routine
+        } else {
+            BotUsageKind::Turn
+        };
+        let input_tokens = u64::from(input);
+        let output_tokens = u64::from(output);
+        let total_tokens = u64::from(usage).max(input_tokens.saturating_add(output_tokens));
+        let (provider, model) = resolve_provider_model(
+            &Value::Null,
             j.context.metered_provider.as_deref(),
             j.context.metered_model.as_deref(),
             &j.config.provider,

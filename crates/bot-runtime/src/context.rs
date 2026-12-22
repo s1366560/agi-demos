@@ -601,7 +601,7 @@ impl Account {
             }
         }
         if j.depth == 0 {
-            if let Some(ledger) = self.mission_context(&j.task.conversation_id) {
+            if let Some(ledger) = self.mission_context_for(&j.task.conversation_id, &j.config.id) {
                 let delta = meter.total(1, &ledger.to_string());
                 if measured.saturating_add(delta) <= optional_limit {
                     ctx["mission_ledger"] = ledger;

@@ -150,7 +150,14 @@ impl Runtime {
         }
         let Some(raw) = self
             .store
-            .page(owner, SIDE_CHAT_CATEGORY, channel, chat_id, 0, 1)
+            .page(
+                owner,
+                SIDE_CHAT_CATEGORY,
+                channel,
+                chat_id,
+                account.seq.saturating_add(1),
+                1,
+            )
             .await?
             .pop()
         else {
@@ -496,45 +503,105 @@ impl Runtime {
             ),
         };
 
-        let is_new = existing_chat.is_none();
-        let mut chat = existing_chat.unwrap_or_else(|| BotSideChat {
-            id: id(),
-            bot_id: bot_id.clone(),
-            title: make_title(&question),
-            turns: Vec::new(),
-            created_at: started_at,
-            updated_at: finished_at,
-        });
-        chat.turns.push(turn);
-        chat.updated_at = finished_at;
-        let chat_body =
-            serde_json::to_string(&chat).map_err(|_| "storage unavailable".to_owned())?;
+        let (chat, rev) = match existing_chat {
+            None => {
+                let mut chat = BotSideChat {
+                    id: id(),
+                    bot_id: bot_id.clone(),
+                    title: make_title(&question),
+                    turns: Vec::new(),
+                    created_at: started_at,
+                    updated_at: finished_at,
+                };
+                chat.turns.push(turn);
+                let chat_body =
+                    serde_json::to_string(&chat).map_err(|_| "storage unavailable".to_owned())?;
+                let rev = self
+                    .store
+                    .update(&caller.owner, |a| {
+                        a.active(&bot_id)?;
+                        let seq = a.tick();
+                        a.additions.push(store::Entry {
+                            category: SIDE_CHAT_CATEGORY,
+                            seq,
+                            channel: channel.clone(),
+                            item: chat.id.clone(),
+                            body: chat_body.clone(),
+                        });
+                        a.side_chat_seqs.insert(chat.id.clone(), seq);
+                        let count = a.side_chat_counts.entry(bot_id.clone()).or_insert(0);
+                        *count = count.saturating_add(1);
+                        if let Some(rec) = usage_rec.clone() {
+                            a.push_usage(rec);
+                        }
+                        Ok(a.seq)
+                    })
+                    .await?;
+                (chat, rev)
+            }
+            Some(initial) => {
+                const SIDE_CHAT_CONFLICT: &str = "__side_chat_conflict__";
+                let target_chat_id = initial.id;
+                let mut committed = None;
+                for _ in 0..32 {
+                    let latest_account = self.store.read(&caller.owner).await?;
+                    latest_account.active(&bot_id)?;
+                    let expected_seq = latest_account
+                        .side_chat_seqs
+                        .get(&target_chat_id)
+                        .copied()
+                        .unwrap_or(0);
+                    let mut latest_chat = self
+                        .load_side_chat(&caller.owner, &latest_account, &channel, &target_chat_id)
+                        .await?
+                        .filter(|c| c.bot_id == bot_id)
+                        .ok_or("unknown side chat")?;
+                    latest_chat.turns.push(turn.clone());
+                    latest_chat.updated_at = latest_chat.updated_at.max(finished_at);
+                    let chat_body = serde_json::to_string(&latest_chat)
+                        .map_err(|_| "storage unavailable".to_owned())?;
 
-        let rev = self
-            .store
-            .update(&caller.owner, |a| {
-                a.active(&bot_id)?;
-                if !is_new && a.deleted_side_chats.contains(&chat.id) {
-                    return Err("unknown side chat".into());
+                    match self
+                        .store
+                        .update(&caller.owner, |a| {
+                            a.active(&bot_id)?;
+                            if a.deleted_side_chats.contains(&target_chat_id) {
+                                return Err("unknown side chat".into());
+                            }
+                            let current_seq =
+                                a.side_chat_seqs.get(&target_chat_id).copied().unwrap_or(0);
+                            if current_seq != expected_seq {
+                                return Err(SIDE_CHAT_CONFLICT.into());
+                            }
+                            let seq = a.tick();
+                            a.additions.push(store::Entry {
+                                category: SIDE_CHAT_CATEGORY,
+                                seq,
+                                channel: channel.clone(),
+                                item: target_chat_id.clone(),
+                                body: chat_body.clone(),
+                            });
+                            a.side_chat_seqs.insert(target_chat_id.clone(), seq);
+                            if let Some(rec) = usage_rec.clone() {
+                                a.push_usage(rec);
+                            }
+                            Ok(a.seq)
+                        })
+                        .await
+                    {
+                        Ok(rev) => {
+                            committed = Some((latest_chat, rev));
+                            break;
+                        }
+                        Err(err) if err == SIDE_CHAT_CONFLICT => {
+                            tokio::task::yield_now().await;
+                        }
+                        Err(err) => return Err(err),
+                    }
                 }
-                let seq = a.tick();
-                a.additions.push(store::Entry {
-                    category: SIDE_CHAT_CATEGORY,
-                    seq,
-                    channel: channel.clone(),
-                    item: chat.id.clone(),
-                    body: chat_body.clone(),
-                });
-                if is_new {
-                    let count = a.side_chat_counts.entry(bot_id.clone()).or_insert(0);
-                    *count = count.saturating_add(1);
-                }
-                if let Some(rec) = usage_rec.clone() {
-                    a.push_usage(rec);
-                }
-                Ok(a.seq)
-            })
-            .await?;
+                committed.ok_or("concurrent update, retry")?
+            }
+        };
 
         self.ports.changed(caller, rev).await;
         if let Some(err) = outcome_err {
@@ -567,6 +634,7 @@ impl Runtime {
                 if !a.deleted_side_chats.insert(chat_id.to_owned()) {
                     return Err("unknown side chat".into());
                 }
+                a.side_chat_seqs.remove(chat_id);
                 if let Some(count) = a.side_chat_counts.get_mut(&resolved_bot_id) {
                     *count = count.saturating_sub(1);
                     if *count == 0 {

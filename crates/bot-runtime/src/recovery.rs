@@ -524,6 +524,7 @@ impl Account {
                 def.part_cutoff = Some(seq);
                 def.version += 1;
             }
+            self.missions.remove(conv);
             return Ok(BotReceipt {
                 message_id: msg_id,
                 request_id: req_id,
@@ -581,13 +582,33 @@ impl Account {
                 idle
             };
 
+            let all_active_reset = room
+                .members
+                .iter()
+                .filter(|m| self.active(m).is_ok())
+                .all(|m| updated_members.contains(m));
+
             let (seq, msg_id) = self.emit_part_divider(conv, req_id.clone(), true);
             if let Some(live_room) = self.rooms.get_mut(room_id) {
                 let cutoffs = live_room.part_cutoffs.get_or_insert_with(BTreeMap::new);
-                for member_id in updated_members {
-                    cutoffs.insert(member_id, seq);
+                for member_id in &updated_members {
+                    cutoffs.insert(member_id.clone(), seq);
                 }
                 live_room.version += 1;
+            }
+            if all_active_reset {
+                self.missions.remove(conv);
+                self.room_mission_cutoffs.remove(room_id);
+            } else if let Some(ledger_rev) = self.missions.get(conv).map(|l| l.revision) {
+                if ledger_rev > 0 {
+                    let map = self
+                        .room_mission_cutoffs
+                        .entry(room_id.to_owned())
+                        .or_default();
+                    for member_id in &updated_members {
+                        map.insert(member_id.clone(), ledger_rev);
+                    }
+                }
             }
             return Ok(BotReceipt {
                 message_id: msg_id,

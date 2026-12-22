@@ -330,3 +330,81 @@ async fn side_chat_uses_bot_side_answer_over_llm_generate_rejects_rooms_and_neve
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn concurrent_side_chat_followups_preserve_all_turns_without_lost_update() {
+    let ports = Arc::new(TestPorts::default());
+    let store = sqlite::open(std::path::Path::new(":memory:")).unwrap();
+    let rt = Runtime::new(store, ports.clone());
+    let c = caller();
+
+    let bot = define_bot(&rt, &c, "ConcurrentBot", "openai", "gpt-4o").await;
+
+    // Create the initial side chat thread with Turn 1.
+    ports.push_llm(side_ok("Initial answer", 100, 30));
+    let chat = rt
+        .ask_side_chat(
+            &c,
+            BotSideAskRequest {
+                bot_id: bot.id.clone(),
+                chat_id: None,
+                question: "Initial question".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(chat.turns.len(), 1);
+
+    // Barrier forces both concurrent follow-ups to overlap in llm.bot.generate after reading Turn 1.
+    ports.set_side_barrier(2);
+    let fut_a = rt.ask_side_chat(
+        &c,
+        BotSideAskRequest {
+            bot_id: bot.id.clone(),
+            chat_id: Some(chat.id.clone()),
+            question: "Follow-up A".into(),
+        },
+    );
+    let fut_b = rt.ask_side_chat(
+        &c,
+        BotSideAskRequest {
+            bot_id: bot.id.clone(),
+            chat_id: Some(chat.id.clone()),
+            question: "Follow-up B".into(),
+        },
+    );
+    let (res_a, res_b) = tokio::join!(fut_a, fut_b);
+    res_a.expect("follow-up A must succeed");
+    res_b.expect("follow-up B must succeed");
+
+    let listed = rt.list_side_chats(&c.owner, &bot.id).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].turns.len(),
+        3,
+        "both concurrent follow-up turns must be preserved: {:?}",
+        listed[0].turns
+    );
+    assert!(listed[0]
+        .turns
+        .iter()
+        .any(|t| t.question == "Follow-up A"
+            && t.answer.as_deref() == Some("Answer for: Follow-up A")));
+    assert!(listed[0]
+        .turns
+        .iter()
+        .any(|t| t.question == "Follow-up B"
+            && t.answer.as_deref() == Some("Answer for: Follow-up B")));
+
+    let snap = rt.snapshot(&c.owner, 0).await.unwrap();
+    assert_eq!(
+        snap.side_chat_counts.unwrap().get(&bot.id).copied(),
+        Some(1)
+    );
+    let usage = rt
+        .usage_report(&c.owner, BotUsageRange::Hours24)
+        .await
+        .unwrap();
+    assert_eq!(usage.calls, 3);
+    assert_eq!(usage.total_tokens, 130 + 60 + 60);
+}

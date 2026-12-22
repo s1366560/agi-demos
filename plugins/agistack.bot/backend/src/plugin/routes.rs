@@ -10,7 +10,8 @@ pub(super) fn failure_response(msg: &str) -> PluginHttpResponse {
         "membership changed"
         | "Bot permission revoked"
         | "storage grant revoked"
-        | "Bot access denied" => (403, Permission, "PERMISSION_DENIED"),
+        | "Bot access denied"
+        | "model access denied" => (403, Permission, "PERMISSION_DENIED"),
         "Bot input too large" => (413, Client, "INPUT_TOO_LARGE"),
         "unknown Bot route" => (404, Client, "ROUTE_NOT_FOUND"),
         "stale task revision" | "stale approval" | "concurrent update, retry" => {
@@ -34,6 +35,12 @@ pub(super) fn failure_response(msg: &str) -> PluginHttpResponse {
         }
         "unknown side chat" => (404, Client, "SIDE_CHAT_NOT_FOUND"),
         "invalid private memory excerpt" => (400, Client, "INVALID_MEMORY_EXCERPT"),
+        "side chat model omitted bot_side_answer"
+        | "side chat model returned unexpected tool"
+        | "side chat model returned unexpected arguments"
+        | "side chat model returned empty or invalid answer" => {
+            (502, Model, "INVALID_SIDE_ANSWER")
+        }
         "STREAM_INTERRUPTED"
         | "INVALID_STREAM"
         | "INCOMPLETE_TOOL_CALL"
@@ -470,6 +477,25 @@ mod tests {
         assert_eq!(side_404.status, 404);
         let side_body: Value = serde_json::from_slice(side_404.body_bytes()).unwrap();
         assert_eq!(side_body["error"], "SIDE_CHAT_NOT_FOUND");
+
+        let perm_resp = failure_response("model access denied");
+        assert_eq!(perm_resp.status, 403);
+        let perm_body: Value = serde_json::from_slice(perm_resp.body_bytes()).unwrap();
+        assert_eq!(perm_body["error"], "PERMISSION_DENIED");
+        assert_eq!(perm_body["failure"]["domain"], "permission");
+
+        for msg in [
+            "side chat model omitted bot_side_answer",
+            "side chat model returned unexpected tool",
+            "side chat model returned unexpected arguments",
+            "side chat model returned empty or invalid answer",
+        ] {
+            let resp = failure_response(msg);
+            assert_eq!(resp.status, 502, "expected 502 for {msg}");
+            let body: Value = serde_json::from_slice(resp.body_bytes()).unwrap();
+            assert_eq!(body["error"], "INVALID_SIDE_ANSWER");
+            assert_eq!(body["failure"]["domain"], "model");
+        }
     }
 
     #[test]

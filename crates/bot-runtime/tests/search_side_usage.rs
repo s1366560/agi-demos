@@ -55,6 +55,7 @@ pub(crate) struct TestPorts {
     pub hold_release: Arc<Notify>,
     pub tool_hold_entered: Arc<Notify>,
     pub tool_hold_release: Arc<Notify>,
+    pub side_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
 
 impl TestPorts {
@@ -72,6 +73,10 @@ impl TestPorts {
 
     pub fn hold_tool(&self, tool_name: &str) {
         self.hold_tools.lock().unwrap().push(tool_name.into());
+    }
+
+    pub fn set_side_barrier(&self, count: usize) {
+        *self.side_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(count)));
     }
 
     pub async fn wait_hold_entered(&self) {
@@ -127,8 +132,21 @@ impl Ports for TestPorts {
                     serde_json::from_str(input["prompt"].as_str().unwrap_or("{}")).unwrap();
                 let req_text = prompt["request"].as_str().unwrap_or("").to_owned();
                 self.seen_llm_inputs.lock().unwrap().push(input.clone());
-                self.seen_prompts.lock().unwrap().push(prompt);
+                self.seen_prompts.lock().unwrap().push(prompt.clone());
                 self.seen_tools.lock().unwrap().push(input["tool"].clone());
+                if input["tool"]["name"] == "bot_side_answer" {
+                    let barrier = self.side_barrier.lock().unwrap().clone();
+                    if let Some(b) = barrier {
+                        let _ = tokio::time::timeout(Duration::from_secs(5), b.wait())
+                            .await
+                            .expect("timed out waiting at side_barrier");
+                        // Return question-correlated answer so concurrent assertions are deterministic.
+                        let q = prompt["question"].as_str().unwrap_or("");
+                        if !q.is_empty() && self.llm_queue.lock().unwrap().is_empty() {
+                            return side_ok(&format!("Answer for: {q}"), 40, 20);
+                        }
+                    }
+                }
                 let should_hold = {
                     let mut holds = self.hold_requests.lock().unwrap();
                     if let Some(pos) = holds.iter().position(|h| *h == req_text) {

@@ -239,12 +239,11 @@ async fn new_part_advances_model_history_floor_only_when_idle_while_keeping_hist
 
     let prompt3 = ports.seen_prompts.lock().unwrap().last().unwrap().clone();
     assert!(
-        !prompt3["history"].to_string().contains("PHOENIX_99"),
-        "history before /new-part must not leak into model context: {}",
-        prompt3["history"]
+        !prompt3.to_string().contains("PHOENIX_99"),
+        "pre-part text must not leak into model prompt (history or mission_ledger): {prompt3}"
     );
 
-    // Turn 4 MUST see Turn 3 in model history, still excluding Turn 1.
+    // Turn 4 MUST see Turn 3 in model history, still excluding Turn 1 anywhere in prompt.
     ports.push_llm(answer_ok("Follow up reply", 30, 10));
     let r4 = rt.send(&c, msg(&conv, "Follow up question")).await.unwrap();
     wait_task_terminal(&rt, &c.owner, &r4.task_id).await;
@@ -253,7 +252,10 @@ async fn new_part_advances_model_history_floor_only_when_idle_while_keeping_hist
     assert!(prompt4["history"]
         .to_string()
         .contains("Fresh question after part"));
-    assert!(!prompt4["history"].to_string().contains("PHOENIX_99"));
+    assert!(
+        !prompt4.to_string().contains("PHOENIX_99"),
+        "pre-part text must remain absent from entire prompt on Turn 4: {prompt4}"
+    );
 
     // Scrollable GET /history and GET /search MUST still retain pre-part messages.
     let hist = rt.history(&c.owner, &conv, "", 0).await.unwrap();
@@ -337,10 +339,39 @@ async fn new_part_advances_model_history_floor_only_when_idle_while_keeping_hist
     assert!(cutoffs.contains_key(&b1.id));
     assert!(!cutoffs.contains_key(&b2.id));
 
-    // Release b2 so room is idle, then targeted @Helper /new-part updates b2 as well.
+    // Release b2 so room is idle.
     ports.hold_release.notify_waiters();
     wait_task_terminal(&rt, &c.owner, &rr2.task_id).await;
 
+    // b1 (reset) must NOT see OLD_ROOM_FACT_77 anywhere in its prompt (neither history nor mission_ledger),
+    // while non-reset b2 MUST still retain pre-part room context!
+    ports.seen_prompts.lock().unwrap().clear();
+    ports.push_llm(answer_ok("Lead clean part", 25, 10));
+    let rr3 = rt
+        .send(&c, msg(&room_conv, "Status after part"))
+        .await
+        .unwrap();
+    wait_task_terminal(&rt, &c.owner, &rr3.task_id).await;
+    let lead_prompt = ports.seen_prompts.lock().unwrap().last().unwrap().clone();
+    assert!(
+        !lead_prompt.to_string().contains("OLD_ROOM_FACT_77"),
+        "reset room member must not receive pre-part room text via history or mission_ledger: {lead_prompt}"
+    );
+
+    ports.seen_prompts.lock().unwrap().clear();
+    ports.push_llm(answer_ok("Helper remembers", 25, 10));
+    let rr4 = rt
+        .send(&c, msg(&room_conv, "@Helper what was shared earlier?"))
+        .await
+        .unwrap();
+    wait_task_terminal(&rt, &c.owner, &rr4.task_id).await;
+    let helper_before_reset = ports.seen_prompts.lock().unwrap().last().unwrap().clone();
+    assert!(
+        helper_before_reset.to_string().contains("OLD_ROOM_FACT_77"),
+        "non-reset room member must still retain pre-part room context: {helper_before_reset}"
+    );
+
+    // Now targeted @Helper /new-part resets b2 as well; b2 must no longer see OLD_ROOM_FACT_77 anywhere.
     rt.submit_control(
         &c,
         BotControl {
@@ -364,20 +395,38 @@ async fn new_part_advances_model_history_floor_only_when_idle_while_keeping_hist
     assert!(cutoffs2.contains_key(&b2.id));
 
     ports.seen_prompts.lock().unwrap().clear();
-    ports.push_llm(answer_ok("Room clean part", 25, 10));
-    let rr3 = rt
-        .send(&c, msg(&room_conv, "Status after part"))
+    ports.push_llm(answer_ok("Helper clean part", 25, 10));
+    let rr5 = rt
+        .send(&c, msg(&room_conv, "@Helper fresh status check"))
         .await
         .unwrap();
-    wait_task_terminal(&rt, &c.owner, &rr3.task_id).await;
-
-    let room_prompt = ports.seen_prompts.lock().unwrap().last().unwrap().clone();
+    wait_task_terminal(&rt, &c.owner, &rr5.task_id).await;
+    let helper_after_reset = ports.seen_prompts.lock().unwrap().last().unwrap().clone();
     assert!(
-        !room_prompt["history"]
-            .to_string()
-            .contains("OLD_ROOM_FACT_77"),
-        "room member with part_cutoff must not receive pre-part room history"
+        !helper_after_reset.to_string().contains("OLD_ROOM_FACT_77"),
+        "targeted @Helper reset must exclude pre-part text from history and mission_ledger: {helper_after_reset}"
     );
+
+    // Untargeted /new-part when ALL members are idle removes the room mission ledger cleanly.
+    rt.submit_control(
+        &c,
+        BotControl {
+            action: "new_part".into(),
+            task_id: room_conv.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let all_reset_snap = rt.snapshot(&c.owner, 0).await.unwrap();
+    assert!(
+        all_reset_snap
+            .missions
+            .as_ref()
+            .is_none_or(|m| !m.contains_key(&room_conv)),
+        "resetting all active room members must clear the room mission ledger"
+    );
+
     assert!(!rt
         .search_messages(&c.owner, "OLD_ROOM_FACT_77", Some(&room_conv), 0, 10)
         .await
