@@ -180,6 +180,14 @@ export function signPayloadEd25519(payloadBytes, pkcs8Der, createdAtUtc) {
   const rawPub = extractRawPublicKeyFromPkcs8(der);
   return JSON.stringify({ created_at_utc: ts, key_id: computeEd25519KeyId(rawPub), public_key_ed25519: rawPub.toString('base64'), signature: crypto.sign(null, payload, privKey).toString('base64') });
 }
+function validateTrustedKeyEntry(kId, entry) {
+  if (!KEY_ID_RE.test(kId) || !isPlainObj(entry) || !Object.keys(entry).every((k) => k === 'public_key_ed25519' || k === 'label') || typeof entry.public_key_ed25519 !== 'string' || (entry.label !== undefined && typeof entry.label !== 'string')) {
+    fail(`Malformed trustedKeys entry '${kId}': only string public_key_ed25519 and optional string label are allowed`);
+  }
+  const rawPub = decodeStrictB64(entry.public_key_ed25519, 32, `trustedKeys[${kId}]`);
+  if (computeEd25519KeyId(rawPub) !== kId) fail(`trustedKeys key_id mismatch for ${kId}`);
+  return rawPub;
+}
 export function verifyDetachedEd25519(payloadBytes, envelopeRaw, trustedKeys) {
   const payload = toBuf(payloadBytes, 'payloadBytes');
   if (typeof envelopeRaw !== 'string' || Buffer.byteLength(envelopeRaw, 'utf8') > MAX_SIGNATURE_BYTES) fail('Signature envelope missing or oversized');
@@ -192,8 +200,8 @@ export function verifyDetachedEd25519(payloadBytes, envelopeRaw, trustedKeys) {
   const rawPub = decodeStrictB64(env.public_key_ed25519, 32, 'public_key_ed25519');
   if (computeEd25519KeyId(rawPub) !== env.key_id) fail('Envelope public_key_ed25519 does not match key_id');
   if (!Object.prototype.hasOwnProperty.call(trustedKeys, env.key_id)) fail(`Signing key ${env.key_id} is not trusted`);
-  const trustedPub = decodeStrictB64(trustedKeys[env.key_id]?.public_key_ed25519, 32, 'trusted public key');
-  if (computeEd25519KeyId(trustedPub) !== env.key_id || !crypto.timingSafeEqual(trustedPub, rawPub)) fail('Envelope public key mismatch with trust store');
+  const trustedPub = validateTrustedKeyEntry(env.key_id, trustedKeys[env.key_id]);
+  if (!crypto.timingSafeEqual(trustedPub, rawPub)) fail('Envelope public key mismatch with trust store');
   const keyObj = crypto.createPublicKey({ key: Buffer.concat([ED25519_SPKI_PREFIX, trustedPub]), format: 'der', type: 'spki' });
   if (!crypto.verify(null, payload, keyObj, decodeStrictB64(env.signature, 64, 'signature'))) fail('Ed25519 manifest signature verification failed');
   return { keyId: env.key_id, createdAtUtc: env.created_at_utc };
@@ -217,16 +225,17 @@ function assertRegularFile(dir, name) {
   if (st.isSymbolicLink() || !st.isFile()) fail(`Release artifact must be a regular file: ${name}`);
   return { full, size: st.size };
 }
-
 export function verifyReleaseDirectory({ dir, trustedKeys, expectedVersion, requireAllArches = true }) {
   if (!dir || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) fail(`Release directory not found: ${dir}`);
   if (typeof expectedVersion !== 'string' || !SEMVER_RE.test(expectedVersion)) fail(`Invalid expectedVersion: ${expectedVersion}`);
+  if (!isPlainObj(trustedKeys) || Object.keys(trustedKeys).length === 0) fail('No trusted signing keys configured');
+  for (const [kId, entry] of Object.entries(trustedKeys)) validateTrustedKeyEntry(kId, entry);
   const ver = expectedVersion, expectedByManifest = {
     'latest-mac.yml': [`AGI-Stack-${ver}-mac-arm64.zip`, `AGI-Stack-${ver}-mac-x64.zip`],
     'latest.yml': [`AGI-Stack-Setup-${ver}-x64.exe`], 'latest-arm64.yml': [`AGI-Stack-Setup-${ver}-arm64.exe`],
     'latest-linux.yml': [`AGI-Stack-${ver}-linux-x64.AppImage`], 'latest-linux-arm64.yml': [`AGI-Stack-${ver}-linux-arm64.AppImage`],
   };
-  const present = fs.readdirSync(dir).filter((f) => /^latest.*\.yml$/.test(f)).sort();
+  const present = fs.readdirSync(dir).filter((f) => /\.ya?ml$/i.test(f)).sort();
   for (const m of present) if (!UNIFIED_SET.has(m)) fail(`Unexpected non-canonical manifest: ${m}`);
   const manifests = requireAllArches ? [...UNIFIED_MANIFEST_NAMES] : present;
   if (manifests.length === 0) fail(`No manifests found in release directory: ${dir}`);
@@ -258,12 +267,11 @@ export function verifyReleaseDirectory({ dir, trustedKeys, expectedVersion, requ
   }
   return { ok: true, version: ver, verifiedManifests: manifests, verifiedFiles: [...verifiedFiles].sort() };
 }
-
 export function evaluateReleaseGates({
   tagOrVersion, packageVersion, releaseRepo = DEFAULT_RELEASE_REPO, channel = '', dryRun = false,
   hasAppleSigning = false, hasWindowsSigning = false, requireOsSigning = false, trustedKeys = {}, signingKeyPkcs8B64 = '', hasReleaseToken = false,
 } = {}) {
-  const errors = [], raw = tagOrVersion === undefined ? String(packageVersion ?? '') : String(tagOrVersion);
+  const errors = [], isDryRun = dryRun === true, raw = tagOrVersion === undefined ? String(packageVersion ?? '') : String(tagOrVersion);
   const stripped = raw.startsWith('desktop-v') ? raw.slice(9) : raw.startsWith('v') ? raw.slice(1) : raw;
   const verMatch = SEMVER_RE.exec(stripped), hasPre = Boolean(verMatch && verMatch[4]);
   if (!verMatch) errors.push(`Invalid release tag or SemVer version: '${raw}'`);
@@ -282,16 +290,11 @@ export function evaluateReleaseGates({
   const repoInfo = parseReleaseRepo(releaseRepo), apple = hasAppleSigning === true, win = hasWindowsSigning === true, osSigned = apple && win;
   if (!repoInfo) errors.push(`Invalid releaseRepo slug: '${releaseRepo}'`);
   if (apple !== win) errors.push(`Mixed OS signing is forbidden (hasAppleSigning=${apple}, hasWindowsSigning=${win})`);
-  if (!dryRun && requireOsSigning === true && !osSigned) errors.push('OS signing is required (requireOsSigning=true) for non-dry-run release');
+  if (!isDryRun && requireOsSigning === true && !osSigned) errors.push('OS signing is required (requireOsSigning=true) for non-dry-run release');
   const validTrusted = new Map();
   if (!isPlainObj(trustedKeys)) errors.push('trustedKeys must be a JSON object');
   else for (const [kId, entry] of Object.entries(trustedKeys)) {
-    if (!KEY_ID_RE.test(kId) || !isPlainObj(entry)) { errors.push(`Malformed trustedKeys entry: ${kId}`); continue; }
-    try {
-      const rawPub = decodeStrictB64(entry.public_key_ed25519, 32, `trustedKeys[${kId}]`);
-      if (computeEd25519KeyId(rawPub) !== kId) errors.push(`trustedKeys key_id mismatch for ${kId}`);
-      else validTrusted.set(kId, rawPub);
-    } catch (err) { errors.push(`Invalid trustedKeys[${kId}]: ${err.message}`); }
+    try { validTrusted.set(kId, validateTrustedKeyEntry(kId, entry)); } catch (err) { errors.push(err.message); }
   }
   const keyB64 = typeof signingKeyPkcs8B64 === 'string' ? signingKeyPkcs8B64.replace(/\s+/g, '') : '';
   let derived = null;
@@ -302,7 +305,7 @@ export function evaluateReleaseGates({
       derived = { keyId: computeEd25519KeyId(rawPub), rawPub };
     } catch (err) { errors.push(`Invalid DESKTOP_UPDATE_SIGNING_KEY_B64: ${err.message}`); }
   }
-  if (!dryRun) {
+  if (!isDryRun) {
     if (validTrusted.size === 0) errors.push('apps/desktop/update-trusted-keys.json is empty; bootstrap a trusted key first');
     if (!keyB64) errors.push('Missing DESKTOP_UPDATE_SIGNING_KEY_B64 for non-dry-run release');
     else if (derived && validTrusted.size > 0) {

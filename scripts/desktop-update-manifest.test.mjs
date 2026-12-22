@@ -372,16 +372,36 @@ test('Review Focus #4: verifyReleaseDirectory passes complete 6-arch stable & be
     fs.writeFileSync(bmPath, origBm);
   }
 
-  // Stray non-canonical manifest (e.g. unmerged latest-mac-arm64.yml) fails verification.
-  const strayPath = path.join(stable.dir, 'latest-mac-arm64.yml');
-  fs.writeFileSync(strayPath, stable.arm64MacYaml, 'utf8');
-  try {
+  // Stray non-canonical manifests (unmerged latest-mac-arm64.yml, beta.yml, beta-mac.yml, alpha.yaml) fail verification.
+  for (const strayName of ['latest-mac-arm64.yml', 'beta.yml', 'beta-mac.yml', 'alpha.yaml']) {
+    const strayPath = path.join(stable.dir, strayName);
+    fs.writeFileSync(strayPath, stable.arm64MacYaml, 'utf8');
+    try {
+      assert.throws(
+        () => verifyReleaseDirectory({ dir: stable.dir, trustedKeys: stable.key.trustedKeys, expectedVersion: '0.3.0' }),
+        /non-canonical/i,
+        `verifyReleaseDirectory must reject stray manifest ${strayName}`,
+      );
+    } finally {
+      fs.rmSync(strayPath, { force: true });
+    }
+  }
+
+  // Trust-store schema parity: verifyReleaseDirectory and verifyDetachedEd25519 reject unknown fields or non-string label.
+  const trustedWithExtraField = {
+    [stable.key.keyId]: { public_key_ed25519: stable.key.publicKeyBase64, label: 'Ok', note: 'extra-field' },
+  };
+  const trustedWithBadLabel = {
+    [stable.key.keyId]: { public_key_ed25519: stable.key.publicKeyBase64, label: 123 },
+  };
+  const macBytes = fs.readFileSync(path.join(stable.dir, 'latest-mac.yml'));
+  const macSig = fs.readFileSync(path.join(stable.dir, 'latest-mac.yml.sig'), 'utf8');
+  for (const badStore of [trustedWithExtraField, trustedWithBadLabel]) {
+    assert.throws(() => verifyDetachedEd25519(macBytes, macSig, badStore), /malformed trustedKeys/i);
     assert.throws(
-      () => verifyReleaseDirectory({ dir: stable.dir, trustedKeys: stable.key.trustedKeys, expectedVersion: '0.3.0' }),
-      /non-canonical/i,
+      () => verifyReleaseDirectory({ dir: stable.dir, trustedKeys: badStore, expectedVersion: '0.3.0' }),
+      /malformed trustedKeys/i,
     );
-  } finally {
-    fs.rmSync(strayPath, { force: true });
   }
 
   // Mutating 1 byte of a manifest after signing fails Ed25519 signature verification.
@@ -490,6 +510,36 @@ test('Review Focus #4: evaluateReleaseGates enforces all-or-nothing OS signing, 
   });
   assert.equal(emptyTrustedDryRun.ok, true, `dryRun empty trustedKeys should pass: ${emptyTrustedDryRun.errors.join('; ')}`);
   assert.equal(emptyTrustedDryRun.osSigned, false);
+
+  // Truthy string dryRun='false' must NEVER bypass non-dry-run release gates.
+  const stringDryRun = evaluateReleaseGates({
+    ...validReal,
+    dryRun: 'false',
+    trustedKeys: {},
+    signingKeyPkcs8B64: '',
+    hasReleaseToken: false,
+  });
+  assert.equal(stringDryRun.ok, false);
+  assert.ok(stringDryRun.errors.some((e) => /empty|bootstrap/i.test(e)));
+
+  // Rejects trustedKeys entries with unknown fields or non-string label (parity with loadTrustedUpdateKeys).
+  const extraFieldGate = evaluateReleaseGates({
+    ...validReal,
+    trustedKeys: {
+      [keyA.keyId]: { public_key_ed25519: keyA.publicKeyBase64, label: 'Key A', created_at: '2026-12-22T00:00:00Z' },
+    },
+  });
+  assert.equal(extraFieldGate.ok, false);
+  assert.ok(extraFieldGate.errors.some((e) => /malformed trustedKeys/i.test(e)));
+
+  const nonStringLabelGate = evaluateReleaseGates({
+    ...validReal,
+    trustedKeys: {
+      [keyA.keyId]: { public_key_ed25519: keyA.publicKeyBase64, label: 42 },
+    },
+  });
+  assert.equal(nonStringLabelGate.ok, false);
+  assert.ok(nonStringLabelGate.errors.some((e) => /malformed trustedKeys/i.test(e)));
 
   // Rejects signing key whose public key is NOT in trustedKeys on dryRun=false.
   const mismatchedKey = evaluateReleaseGates({
