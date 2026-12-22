@@ -196,7 +196,7 @@
 }
 .bot-tabs button[aria-pressed=true] { color: var(--text-primary); border-color: var(--accent); }
 .bot-tabs button:disabled { opacity: .5; cursor: default; }
-.bot-inspector-content { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 14px 26px; }
+.bot-inspector-content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 14px 26px; }
 .bot-inspector-content > .bot-stack { padding-inline: 6px; }
 .bot-inspector-content .bot-row:first-child { justify-content: space-between; }
 .bot-inspector-content .md-body { overflow-x: auto; }

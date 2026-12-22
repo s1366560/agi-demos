@@ -36,6 +36,7 @@ export interface HeaderIslandProps {
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
   statusOnly?: boolean;
+  openGoalSignal?: number;
 }
 
 const MEMORY_NOTICE_MS = 3200;
@@ -58,6 +59,7 @@ export function HeaderIsland({
   sidebarCollapsed = false,
   onExpandSidebar,
   statusOnly = false,
+  openGoalSignal = 0,
 }: HeaderIslandProps): JSX.Element | null {
   const { bt, t } = useBotI18n();
   const [openPod, setOpenPod] = useState<'approvals' | 'work' | 'goal' | null>(null);
@@ -69,6 +71,12 @@ export function HeaderIsland({
     setOpenPod(null);
     setApprovalIdx(0);
   }, [conversationKey]);
+
+  useEffect(() => {
+    if (openGoalSignal > 0 && room?.goal) {
+      setOpenPod('goal');
+    }
+  }, [openGoalSignal, room?.goal]);
 
   useEffect(() => {
     if (!memoryUpdatedAt || memoryUpdatedAt <= 0) {

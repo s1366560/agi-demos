@@ -8,17 +8,20 @@ import './TeamSidebar.css';
 import './workspace.css';
 import './TaskCenter.css';
 import './InboxView.css';
+import './DetailsDrawer.css';
 
 import { ResizeHandle } from '@agistack/ui-primitives';
 import { FolderPicker } from './WorkspaceFolder';
 import type { BotTarget } from './botNotices';
 import { BotSettings } from './FailureNotice';
 import { Conversation } from './Conversation';
+import { DetailsDrawer, type DetailsDrawerMode } from './DetailsDrawer';
 import { BotEditor, RoomEditor, type BotSection as BotEditorSection } from './Editors';
 import { HeaderIsland } from './HeaderIsland';
 import { InboxView } from './InboxView';
 import { useBotI18n } from './i18n';
 import { Inspector, type InspectorMode } from './Inspector';
+import { Routines } from './Routines';
 import { Avatar, Modal } from './shared';
 import { TeamSidebar } from './TeamSidebar';
 import {
@@ -78,10 +81,12 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   const [editor, edit] = useState<Editor>();
   // Suggestions belong to the current user and never grant a connection.
   const [suggestions, setSuggestions] = useState(() => new Map<string, string[]>());
-  const [mode, setMode] = useState<InspectorMode>('activity');
+  const [mode, setMode] = useState<DetailsDrawerMode | null>(null);
   const [detail, setDetail] = useState('');
   const [guide, setGuide] = useState(() => window.innerWidth >= 900);
-  const [width, setWidth] = useState(334);
+  const [width, setWidth] = useState(320);
+  const [routinesOpen, setRoutinesOpen] = useState(false);
+  const [showGoalSeq, setShowGoalSeq] = useState(0);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 900);
   const [sidebar, setSidebar] = useState(() => readStoredSidebarState(window.innerWidth < 900));
   const [query, setQuery] = useState('');
@@ -95,6 +100,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     if (client.offline === 'auth' || client.offline === 'permission') {
       edit(undefined);
       setSection(undefined);
+      setRoutinesOpen(false);
       setOnce(undefined);
       setSuggestions(new Map());
     }
@@ -200,6 +206,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     setCenter(false);
     forward.current = undefined;
     edit(undefined);
+    setRoutinesOpen(false);
     setSelected(next);
     opener.current = undefined;
     setExchange(undefined);
@@ -207,7 +214,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     setSection(undefined);
     if (next !== key) setOnce(undefined);
     setDetail('');
-    setMode('activity');
+    setMode(null);
     client.setError('');
     if (window.innerWidth < 900) setGuide(false);
   }
@@ -413,6 +420,9 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   const manage = bt('bot.workspace.manage');
   const details = bt('bot.workspace.showDetails');
   const side = !center && guide && !!key;
+  const isLegacySnapshot = data !== null && data.inbox === undefined && data.sections === undefined;
+  const hasVisibleTasks = tasks.some(item => !item.control);
+  const effectiveMode: DetailsDrawerMode = mode ?? (isLegacySnapshot && hasVisibleTasks ? 'activity' : 'details');
   const sidebarPx = sidebar.mode === 'collapsed'
     ? '0px'
     : sidebar.mode === 'rail'
@@ -469,7 +479,16 @@ function Workspace({ sdk, host }: WorkspaceProps) {
           client={client}
           detailsOpen={guide}
           memoryUpdatedAt={client.memoryUpdatedAt}
-          onToggleDetails={() => setGuide(g => !g)}
+          openGoalSignal={showGoalSeq}
+          onToggleDetails={() => {
+            if (guide) {
+              closeInspector();
+            } else {
+              setMode('details');
+              setDetail('');
+              setGuide(true);
+            }
+          }}
           onOpenSettings={() => edit(room ?? bot)}
           onInspectTask={inspect}
           onSelectConversation={select}
@@ -595,6 +614,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
             exchangeTarget={exchangeTarget} exchange={exchange} select={select} settings={openContextSettings}
             bookmarks={bookmarks} jump={jump} workspace={openWorkspace}
             workspaceOnce={once?.scope === key ? once.root : undefined} clearOnce={() => setOnce(undefined)}
+            onRoutineCommand={() => setRoutinesOpen(true)}
             library={() => { setMode('library'); setDetail(''); setGuide(true); }} />}
     </main>
 
@@ -608,11 +628,61 @@ function Workspace({ sdk, host }: WorkspaceProps) {
       }}>
       <ResizeHandle side="right" label={bt('bot.workspace.resizeDetails')}
         onDragDelta={dx => setWidth(w => Math.min(Math.round(window.innerWidth * 0.48), Math.max(300, w + dx)))} />
-      <Inspector key={key} sdk={sdk} conversation={key} client={client} exchange={exchange} data={data} tasks={tasks} messages={messages} bot={bot} room={room} members={members}
-        mode={mode} change={next => { setMode(next); setDetail(''); }} control={control}
-        edit={() => edit(room ?? bot)} close={closeInspector}
-        detail={detail} setDetail={setDetail} reply={reply} settings={openContextSettings} groups={groups} jumpToMessage={jumpToMessage} />
+      <DetailsDrawer
+        key={key}
+        sdk={sdk}
+        conversation={key}
+        client={client}
+        data={data}
+        bot={bot}
+        room={room}
+        members={members}
+        tasks={tasks}
+        messages={messages}
+        groups={groups}
+        mode={effectiveMode}
+        detail={detail}
+        onChangeMode={next => { setMode(next); setDetail(''); }}
+        onSetDetail={setDetail}
+        onOpenEditor={area => {
+          if (room) edit(room);
+          else if (bot) {
+            setSection(area);
+            edit(bot);
+          }
+        }}
+        onOpenMemoryModal={() => {
+          if (entry?.bot) {
+            setSection('memory');
+            edit(entry.bot);
+          } else if (room) {
+            edit(room);
+          }
+        }}
+        onOpenRoutines={() => setRoutinesOpen(true)}
+        onReply={reply}
+        onExchange={exchange}
+        onJumpToMessage={jumpToMessage}
+        onClose={closeInspector}
+        onSelectConversation={select}
+        onShowGoal={() => setShowGoalSeq(n => n + 1)}
+        settings={openContextSettings}
+      />
     </aside>}
+
+    {routinesOpen && data && key && (
+      <Routines
+        sdk={sdk}
+        conversation={key}
+        data={data}
+        tasks={tasks}
+        inspect={inspect}
+        refresh={client.refresh}
+        controlledOpen={routinesOpen}
+        onControlledClose={() => setRoutinesOpen(false)}
+        hideTrigger
+      />
+    )}
 
     {editor && data && (editor === 'search'
       ? <Modal title={search} close={() => edit(undefined)}>

@@ -3,17 +3,20 @@ import { useI18n } from '@agistack/plugin-ui-sdk';
 import type { BotKind } from '@agistack/bot-contracts/generated/BotKind';
 import type { BotState } from '@agistack/bot-contracts/generated/BotState';
 import { coreEn, coreZh } from './core';
+import { detailsEn, detailsZh } from './details';
 import { editorsEn, editorsZh } from './editors';
 import { panelsEn, panelsZh } from './panels';
 
 export const en = {
   ...coreEn,
+  ...detailsEn,
   ...editorsEn,
   ...panelsEn,
 } as const;
 
 export const zhCN: Record<keyof typeof en, string> = {
   ...coreZh,
+  ...detailsZh,
   ...editorsZh,
   ...panelsZh,
 };

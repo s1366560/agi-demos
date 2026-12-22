@@ -521,8 +521,8 @@ export function useBotClient(sdk: PluginUiSdk) {
           : [...prev.bots, saved],
       }),
     ),
-    saveRoom: (room: BotRoom) => post<BotRoom>(
-      '/rooms',
+    saveRoom: (room: BotRoom, confirmAuto = false) => post<BotRoom>(
+      confirmAuto ? '/rooms?confirm_auto=true' : '/rooms',
       room,
       (prev, saved) => ({
         ...prev,

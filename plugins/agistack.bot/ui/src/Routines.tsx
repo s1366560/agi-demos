@@ -24,6 +24,9 @@ interface Props {
   inspect: (task: BotTask) => void;
   data: BotSnapshot;
   refresh: () => void;
+  controlledOpen?: boolean;
+  onControlledClose?: () => void;
+  hideTrigger?: boolean;
 }
 
 const scheduleKindKeys: Record<BotSchedule['kind'], BotMessageKey> = {
@@ -247,9 +250,13 @@ function RoutineCard({ item, history, edit, act, inspect, busy, sdk }: {
   </section>;
 }
 
-export function Routines({ sdk, conversation, data, tasks, inspect, refresh }: Props) {
+export function Routines({
+  sdk, conversation, data, tasks, inspect, refresh,
+  controlledOpen, onControlledClose, hideTrigger = false,
+}: Props) {
   const { bt, locale } = useBotI18n();
-  const [open, setOpen] = useState(false);
+  const [innerOpen, setInnerOpen] = useState(false);
+  const open = controlledOpen ?? innerOpen;
   const [editing, setEditing] = useState<BotRoutine | null>(null);
   const [records, setRecords] = useState<BotRoutine[]>([]);
   const [error, setError] = useState('');
@@ -258,7 +265,7 @@ export function Routines({ sdk, conversation, data, tasks, inspect, refresh }: P
   http.current = sdk.routes;
   const request = useRef(0);
   useEffect(() => {
-    if (busy) return;
+    if (busy || (hideTrigger && !open)) return;
     const generation = ++request.current;
     const controller = new AbortController();
     void http.current.fetch<BotRoutine[]>('/routines', { signal: controller.signal, cache: 'no-store' }).then(items => {
@@ -267,7 +274,7 @@ export function Routines({ sdk, conversation, data, tasks, inspect, refresh }: P
       if (generation === request.current && !controller.signal.aborted) setError(errorText(e));
     });
     return () => controller.abort();
-  }, [busy, open, data.revision]);
+  }, [busy, open, hideTrigger, data.revision]);
   const items = records.filter(r => r.conversation_id === conversation)
     .sort((a, b) => (a.next_run_at ?? Infinity) - (b.next_run_at ?? Infinity) || a.name.localeCompare(b.name));
   const enabled = items.filter(r => r.enabled);
@@ -286,15 +293,21 @@ export function Routines({ sdk, conversation, data, tasks, inspect, refresh }: P
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }
-  function close() { if (!busy) { setOpen(false); setEditing(null); setError(''); } }
+  function close() {
+    if (busy) return;
+    if (controlledOpen === undefined) setInnerOpen(false);
+    onControlledClose?.();
+    setEditing(null);
+    setError('');
+  }
   return <>
-    <button className="bot-entry bot-routine-preview" onClick={() => setOpen(true)}>
+    {!hideTrigger && <button className="bot-entry bot-routine-preview" onClick={() => setInnerOpen(true)}>
       <span className="bot-row"><CalendarClock size={15} /><strong>{title}</strong>
         {enabled.length > 0 && <span className="count-badge">{enabled.length}</span>}<ChevronRight size={14} />
       </span>
       <span className="bot-cut">{next ? enabled[0].name + ' · ' + nextLabel(enabled[0], locale)
         : items.length ? bt('bot.routines.schedulesAndHistory') + ' · ' + items.length : bt('bot.routines.scheduleTaskOrReport')}</span>
-    </button>
+    </button>}
     {open && <Modal title={title} close={close}>
       {error && <div className="bot-banner" role="alert">{error}</div>}
       {editing ? <RoutineEditor initial={editing} busy={busy} back={() => { setEditing(null); setError(''); }}

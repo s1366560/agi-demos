@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Archive, Check, Copy } from 'lucide-react';
+import { Archive, Check, Copy, TriangleAlert } from 'lucide-react';
 
 import { ModelSettings, useModelSummary } from './ModelSettings';
 import { PrivateMemory } from './PrivateMemory';
@@ -12,9 +12,13 @@ import { BotConflict, BotReview, needsReview, type Verification } from './BotRev
 import { draftBot, errorText, statusOf, type BotClient } from './client';
 import { useBotI18n } from './i18n';
 import { Avatar, Modal } from './shared';
+import { Segmented } from './ui/Controls';
+import { WorkspaceFolder } from './WorkspaceFolder';
 
+import type { BotApprovalMode } from '@agistack/bot-contracts/generated/BotApprovalMode';
 import type { BotDefinition } from '@agistack/bot-contracts/generated/BotDefinition';
 import type { BotRoom } from '@agistack/bot-contracts/generated/BotRoom';
+import type { BotRoomMode } from '@agistack/bot-contracts/generated/BotRoomMode';
 import type { BotCapabilities } from '@agistack/bot-contracts/generated/BotCapabilities';
 
 interface EditorProps<T> {
@@ -31,32 +35,153 @@ function toggle(list: string[], id: string) {
 
 export function RoomEditor({ initial, bots, select, close, client }: EditorProps<BotRoom>) {
   const { bt } = useBotI18n();
-  const [value, setValue] = useState(initial);
+  const approvalGroupId = useId();
+  const [value, setValue] = useState<BotRoom>(initial);
+  const [catalog, setCatalog] = useState<BotCapabilities>();
+  const [catalogError, setCatalogError] = useState('');
+  const [autoConfirmed, setAutoConfirmed] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const activeRef = useRef(false);
+
+  const capabilities = client.capabilities;
+  const clientRef = useRef(client);
+  clientRef.current = client;
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    activeRef.current = true;
+    capabilities()
+      .then((c) => {
+        if (activeRef.current) setCatalog(c);
+      })
+      .catch((e) => {
+        if (!activeRef.current) return;
+        const status = statusOf(e);
+        if (status === 401 || status === 403) {
+          clientRef.current.setError(errorText(e, clientRef.current.getLocale()));
+          closeRef.current();
+          return;
+        }
+        setCatalogError(errorText(e, clientRef.current.getLocale()));
+      });
+    return () => {
+      activeRef.current = false;
+    };
+  }, [capabilities]);
+
   const eligible = bots.filter(b => !b.disabled && !b.archived);
   const valid = eligible.some(b => b.id === value.host_id) && value.members.length <= 32 &&
     value.members.every(id => eligible.some(b => b.id === id));
+
+  const normalizedWs = value.workspace?.trim() || undefined;
+  const initialWs = initial.workspace?.trim() || undefined;
+  const hasWorkspace = Boolean(normalizedWs);
+  const effectiveApproval: BotApprovalMode | undefined = hasWorkspace
+    ? (value.approval_mode ?? 'ask_before_action')
+    : undefined;
+  const isAuto = effectiveApproval === 'auto';
+  const wsChanged = !initial.id || normalizedWs !== initialWs;
+  const enablingAuto = isAuto && (!initial.id || initial.approval_mode !== 'auto' || initial.archived);
+  const addedMember = Boolean(initial.id) && value.members.some(m => !initial.members.includes(m));
+  const needsAutoConfirm = isAuto && (enablingAuto || wsChanged || addedMember);
+  const roomMode: BotRoomMode = value.mode ?? 'admin_first';
+
+  function chooseWorkspace(nextPath: string) {
+    const trimmed = nextPath.trim();
+    if (!trimmed) {
+      setAutoConfirmed(false);
+      setValue(prev => ({ ...prev, workspace: undefined, approval_mode: undefined }));
+      return;
+    }
+    if (trimmed === (value.workspace ?? '')) return;
+    setAutoConfirmed(false);
+    setValue(prev => ({
+      ...prev,
+      workspace: trimmed,
+      approval_mode: prev.approval_mode === 'read_only' ? 'read_only' : 'ask_before_action',
+    }));
+  }
+
+  function changeApproval(nextMode: BotApprovalMode) {
+    if (nextMode !== 'auto') setAutoConfirmed(false);
+    setValue(prev => ({ ...prev, approval_mode: nextMode }));
+  }
+
+  function toggleMember(memberId: string) {
+    const nextMembers = toggle(value.members, memberId);
+    if (nextMembers.length > value.members.length) setAutoConfirmed(false);
+    setValue(prev => ({ ...prev, members: nextMembers }));
+  }
+
   async function save(archived: boolean) {
+    if (!archived && needsAutoConfirm && !autoConfirmed) return;
     setSaving(true);
+    setError('');
     try {
-      const room = await client.saveRoom({ ...value, archived, name: value.name.trim() });
+      const notice = value.notice?.trim() || undefined;
+      const payload: BotRoom = {
+        ...value,
+        archived,
+        name: value.name.trim(),
+        notice,
+        mode: roomMode,
+        workspace: normalizedWs,
+        approval_mode: normalizedWs ? effectiveApproval : undefined,
+      };
+      const room = await client.saveRoom(payload, !archived && needsAutoConfirm && autoConfirmed);
+      if (!activeRef.current) return;
       select(room.archived ? '' : 'room:' + room.id);
     } catch (e) {
-      setError(errorText(e));
+      if (!activeRef.current) return;
+      setError(errorText(e, client.getLocale()));
       setSaving(false);
     }
   }
+
+  const approvalOptions: Array<[BotApprovalMode, string, string]> = [
+    ['read_only', bt('bot.permissions.readOnlyLabel'), bt('bot.permissions.readOnlyDesc')],
+    ['ask_before_action', bt('bot.permissions.askLabel'), bt('bot.permissions.askDesc')],
+    ['auto', bt('bot.permissions.autoLabel'), bt('bot.permissions.autoDesc')],
+  ];
+
   const title = initial.id ? bt('bot.workspace.groupSettings') : bt('bot.workspace.newGroup');
   return <Modal title={title} close={close}>
     <div className="bot-form bot-stack">
+      {catalogError && <p role="alert">{catalogError}</p>}
       <label>{bt('bot.room.name')}
         <input className="text-input" value={value.name} autoFocus maxLength={60}
           onChange={e => setValue({ ...value, name: e.target.value })} /></label>
+
+      <label>{bt('bot.room.notice')}
+        <textarea className="text-area" rows={3} maxLength={2000} value={value.notice ?? ''}
+          placeholder={bt('bot.room.noticePlaceholder')}
+          onChange={e => setValue({ ...value, notice: e.target.value })} />
+      </label>
+      <small>{bt('bot.room.noticeHint')}</small>
+
+      <div className="bot-stack">
+        <strong>{bt('bot.room.modeLabel')}</strong>
+        <Segmented<BotRoomMode>
+          value={roomMode}
+          label={bt('bot.room.modeLabel')}
+          options={[
+            { value: 'admin_first', label: bt('bot.room.modeAdminFirst') },
+            { value: 'everyone', label: bt('bot.room.modeEveryone') },
+          ]}
+          onChange={mode => setValue(prev => ({ ...prev, mode }))}
+        />
+        <p>{roomMode === 'everyone' ? bt('bot.room.modeEveryoneDesc') : bt('bot.room.modeAdminFirstDesc')}</p>
+      </div>
+
       <label>{bt('bot.room.coordinator')}
         <select className="select-input" value={value.host_id}
-          onChange={e => setValue({ ...value, host_id: e.target.value,
-            members: [...new Set([...value.members, e.target.value])] })}>
+          onChange={e => {
+            const nextHost = e.target.value;
+            const nextMembers = [...new Set([...value.members, nextHost])];
+            if (nextMembers.length > value.members.length) setAutoConfirmed(false);
+            setValue({ ...value, host_id: nextHost, members: nextMembers });
+          }}>
           {!eligible.some(b => b.id === value.host_id) && <option value={value.host_id} disabled>{bt('bot.room.select')}</option>}
           {eligible.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
         </select></label>
@@ -65,15 +190,63 @@ export function RoomEditor({ initial, bots, select, close, client }: EditorProps
       {bots.filter(b => eligible.includes(b) || value.members.includes(b.id)).map(b =>
         <label key={b.id} className="bot-check">
           <input type="checkbox" checked={value.members.includes(b.id)} disabled={b.id === value.host_id}
-            onChange={() => setValue({ ...value, members: toggle(value.members, b.id) })} />
+            onChange={() => toggleMember(b.id)} />
           {b.name}{!eligible.includes(b) && bt('bot.room.unavailableSuffix')}</label>)}
+
+      <div className="bot-stack">
+        <strong>{bt('bot.room.unifiedWorkspace')}</strong>
+        <p>{bt('bot.room.unifiedWorkspaceHint')}</p>
+        <WorkspaceFolder
+          workspace={value.workspace ?? ''}
+          root={catalog?.root}
+          system={catalog?.system_folders === true}
+          list={client.directories}
+          choose={chooseWorkspace}
+        />
+        <fieldset className="bot-permission bot-modes" disabled={!hasWorkspace}>
+          <legend>{bt('bot.permissions.approvalMode')}</legend>
+          {!hasWorkspace && <p>{bt('bot.room.approvalDisabledHint')}</p>}
+          {approvalOptions.map(([mode, name, detail]) => (
+            <label className="bot-check bot-mode" key={mode}>
+              <input
+                type="radio"
+                name={approvalGroupId}
+                value={mode}
+                checked={effectiveApproval === mode}
+                aria-label={name}
+                aria-describedby={approvalGroupId + mode}
+                onChange={() => changeApproval(mode)}
+              />
+              <span><strong>{name}</strong><span id={approvalGroupId + mode}>{detail}</span></span>
+            </label>
+          ))}
+        </fieldset>
+
+        {needsAutoConfirm && (
+          <div className="bt-danger-callout" role="alert">
+            <div className="bt-danger-callout-head">
+              <TriangleAlert size={15} aria-hidden="true" />
+              <span>{bt('bot.room.autoDangerTitle')}</span>
+            </div>
+            <p>{bt('bot.room.autoDangerBody')}</p>
+            <label className="bot-check">
+              <input
+                type="checkbox"
+                checked={autoConfirmed}
+                onChange={e => setAutoConfirmed(e.target.checked)}
+              />
+              <span>{bt('bot.room.autoConfirmCheckbox')}</span>
+            </label>
+          </div>
+        )}
+      </div>
     </div>
     {error && <div role="alert" className="bot-banner">{error}</div>}
     <footer className="bot-row">
       {initial.id && !initial.archived && <button className="btn ghost" disabled={!valid || saving} onClick={() => void save(true)}>
         <Archive size={15} />{bt('bot.room.archive')}</button>}
       <button className="btn ghost" onClick={close}>{bt('bot.common.cancel')}</button>
-      <button className="btn primary" disabled={!value.name.trim() || !valid || saving} onClick={() => void save(false)}>
+      <button className="btn primary" disabled={!value.name.trim() || !valid || saving || (needsAutoConfirm && !autoConfirmed)} onClick={() => void save(false)}>
         {value.archived ? bt('bot.room.restoreGroup') : bt('bot.room.saveGroup')}</button>
     </footer>
   </Modal>;
