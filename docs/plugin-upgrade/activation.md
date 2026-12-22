@@ -73,7 +73,7 @@ sequenceDiagram
 
 | 优先级 | 此次范围 | 后续工作和可执行的完成标准 |
 | --- | --- | --- |
-| P0 隔离与可恢复性 | Observability 的完整链路，Rightbar 复用相同运行器 | 先看真实签名升级、冷启动、崩溃与 RSS 数据。失败或授权撤销均不可改走进程内路径。 |
+| P0 隔离与可恢复性 | 已完成：Observability 与 Rightbar 完整签名进程链路 + 热请求 P95 优化 | 补齐 Rightbar 签名进程测试（含 SIGKILL 崩溃恢复、3/5m 限流、实时撤权与租约排空），修复热请求 P95 回退并完成 4 场景 Release 复测（0 失败）。 |
 | P1 声明驱动 | 视图按需加载，Plugin Tools 静态发现 | 扩展到事件、流式贡献和其他页面。用无业务 ID 的新包验证，仅打开目标页面时加载，枚举工具时不执行工具业务。 |
 | P2 解除原生绑定 | 能力绑定请求与进程 SDK 回调 | 先抽离只读记录查询，再迁移有状态写入，最后处理文件、进程、模型流、调度与 Bot。为每项公共端口定义最小权限、租户作用域、版本范围、取消与幂等语义。逐个移除业务适配器，在精简发行版上用签名包完成原流程和回退。 |
 | P3 跨端一致性 | Cloud-Edge 复用显式目标检查 | 将同一约束扩展到其他远程任务。断链、重复回执和换端测试必须证明原目标不变，用户明确选择后新任务才能换端。 |
@@ -81,7 +81,7 @@ sequenceDiagram
 
 ## 验证入口
 
-- `make wasm` 构建真实 guest 和子进程。Node 检查调试版 ABI，进程集成使用与 CLI 相同的发布版 Wasm，运行[签名包进程测试](../../crates/plugins/tests/wasm_module_guest/process.rs)。[记录快照](../../crates/plugins/tests/wasm_module_guest/process_lifecycle.json)只比较稳定的状态和计数。Linux 还验证强制结束真实子进程后的恢复和限频。
+- `make wasm` 构建真实 guest（含 `observability` 与 `rightbar`）和子进程。Node 检查调试版 ABI，进程集成使用与 CLI 相同的发布版 Wasm，运行[签名包进程测试](../../crates/plugins/tests/wasm_module_guest/process.rs)与 [Rightbar 进程测试](../../crates/plugins/tests/wasm_module_guest/rightbar.rs)。[记录快照](../../crates/plugins/tests/wasm_module_guest/process_lifecycle.json)与 [Rightbar 快照](../../crates/plugins/tests/wasm_module_guest/rightbar_lifecycle.json)只比较稳定的状态和计数。Linux 还验证强制结束真实子进程后的恢复和限频。
 - `cargo test -p agistack-ptc-wasm --lib` 验证握手、帧长度、回调上限、取消和工具发现。`cargo test -p agistack-runtime --lib capability_bound` 验证能力请求绑定。全量 DTO 由 `make export-ts` 生成。
 - `make bench` 运行[编译基准](../../tests/bench/tests/plugin_process.rs)。两个独立测试进程使用同一份编译后的 Observability，各采集 20 次启动、20 次首请求和 1,000 次热请求，报告 P95 和父子进程合计 RSS。进程组启动样本含签名包发现，直接调用组只测编译挂载。比较数据时保留这个口径差异。
 
@@ -142,6 +142,19 @@ sequenceDiagram
 - 目录存在 `modules` 子目录但没有机器码时，10 次全新进程的握手加首调 P50 为 150.47 毫秒，最大为 344.99 毫秒。
 - 两轮空缓存启动后，新版在 92 和 62 毫秒时返回首个响应，约 5.72 和 4.86 秒时观察到机器码文件。看到文件不代表已完成切换。等到两版都有缓存文件，额外等待 500 毫秒并各跑 20 次预热，再逐请求交替测试，每对交换先后顺序，每版每轮 2,000 次。稳态 P95 分别从 6.33 变为 6.35 毫秒，从 9.55 变为 10.02 毫秒。子进程单独测量未显示稳定提速。
 - 正式对照时，旧版空缓存第二轮有一次返回 503，保留失败记录并重跑完整一轮。较早试跑中，旧版和中间版本出现过预检超时，中间版一次签名升级测试的安装也因启动超时回滚。保留原有 30 秒限制。最终版在两种缓存设置下分别通过 5 项签名插件集成测试，包括生命周期快照、崩溃恢复和升级一致性。
+
+#### P0 热请求优化与 4 场景 Release 复测
+
+在独立 Linux x86_64 虚机（Rust 1.100.1，同一 Release Observability Wasm）上，实施 `Response` 写回后空闲备用实例预热、Wasmi 燃料分片 `QUANTUM = 1_000_000`、Linux 编译线程 `nice +10` 与 Release `cranelift-codegen`/`regalloc2` `opt-level = 2` 后，按 4 种缓存/引擎场景完整复测（每场景 `n=20` 次启动、`n=1000` 次热请求，全场景 `0` 失败；原始输出见 [Release 测量记录](activation-release-results.txt)）：
+
+| 场景 | 基线 / 优化后 | 安装 (ms) | 首请求 P50 / P95 / P99 (ms) | 热请求 P50 / P95 / P99 (ms) | 峰值 RSS (KiB) |
+| --- | --- | ---: | --- | --- | ---: |
+| 1. 空缓存（`env -u HOME`） | 基线 | 1,316.05 | 35.09 / 40.71 / 46.83 | 1.52 / 2.72 / 4.05 | 27,068 |
+| 1. 空缓存（`env -u HOME`） | 优化后 | 1,011.84 | 35.78 / 37.63 / 40.46 | 1.43 / **2.04** (-25.2%) / 3.31 | 25,284 |
+| 2. 非空目录未命中（`modules/`） | 优化后 | - | 88.68 / 96.17 / 98.08 | 1.46 / 2.47 / 9.70 | 32,280 |
+| 3. 预检缓存命中（新 `HOME`） | 基线 | 1,352.49 | 25.40 / 27.73 / 28.67 | 0.72 / 1.00 / 1.38 | 23,752 |
+| 3. 预检缓存命中（新 `HOME`） | 优化后 | **922.62** (-31.8%) | 26.04 / 27.70 / 28.61 | 0.63 / **0.78** (-21.6%) / 1.05 | 22,860 |
+| 4. 引擎切换后稳态（`n=1000`） | 优化后 | - | 24.81 (单次首调) | **0.68 / 1.25 / 1.34** | 22,188 |
 
 #### 单独复测
 
