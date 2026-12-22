@@ -265,7 +265,14 @@ export function verifyReleaseDirectory({ dir, trustedKeys, expectedVersion, requ
       verifiedFiles.add(f.url);
     }
   }
-  return { ok: true, version: ver, verifiedManifests: manifests, verifiedFiles: [...verifiedFiles].sort() };
+  return {
+    ok: true,
+    trustDomain: 'ed25519-update-manifest',
+    osSecurityPolicyChecked: false,
+    version: ver,
+    verifiedManifests: manifests,
+    verifiedFiles: [...verifiedFiles].sort(),
+  };
 }
 export function evaluateReleaseGates({
   tagOrVersion, packageVersion, releaseRepo = DEFAULT_RELEASE_REPO, channel = '', dryRun = false,
@@ -314,9 +321,36 @@ export function evaluateReleaseGates({
     }
     if (hasReleaseToken !== true) errors.push('Missing DESKTOP_RELEASE_REPO_TOKEN for non-dry-run release');
   }
+  const osTrustBlockers = [];
+  if (!apple) {
+    osTrustBlockers.push(
+      'Missing Apple Developer ID Application certificate secrets (APPLE_CERT_B64, APPLE_CERT_PASSWORD) and Apple Notarization credentials (APPLE_API_KEY_B64/APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER, or APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID)',
+    );
+  }
+  if (!win) {
+    osTrustBlockers.push(
+      'Missing Windows Authenticode certificate secrets (WIN_CSC_CERT_B64, WIN_CSC_KEY_PASSWORD) and recommended DESKTOP_WINDOWS_PUBLISHER_NAME variable',
+    );
+  }
   return {
     ok: errors.length === 0, version: verMatch ? stripped : '', channel: resolvedChannel, osSigned,
-    releaseOwner: repoInfo ? repoInfo.owner : '', releaseRepoName: repoInfo ? repoInfo.repo : '', errors,
+    releaseOwner: repoInfo ? repoInfo.owner : '', releaseRepoName: repoInfo ? repoInfo.repo : '',
+    manifestTrust: {
+      trustDomain: 'ed25519-update-manifest',
+      ed25519Required: !isDryRun,
+      trustedKeyCount: validTrusted.size,
+      signingKeyId: derived ? derived.keyId : null,
+    },
+    osTrust: {
+      trustDomain: 'os-artifact-code-signing',
+      osSigned,
+      requireOsSigning: requireOsSigning === true,
+      normalOsSecurityReady: osSigned,
+      macosSigningMode: apple ? 'developer-id-notarized' : 'ad-hoc',
+      windowsSigningMode: win ? 'authenticode' : 'unsigned',
+      blockers: osTrustBlockers,
+    },
+    errors,
   };
 }
 

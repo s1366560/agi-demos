@@ -484,6 +484,49 @@ jobs:
             --channel "$CHANNEL" \
             --os-signed "$OS_SIGNED"
 
+      - name: Verify OS artifact code signature and security policy
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          RESOURCES_DIR: ${{ matrix.resources_dir }}
+          OS_SIGNED: ${{ needs.preflight.outputs.os_signed }}
+          WIN_PUBLISHER_NAME: ${{ vars.DESKTOP_WINDOWS_PUBLISHER_NAME || '' }}
+        run: |
+          set -euo pipefail
+          verify_args=(
+            verify
+            --platform "$PLATFORM"
+            --arch "$ARCH"
+            --os-signed "$OS_SIGNED"
+            --require-os-trust "$OS_SIGNED"
+            --summary-file "$GITHUB_STEP_SUMMARY"
+          )
+          if [[ "$PLATFORM" == "darwin" ]]; then
+            APP_PATH="$(dirname "$(dirname "$RESOURCES_DIR")")"
+            verify_args+=(
+              --app-path "$APP_PATH"
+              --zip-path "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.zip"
+              --dmg-path "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.dmg"
+            )
+          elif [[ "$PLATFORM" == "win32" ]]; then
+            APP_DIR="$(dirname "$RESOURCES_DIR")"
+            verify_args+=(
+              --exe-path "$APP_DIR/AGI Stack.exe"
+              --host-path "$RESOURCES_DIR/agistack-host.exe"
+              --installer-path "apps/desktop/release/AGI-Stack-Setup-${VERSION}-${ARCH}.exe"
+            )
+            if [[ "$OS_SIGNED" == "true" && -n "${WIN_PUBLISHER_NAME:-}" ]]; then
+              verify_args+=(--win-publisher "$WIN_PUBLISHER_NAME")
+            fi
+          elif [[ "$PLATFORM" == "linux" ]]; then
+            verify_args+=(
+              --appimage-path "apps/desktop/release/AGI-Stack-${VERSION}-linux-${ARCH}.AppImage"
+            )
+          fi
+          node scripts/desktop-verify-os-signature.mjs "${verify_args[@]}"
+
       - name: Collect canonical release artifacts for upload
         shell: bash
         env:
@@ -651,27 +694,31 @@ jobs:
           mkdir -p "$DRY_DIR"
           cp "$STAGE_DIR"/latest*.yml "$STAGE_DIR"/latest*.yml.sig "$STAGE_DIR/SHA256SUMS.txt" "$DRY_DIR/"
 
-          {
-            echo "## Desktop Release Dry-Run Summary"
-            echo ""
-            echo "| Field | Value |"
-            echo "| --- | --- |"
-            echo "| Version | \`$VERSION\` |"
-            echo "| Channel | \`$CHANNEL\` |"
-            echo "| Target Repo | \`$RELEASE_REPO\` (not published) |"
-            echo "| OS Signed | \`$OS_SIGNED\` |"
-            echo "| Dry Run | \`true\` |"
-            echo ""
-            echo "### Verified Release Files"
-            echo ""
-            echo "| File | Bytes |"
-            echo "| --- | ---: |"
-            while IFS= read -r -d '' f; do
-              name="$(basename "$f")"
-              size="$(stat -c '%s' "$f")"
-              echo "| \`$name\` | $size |"
-            done < <(find "$STAGE_DIR" -maxdepth 1 -type f -print0 | LC_ALL=C sort -z)
-          } >> "$GITHUB_STEP_SUMMARY"
+          OS_POLICY_STATUS="blocked_unsigned (macOS ad-hoc / Windows unsigned; requires official Apple Developer ID + Notarization and Windows Authenticode credentials for normal Gatekeeper/SmartScreen launch)"
+          if [[ "$OS_SIGNED" == "true" ]]; then
+            OS_POLICY_STATUS="ready (macOS Developer ID + Notarized + spctl/stapler verified; Windows Authenticode verified)"
+          fi
+          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ## Desktop Release Dry-Run Summary
+
+          | Field | Value |
+          | --- | --- |
+          | Version | \`$VERSION\` |
+          | Channel | \`$CHANNEL\` |
+          | Target Repo | \`$RELEASE_REPO\` (not published) |
+          | Update Manifest Trust | Ed25519 detached \`.sig\` + SHA-512 + \`SHA256SUMS.txt\` verified (metadata integrity only) |
+          | OS Signed | \`$OS_SIGNED\` |
+          | Normal OS Security Policy | $OS_POLICY_STATUS |
+          | Dry Run | \`true\` |
+
+          ### Verified Release Files
+
+          | File | Bytes |
+          | --- | ---: |
+          EOF
+          while IFS= read -r -d '' f; do
+            echo "| \`$(basename "$f")\` | $(stat -c '%s' "$f") |" >> "$GITHUB_STEP_SUMMARY"
+          done < <(find "$STAGE_DIR" -maxdepth 1 -type f -print0 | LC_ALL=C sort -z)
 
       - name: Upload verified dry-run manifests and checksums
         if: needs.preflight.outputs.dry_run == 'true'
@@ -694,7 +741,6 @@ jobs:
           set -euo pipefail
           STAGE_DIR="$RUNNER_TEMP/release-staging"
           TAG="v${VERSION}"
-
           mapfile -t ASSETS < <(find "$STAGE_DIR" -maxdepth 1 -type f | LC_ALL=C sort)
           EXPECTED_COUNT="${#ASSETS[@]}"
           if [[ "$EXPECTED_COUNT" -ne 23 ]]; then
@@ -712,18 +758,14 @@ jobs:
             gh release delete "$TAG" --repo "$RELEASE_REPO" --yes
           fi
 
-          CREATE_ARGS=(
-            release create "$TAG"
-            --repo "$RELEASE_REPO"
-            --draft
-            --title "AGI Stack Desktop $TAG"
-            --notes "Automated desktop release $TAG (channel: $CHANNEL, os_signed: $OS_SIGNED). Verify SHA256SUMS.txt and detached .sig manifests."
-          )
-          if [[ "$CHANNEL" == "beta" ]]; then
-            CREATE_ARGS+=(--prerelease)
+          OS_NOTES="OS code signing: os_signed=false (macOS ad-hoc bundle seal only, not Developer ID/notarized; Windows unsigned). Normal macOS Gatekeeper and Windows SmartScreen will block launch until official Apple and Windows signing credentials are configured."
+          if [[ "$OS_SIGNED" == "true" ]]; then
+            OS_NOTES="OS code signing: os_signed=true (macOS Developer ID signed, Apple notarized/stapled, spctl verified; Windows Authenticode verified)."
           fi
+          RELEASE_NOTES="Automated desktop release $TAG (channel: $CHANNEL, os_signed: $OS_SIGNED). Update manifest trust: verify SHA256SUMS.txt and detached Ed25519 .sig manifests (separate from OS Gatekeeper/SmartScreen trust). $OS_NOTES"
+          CREATE_ARGS=(release create "$TAG" --repo "$RELEASE_REPO" --draft --title "AGI Stack Desktop $TAG" --notes "$RELEASE_NOTES")
+          if [[ "$CHANNEL" == "beta" ]]; then CREATE_ARGS+=(--prerelease); fi
           gh "${CREATE_ARGS[@]}"
-
           gh release upload "$TAG" "${ASSETS[@]}" --repo "$RELEASE_REPO" --clobber
 
           REMOTE_COUNT="$(gh release view "$TAG" --repo "$RELEASE_REPO" --json assets --jq '.assets | length')"
@@ -732,26 +774,19 @@ jobs:
             exit 1
           fi
 
-          EDIT_ARGS=(
-            release edit "$TAG"
-            --repo "$RELEASE_REPO"
-            --draft=false
-          )
-          if [[ "$CHANNEL" == "beta" ]]; then
-            EDIT_ARGS+=(--prerelease --latest=false)
-          else
-            EDIT_ARGS+=(--prerelease=false --latest)
-          fi
+          EDIT_ARGS=(release edit "$TAG" --repo "$RELEASE_REPO" --draft=false)
+          if [[ "$CHANNEL" == "beta" ]]; then EDIT_ARGS+=(--prerelease --latest=false); else EDIT_ARGS+=(--prerelease=false --latest); fi
           gh "${EDIT_ARGS[@]}"
 
-          {
-            echo "## Desktop Release Published"
-            echo ""
-            echo "| Field | Value |"
-            echo "| --- | --- |"
-            echo "| Tag | \`$TAG\` |"
-            echo "| Repository | \`$RELEASE_REPO\` |"
-            echo "| Channel | \`$CHANNEL\` |"
-            echo "| OS Signed | \`$OS_SIGNED\` |"
-            echo "| Uploaded Assets | $REMOTE_COUNT |"
-          } >> "$GITHUB_STEP_SUMMARY"
+          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ## Desktop Release Published
+
+          | Field | Value |
+          | --- | --- |
+          | Tag | \`$TAG\` |
+          | Repository | \`$RELEASE_REPO\` |
+          | Channel | \`$CHANNEL\` |
+          | Update Manifest Trust | Ed25519 detached \`.sig\` + SHA-512 + \`SHA256SUMS.txt\` verified |
+          | OS Signed | \`$OS_SIGNED\` |
+          | Uploaded Assets | $REMOTE_COUNT |
+          EOF
