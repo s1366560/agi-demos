@@ -537,3 +537,117 @@ test('resolvePluginGraph unifies Cargo features across dependency paths before t
   assert.notEqual(node2.contentDigest, node1.contentDigest);
   assert.notEqual(node2.inputDigest, node1.inputDigest);
 });
+
+test('resolvePluginGraph traverses target-specific Cargo dependencies and build-dependencies per packaged target', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gov-cargo-target-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (rel, content) => {
+    const full = path.join(dir, rel);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  };
+
+  write('rust-toolchain.toml', '[toolchain]\nchannel = "1.100.1"\n');
+  write('.node-version', '26.15.1\n');
+  write('market/trusted-publishers.json', JSON.stringify({
+    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: { public_key_ed25519: 'AAAA', label: 'Test' },
+  }));
+  write('Cargo.toml', [
+    '[workspace]',
+    'members = ["crates/wasm-only", "crates/wasm-build", "crates/native-only", "crates/shared-bridge", "crates/wasm-extra", "apps/demo-mcp", "plugins/agistack.alpha/backend"]',
+    '[workspace.package]',
+    'version = "0.2.0"',
+  ].join('\n'));
+  write('crates/wasm-only/Cargo.toml', '[package]\nname = "wasm-only"\nversion = "0.2.0"\n');
+  write('crates/wasm-only/src/lib.rs', 'pub fn w() -> u32 { 1 }\n');
+  write('crates/wasm-build/Cargo.toml', '[package]\nname = "wasm-build"\nversion = "0.2.0"\n');
+  write('crates/wasm-build/src/lib.rs', 'pub fn wb() -> u32 { 1 }\n');
+  write('crates/native-only/Cargo.toml', '[package]\nname = "native-only"\nversion = "0.2.0"\n');
+  write('crates/native-only/src/lib.rs', 'pub fn n() -> u32 { 1 }\n');
+  write('crates/wasm-extra/Cargo.toml', '[package]\nname = "wasm-extra"\nversion = "0.2.0"\n');
+  write('crates/wasm-extra/src/lib.rs', 'pub fn we() -> u32 { 1 }\n');
+  write('crates/shared-bridge/Cargo.toml', [
+    '[package]',
+    'name = "shared-bridge"',
+    'version = "0.2.0"',
+    '[features]',
+    'wasm_feat = ["dep:wasm-extra"]',
+    '[dependencies]',
+    'wasm-extra = { path = "../wasm-extra", optional = true }',
+    '[target.\'cfg(target_arch = "wasm32")\'.dependencies]',
+    'wasm-only = { path = "../wasm-only" }',
+    '[target.\'cfg(target_arch = "wasm32")\'.build-dependencies]',
+    'wasm-build = { path = "../wasm-build" }',
+    '[target.\'cfg(not(target_arch = "wasm32"))\'.dependencies]',
+    'native-only = { path = "../native-only" }',
+  ].join('\n'));
+  write('crates/shared-bridge/src/lib.rs', 'pub fn bridge() {}\n');
+
+  write('plugins/agistack.alpha/agistack-plugin.toml', [
+    'schema_version = "2.1"',
+    'id = "agistack.alpha"',
+    'name = "Alpha"',
+    'version = "0.3.0"',
+    '[compatibility]',
+    'host_api = "^0.2.0"',
+    '[runtime]',
+    'kind = "wasm_module"',
+    'entry = "backend/plugin.wasm"',
+  ].join('\n'));
+  write('plugins/agistack.alpha/backend/Cargo.toml', [
+    '[package]',
+    'name = "agistack-alpha"',
+    'version = "0.3.0"',
+    '[dependencies]',
+    'shared-bridge = { path = "../../../crates/shared-bridge" }',
+    '[target.\'cfg(target_arch = "wasm32")\'.dependencies]',
+    'shared-bridge = { path = "../../../crates/shared-bridge", features = ["wasm_feat"] }',
+  ].join('\n'));
+  write('plugins/agistack.alpha/backend/src/lib.rs', 'pub fn run() -> u32 { 1 }\n');
+
+  write('plugins/agistack.mcp-demo/agistack-plugin.toml', [
+    'schema_version = "2.1"',
+    'id = "agistack.mcp-demo"',
+    'name = "MCP Demo"',
+    'version = "0.3.0"',
+    '[compatibility]',
+    'host_api = "^0.2.0"',
+    '[runtime]',
+    'kind = "mcp"',
+    '[[runtime.mcp_servers]]',
+    'name = "demo"',
+    'program = "demo-mcp"',
+  ].join('\n'));
+  write('apps/demo-mcp/Cargo.toml', [
+    '[package]',
+    'name = "demo-mcp"',
+    'version = "0.3.0"',
+    '[dependencies]',
+    'shared-bridge = { path = "../../crates/shared-bridge" }',
+  ].join('\n'));
+  write('apps/demo-mcp/src/main.rs', 'fn main() {}\n');
+
+  const graph1 = resolvePluginGraph(dir, loadWorkspaceInventory(dir));
+  const wasmNode1 = graph1.nodes.get('agistack.alpha');
+  const mcpNode1 = graph1.nodes.get('agistack.mcp-demo');
+
+  // wasm_module plugin includes wasm-only, wasm-build, and wasm-extra (via target-merged feature), NOT native-only
+  assert.ok(wasmNode1.workspaceCrateDirs.includes('crates/wasm-only'));
+  assert.ok(wasmNode1.workspaceCrateDirs.includes('crates/wasm-build'));
+  assert.ok(wasmNode1.workspaceCrateDirs.includes('crates/wasm-extra'));
+  assert.equal(wasmNode1.workspaceCrateDirs.includes('crates/native-only'), false);
+  assert.equal(affectedPluginsForFiles(graph1, ['crates/wasm-only/src/lib.rs']).has('agistack.alpha'), true);
+  assert.equal(affectedPluginsForFiles(graph1, ['crates/wasm-only/src/lib.rs']).has('agistack.mcp-demo'), false);
+
+  // native MCP plugin includes native-only, NOT wasm-only/wasm-build/wasm-extra
+  assert.ok(mcpNode1.workspaceCrateDirs.includes('crates/native-only'));
+  assert.equal(mcpNode1.workspaceCrateDirs.includes('crates/wasm-only'), false);
+  assert.equal(affectedPluginsForFiles(graph1, ['crates/native-only/src/lib.rs']).has('agistack.mcp-demo'), true);
+  assert.equal(affectedPluginsForFiles(graph1, ['crates/native-only/src/lib.rs']).has('agistack.alpha'), false);
+
+  // Editing wasm-only changes wasm plugin's contentDigest, NOT mcp plugin's
+  write('crates/wasm-only/src/lib.rs', 'pub fn w() -> u32 { 2 }\n');
+  const graph2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir));
+  assert.notEqual(graph2.nodes.get('agistack.alpha').contentDigest, wasmNode1.contentDigest);
+  assert.equal(graph2.nodes.get('agistack.mcp-demo').contentDigest, mcpNode1.contentDigest);
+});
