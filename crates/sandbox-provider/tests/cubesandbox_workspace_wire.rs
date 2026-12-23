@@ -528,6 +528,47 @@ async fn ws_v4_anti_dind_downgrade_and_legacy_cubeapi_fail_closed() {
                 .await,
             Err(SandboxProviderError::DurabilityViolation(_))
         ));
+
+        // Rebinding a running/paused durable session MUST terminate and verify the old writer
+        // BEFORE creating a replacement VM: if DELETE fails (503) or old VM remains visible,
+        // provisioning MUST fail closed without issuing POST /sandboxes!
+        let creates_before = state.lock().await.create_sbx_calls;
+        state.lock().await.fail_delete_503 = true;
+        assert!(matches!(
+            transitional_mgr
+                .ensure_session_sandbox("t1", "s-trans", None, None)
+                .await,
+            Err(SandboxProviderError::Unavailable(_, _))
+        ));
+        assert_eq!(
+            state.lock().await.create_sbx_calls,
+            creates_before,
+            "replacement POST /sandboxes must NOT run when old writer DELETE fails"
+        );
+        state.lock().await.fail_delete_503 = false;
+
+        state
+            .lock()
+            .await
+            .stuck_sandbox_ids
+            .insert(dur_a.sandbox_id.clone());
+        assert!(matches!(
+            transitional_mgr
+                .ensure_session_sandbox("t1", "s-trans", None, None)
+                .await,
+            Err(SandboxProviderError::Conflict(_))
+        ));
+        assert_eq!(
+            state.lock().await.create_sbx_calls,
+            creates_before,
+            "replacement POST /sandboxes must NOT run while old writer remains visible on GET /sandboxes"
+        );
+        state
+            .lock()
+            .await
+            .stuck_sandbox_ids
+            .remove(&dur_a.sandbox_id);
+
         let (_p, dur_b) = transitional_mgr
             .ensure_session_sandbox("t1", "s-trans", None, None)
             .await

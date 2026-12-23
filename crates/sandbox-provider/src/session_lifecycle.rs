@@ -67,6 +67,53 @@ impl SessionSandboxManager {
             && expected.iter().all(|m| inst.volume_mounts.contains(m))
     }
 
+    /// Terminate a superseded durable sandbox and verify it is absent on the provider BEFORE
+    /// mounting a replacement writer on the same persistent workspace (single-writer safety).
+    pub(crate) async fn terminate_and_verify_durable_lease(
+        &self,
+        key: &(String, String),
+        old: &SessionSandboxLease,
+    ) -> SandboxProviderResult<()> {
+        let old_provider = self.registry.get(&old.provider_id).ok_or_else(|| {
+            SandboxProviderError::Unavailable(
+                old.provider_id.clone(),
+                format!(
+                    "cannot verify termination of superseded durable sandbox '{}' because provider '{}' is not registered",
+                    old.sandbox_id, old.provider_id
+                ),
+            )
+        })?;
+        old_provider.destroy_sandbox(&old.sandbox_id).await?;
+        match old_provider.list_remote_sandboxes().await {
+            Ok(remote) => {
+                if remote.iter().any(|s| s.sandbox_id == old.sandbox_id) {
+                    return Err(SandboxProviderError::Conflict(format!(
+                        "superseded durable sandbox '{}' still present on provider after DELETE; refusing to mount replacement writer",
+                        old.sandbox_id
+                    )));
+                }
+            }
+            Err(SandboxProviderError::Unsupported(_, _)) => {
+                if old_provider.get_sandbox(&old.sandbox_id).await?.is_some() {
+                    return Err(SandboxProviderError::Conflict(format!(
+                        "superseded durable sandbox '{}' still present after DELETE; refusing to mount replacement writer",
+                        old.sandbox_id
+                    )));
+                }
+            }
+            Err(err) => return Err(err),
+        }
+        if let Ok(mut leases) = self.leases.write() {
+            if leases
+                .get(key)
+                .is_some_and(|cur| cur.sandbox_id == old.sandbox_id)
+            {
+                leases.remove(key);
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_persistence_mode(
         &self,
         mode: WorkspacePersistenceMode,

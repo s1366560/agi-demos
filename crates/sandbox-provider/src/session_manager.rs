@@ -396,6 +396,15 @@ impl SessionSandboxManager {
             }
         }
 
+        // In DurableVolume mode, NEVER mount a replacement VM before confirming the superseded
+        // writer is terminated and gone from the provider (fail closed on delete/list error).
+        if require_durable {
+            if let Some(ref old_lease) = existing {
+                self.terminate_and_verify_durable_lease(key, old_lease)
+                    .await?;
+            }
+        }
+
         let spec = Self::build_create_spec(CreateSpecParams {
             tenant_id: &key.0,
             session_id: &key.1,
@@ -414,7 +423,9 @@ impl SessionSandboxManager {
             .ok()
             .and_then(|mut leases| leases.insert(key.clone(), lease.clone()))
             .filter(|old| old.sandbox_id != lease.sandbox_id);
-        self.destroy_superseded_lease(superseded).await;
+        if !require_durable {
+            self.destroy_superseded_lease(superseded).await;
+        }
         Ok(lease)
     }
 

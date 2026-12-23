@@ -413,10 +413,16 @@ impl CubeSandboxProvider {
                 }
                 match status {
                     RemotePersistenceStatus::Ready => {
-                        // Preserve cached envdAccessToken if this Pod already tracks the sandbox.
+                        // Preserve locally-known immutable/secret instance fields if this Pod
+                        // already tracks the sandbox (`GET /sandboxes/{id}` omits token/workdir).
                         if let Ok(mut guard) = self.instances.write() {
                             if let Some(existing) = guard.get(sandbox_id) {
                                 remote.access_token = existing.access_token.clone();
+                                remote.workdir = existing.workdir.clone();
+                                remote.created_at_ms = existing.created_at_ms;
+                                if existing.endpoint.is_some() {
+                                    remote.endpoint = existing.endpoint.clone();
+                                }
                             }
                             guard.insert(sandbox_id.to_string(), remote.clone());
                         }

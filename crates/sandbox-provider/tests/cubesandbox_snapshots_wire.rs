@@ -38,15 +38,18 @@ async fn ws_v3_vm_snapshot_separates_external_volume_and_gates_remote_status() {
             .create_sandbox(SandboxCreateSpec {
                 tenant_id: "t1".into(),
                 session_id: "s1".into(),
+                workdir: Some("/workspace/custom-app".into()),
                 volume_mounts: vec![VolumeMountSpec {
                     volume_id: vol_id.clone(),
                     mount_path: "/workspace".into(),
                     read_only: false,
                 }],
+                require_durable_volume: true,
                 ..Default::default()
             })
             .await
             .unwrap();
+        assert_eq!(sbx.workdir, "/workspace/custom-app");
 
         // Reject forbidden upstream snapshot name prefixes before network I/O.
         assert!(provider
@@ -182,6 +185,19 @@ async fn ws_v3_vm_snapshot_separates_external_volume_and_gates_remote_status() {
         assert_eq!(
             paused.pause_remote_status,
             Some(RemotePersistenceStatus::Ready)
+        );
+        assert_eq!(
+            paused.workdir, "/workspace/custom-app",
+            "wait_pause_remote_ready must preserve custom sandbox workdir"
+        );
+        assert_eq!(
+            provider
+                .get_sandbox(&sbx.sandbox_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .workdir,
+            "/workspace/custom-app"
         );
 
         provider

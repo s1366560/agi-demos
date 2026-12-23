@@ -58,6 +58,9 @@ pub struct MockSnap {
 pub struct WireState {
     pub api_level: ApiLevel,
     pub outage_503: bool,
+    pub fail_delete_503: bool,
+    pub stuck_sandbox_ids: std::collections::HashSet<String>,
+    pub create_sbx_calls: usize,
     pub default_backend: String,
     pub default_snap_status_seq: Option<Vec<String>>,
     pub default_pause_status_seq: Option<Vec<String>>,
@@ -74,6 +77,9 @@ impl Default for WireState {
         Self {
             api_level: ApiLevel::V09,
             outage_503: false,
+            fail_delete_503: false,
+            stuck_sandbox_ids: std::collections::HashSet::new(),
+            create_sbx_calls: 0,
             default_backend: "cubestor".into(),
             default_snap_status_seq: None,
             default_pause_status_seq: None,
@@ -362,6 +368,7 @@ async fn h_create_sbx(
             Json(json!({ "message": "cubeapi down" })),
         );
     }
+    g.create_sbx_calls += 1;
     let id = g.alloc_id("sbx");
     let tpl = body["templateID"].as_str().unwrap_or("base").to_string();
     let mounts = body
@@ -449,7 +456,14 @@ async fn h_delete_sbx(
     State(st): State<Arc<Mutex<WireState>>>,
     Path(id): Path<String>,
 ) -> StatusCode {
-    st.lock().await.sandboxes.remove(&id);
+    let mut g = st.lock().await;
+    if g.fail_delete_503 {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
+    if g.stuck_sandbox_ids.contains(&id) {
+        return StatusCode::NO_CONTENT;
+    }
+    g.sandboxes.remove(&id);
     StatusCode::NO_CONTENT
 }
 
