@@ -26,6 +26,7 @@ aws-smithy-types = "1"
 chrono = "0.4"
 hex = "0.4"
 sha2.workspace = true
+tokio = { version = "1", features = ["time"] }
 tracing.workspace = true
 url = "2"
 

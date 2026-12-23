@@ -48,6 +48,8 @@ struct ScriptedResponse {
     body: Vec<u8>,
     content_length_override: Option<usize>,
     delay_ms: u64,
+    split_body_at: Option<usize>,
+    body_delay_ms: u64,
 }
 
 impl ScriptedResponse {
@@ -58,6 +60,8 @@ impl ScriptedResponse {
             body: body.into(),
             content_length_override: None,
             delay_ms: 0,
+            split_body_at: None,
+            body_delay_ms: 0,
         }
     }
 
@@ -68,6 +72,36 @@ impl ScriptedResponse {
         }
     }
 
+    fn ok_stalled_body(
+        prefix: impl Into<Vec<u8>>,
+        declared_len: usize,
+        body_delay_ms: u64,
+    ) -> Self {
+        let prefix = prefix.into();
+        let split = prefix.len();
+        Self {
+            status: "200 OK",
+            content_type: "application/octet-stream",
+            body: prefix,
+            content_length_override: Some(declared_len),
+            delay_ms: 0,
+            split_body_at: Some(split),
+            body_delay_ms,
+        }
+    }
+
+    fn ok_truncated_body(partial: impl Into<Vec<u8>>, declared_len: usize) -> Self {
+        Self {
+            status: "200 OK",
+            content_type: "application/octet-stream",
+            body: partial.into(),
+            content_length_override: Some(declared_len),
+            delay_ms: 0,
+            split_body_at: None,
+            body_delay_ms: 0,
+        }
+    }
+
     fn xml(status: &'static str, xml: &'static str) -> Self {
         Self {
             status,
@@ -75,6 +109,8 @@ impl ScriptedResponse {
             body: xml.as_bytes().to_vec(),
             content_length_override: None,
             delay_ms: 0,
+            split_body_at: None,
+            body_delay_ms: 0,
         }
     }
 }
@@ -160,6 +196,7 @@ fn spawn_scripted_s3(
             });
 
             let declared_len = resp.content_length_override.unwrap_or(resp.body.len());
+            let async_delay = resp.delay_ms > 0 || resp.body_delay_ms > 0;
             let respond = move |mut s: std::net::TcpStream| {
                 if resp.delay_ms > 0 {
                     thread::sleep(Duration::from_millis(resp.delay_ms));
@@ -169,11 +206,25 @@ fn spawn_scripted_s3(
                     "HTTP/1.1 {}\r\nContent-Length: {}\r\nContent-Type: {}\r\nConnection: close\r\n\r\n",
                     resp.status, declared_len, resp.content_type
                 );
-                if !resp.body.is_empty() {
+                let _ = s.flush();
+                if let Some(split) = resp.split_body_at {
+                    let head = &resp.body[..split.min(resp.body.len())];
+                    let tail = &resp.body[split.min(resp.body.len())..];
+                    if !head.is_empty() {
+                        let _ = s.write_all(head);
+                        let _ = s.flush();
+                    }
+                    if resp.body_delay_ms > 0 {
+                        thread::sleep(Duration::from_millis(resp.body_delay_ms));
+                    }
+                    if !tail.is_empty() {
+                        let _ = s.write_all(tail);
+                    }
+                } else if !resp.body.is_empty() {
                     let _ = s.write_all(&resp.body);
                 }
             };
-            if resp.delay_ms > 0 {
+            if async_delay {
                 delayed_responders.push(thread::spawn(move || respond(stream)));
             } else {
                 respond(stream);
@@ -207,6 +258,8 @@ fn build_store(
         project_id,
     )
     .expect("build plugin artifact store")
+    .with_s3_config(&cfg)
+    .expect("apply s3 transfer policy")
 }
 
 #[test]
@@ -501,6 +554,8 @@ async fn get_verified_checks_digest_bounds_not_found_and_no_such_bucket() {
             body: Vec::new(),
             content_length_override: Some(128),
             delay_ms: 0,
+            split_body_at: None,
+            body_delay_ms: 0,
         },
     ]);
 
@@ -575,6 +630,8 @@ async fn exists_list_and_delete_unreferenced_enforce_strict_project_and_generati
             body: list_xml.into_bytes(),
             content_length_override: None,
             delay_ms: 0,
+            split_body_at: None,
+            body_delay_ms: 0,
         },
         // 4. DELETE (g1 only)
         ScriptedResponse {
@@ -583,6 +640,8 @@ async fn exists_list_and_delete_unreferenced_enforce_strict_project_and_generati
             body: Vec::new(),
             content_length_override: None,
             delay_ms: 0,
+            split_body_at: None,
+            body_delay_ms: 0,
         },
     ]);
 
@@ -755,4 +814,109 @@ async fn plugin_artifact_resilience_recovers_from_hung_attempt_timeout_and_conne
     assert_eq!(recorded[0].method, "HEAD");
     assert_eq!(recorded[1].method, "GET");
     assert_eq!(recorded[2].method, "GET");
+}
+
+#[tokio::test]
+async fn get_verified_aborts_stalled_body_discards_partial_bytes_and_retries() {
+    let payload = b"complete-plugin-archive-bytes-after-body-stall-retry".to_vec();
+    let digest = sha256_hex(&payload);
+
+    let (endpoint, hits, server) = spawn_scripted_s3(vec![
+        // 1. connect_with_config HEAD preflight
+        ScriptedResponse::ok(Vec::new()),
+        // 2. First GET returns headers promptly + stale prefix, then stalls 1500ms (> 250ms attempt timeout)
+        ScriptedResponse::ok_stalled_body(b"stale-prefix".to_vec(), payload.len(), 1_500),
+        // 3. Retry GET returns the complete verified payload immediately
+        ScriptedResponse::ok(payload.clone()),
+    ]);
+
+    let mut cfg = S3Config::new("plugin-bucket", "us-east-1", "test-ak", "test-sk");
+    cfg.endpoint = Some(endpoint);
+    cfg.force_path_style = true;
+    cfg.operation_timeout_ms = 3_000;
+    cfg.operation_attempt_timeout_ms = Some(250);
+    let store = S3PluginArtifactStore::connect_with_config(&cfg, "proj-body-stall")
+        .await
+        .expect("connect store");
+
+    let started = Instant::now();
+    let got = store
+        .get_verified(&digest, 1)
+        .await
+        .expect("stalled body must time out at attempt budget, discard partial bytes, and retry");
+    assert_eq!(got, Some(payload));
+    assert!(
+        started.elapsed() < Duration::from_millis(1_200),
+        "body stall should abort near 250ms attempt timeout, elapsed {:?}",
+        started.elapsed()
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn get_verified_and_put_412_readback_retry_truncated_body_and_bound_total_deadline() {
+    let payload = b"complete-plugin-archive-bytes-for-truncation-and-deadline".to_vec();
+    let digest = sha256_hex(&payload);
+
+    // Part A: PUT 412 read-back encounters a truncated TCP stream mid-body, discards partial bytes,
+    // and succeeds on retry.
+    let (ep_trunc, hits_trunc, srv_trunc) = spawn_scripted_s3(vec![
+        ScriptedResponse::ok(Vec::new()), // HEAD preflight
+        ScriptedResponse::xml(
+            "412 Precondition Failed",
+            "<Error><Code>PreconditionFailed</Code></Error>",
+        ),
+        ScriptedResponse::ok_truncated_body(&payload[..12], payload.len()),
+        ScriptedResponse::ok(payload.clone()),
+    ]);
+    let mut cfg_trunc = S3Config::new("plugin-bucket", "us-east-1", "test-ak", "test-sk");
+    cfg_trunc.endpoint = Some(ep_trunc);
+    cfg_trunc.force_path_style = true;
+    cfg_trunc.operation_timeout_ms = 3_000;
+    cfg_trunc.operation_attempt_timeout_ms = Some(500);
+    let store_trunc = S3PluginArtifactStore::connect_with_config(&cfg_trunc, "proj-trunc")
+        .await
+        .expect("connect store");
+    let put_res = store_trunc
+        .put_once_expected(&digest, 1, &payload)
+        .await
+        .expect("PUT 412 read-back must retry truncated body and verify identical payload");
+    assert_eq!(put_res.outcome, PutPluginArtifact::Identical);
+    assert_eq!(hits_trunc.load(Ordering::SeqCst), 4);
+    srv_trunc.join().unwrap();
+
+    // Part B: Persistent mid-body stalls must fail within operation_timeout_ms rather than hanging
+    // (clamping attempt 2 and cutting off attempt 3 once the overall deadline expires).
+    let (ep_dead, hits_dead, srv_dead) = spawn_scripted_s3(vec![
+        ScriptedResponse::ok(Vec::new()), // HEAD preflight
+        ScriptedResponse::ok_stalled_body(b"part1".to_vec(), payload.len(), 1_200),
+        ScriptedResponse::ok_stalled_body(b"part2".to_vec(), payload.len(), 1_200),
+    ]);
+    let mut cfg_dead = S3Config::new("plugin-bucket", "us-east-1", "test-ak", "test-sk");
+    cfg_dead.endpoint = Some(ep_dead);
+    cfg_dead.force_path_style = true;
+    cfg_dead.operation_timeout_ms = 550;
+    cfg_dead.operation_attempt_timeout_ms = Some(300);
+    cfg_dead.max_retry_attempts = Some(3);
+    let store_dead = S3PluginArtifactStore::connect_with_config(&cfg_dead, "proj-deadline")
+        .await
+        .expect("connect store");
+
+    let started = Instant::now();
+    let err = store_dead
+        .get_verified(&digest, 1)
+        .await
+        .expect_err("persistent stalled body must fail within operation_timeout_ms");
+    let elapsed = started.elapsed();
+    assert!(
+        err.to_string().contains("timed out"),
+        "expected timeout error, got: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(1_000),
+        "read exceeded overall operation_timeout_ms (550ms): elapsed {elapsed:?}"
+    );
+    assert_eq!(hits_dead.load(Ordering::SeqCst), 3);
+    srv_dead.join().unwrap();
 }

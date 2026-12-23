@@ -17,14 +17,16 @@
 //!   returning bytes to callers (which still perform full `.agipkg` canonical decode and
 //!   Ed25519 signature verification locally).
 
+use std::time::Duration;
+
 use agistack_core::ports::{CoreError, CoreResult};
 use aws_sdk_s3::error::SdkError;
 use aws_sdk_s3::primitives::ByteStream;
 use sha2::{Digest, Sha256};
 
 use crate::config::{
-    validate_id, validate_key_prefix, S3Config, DEFAULT_PLUGIN_ARTIFACT_ATTEMPT_TIMEOUT_MS,
-    DEFAULT_PLUGIN_ARTIFACT_MAX_RETRY_ATTEMPTS,
+    validate_id, validate_key_prefix, S3Config, DEFAULT_OPERATION_TIMEOUT_MS,
+    DEFAULT_PLUGIN_ARTIFACT_ATTEMPT_TIMEOUT_MS, DEFAULT_PLUGIN_ARTIFACT_MAX_RETRY_ATTEMPTS,
 };
 use crate::S3ObjectStore;
 
@@ -37,6 +39,7 @@ pub const MAX_PLUGIN_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
 
 const PLUGIN_ARTIFACT_SUFFIX: &str = ".agipkg";
 const PLUGIN_ARTIFACT_CONTENT_TYPE: &str = "application/octet-stream";
+const BODY_RETRY_BASE_BACKOFF_MS: u64 = 50;
 
 /// Outcome of an immutable conditional plugin artifact upload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,6 +76,37 @@ pub struct S3PluginArtifactStore {
     project_id: String,
     prefix: String,
     max_bytes: usize,
+    operation_timeout: Duration,
+    attempt_timeout: Option<Duration>,
+    max_attempts: u32,
+}
+
+enum BodyReadError {
+    Oversized(CoreError),
+    StreamIo,
+}
+
+async fn read_body_bounded(
+    mut body: ByteStream,
+    key: &str,
+    max_bytes: usize,
+    expected_len: Option<u64>,
+) -> Result<Vec<u8>, BodyReadError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = body.try_next().await.map_err(|_| BodyReadError::StreamIo)? {
+        if chunk.len() > max_bytes.saturating_sub(bytes.len()) {
+            return Err(BodyReadError::Oversized(failure(format!(
+                "stored plugin artifact '{key}' exceeds byte limit ({max_bytes})"
+            ))));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if let Some(expected) = expected_len {
+        if bytes.len() as u64 != expected {
+            return Err(BodyReadError::StreamIo);
+        }
+    }
+    Ok(bytes)
 }
 
 fn failure(reason: impl Into<String>) -> CoreError {
@@ -163,6 +197,11 @@ impl S3PluginArtifactStore {
             project_id: project_id.to_string(),
             prefix,
             max_bytes: MAX_PLUGIN_ARTIFACT_BYTES,
+            operation_timeout: Duration::from_millis(DEFAULT_OPERATION_TIMEOUT_MS),
+            attempt_timeout: Some(Duration::from_millis(
+                DEFAULT_PLUGIN_ARTIFACT_ATTEMPT_TIMEOUT_MS,
+            )),
+            max_attempts: DEFAULT_PLUGIN_ARTIFACT_MAX_RETRY_ATTEMPTS,
         })
     }
 
@@ -183,7 +222,23 @@ impl S3PluginArtifactStore {
             );
         }
         let store = crate::connect_with_config(&effective).await?;
-        Self::new(store, effective.key_prefix.as_deref(), project_id)
+        Self::new(store, effective.key_prefix.as_deref(), project_id)?.with_s3_config(&effective)
+    }
+
+    /// Synchronize streaming `GetObject` body-consumption timeouts and body-retry limits
+    /// with a validated [`S3Config`].
+    ///
+    /// [`S3PluginArtifactStore::connect_with_config`] applies this automatically; callers
+    /// wrapping a pre-built [`S3ObjectStore`] via [`S3PluginArtifactStore::new`] can chain
+    /// this method so body streaming honors the same transfer deadlines and retry ceiling.
+    pub fn with_s3_config(mut self, cfg: &S3Config) -> CoreResult<Self> {
+        cfg.validate()?;
+        self.operation_timeout = Duration::from_millis(cfg.operation_timeout_ms);
+        self.attempt_timeout = cfg.operation_attempt_timeout_ms.map(Duration::from_millis);
+        self.max_attempts = cfg
+            .max_retry_attempts
+            .unwrap_or(DEFAULT_PLUGIN_ARTIFACT_MAX_RETRY_ATTEMPTS);
+        Ok(self)
     }
 
     /// Override maximum allowed archive size (strictly clamped to `1..=MAX_PLUGIN_ARTIFACT_BYTES`).
@@ -475,63 +530,104 @@ impl S3PluginArtifactStore {
     }
 
     async fn read_key_bounded(&self, key: &str) -> CoreResult<Option<Vec<u8>>> {
-        let mut out = match self
-            .backend
-            .client
-            .get_object()
-            .bucket(&self.backend.bucket)
-            .key(key)
-            .send()
-            .await
-        {
-            Ok(out) => out,
-            Err(SdkError::ServiceError(context)) if context.raw().status().as_u16() == 404 => {
-                if context.err().is_no_such_key() {
-                    return Ok(None);
+        let op_deadline = tokio::time::Instant::now() + self.operation_timeout;
+        let max_attempts = self.max_attempts.max(1);
+
+        for attempt in 1..=max_attempts {
+            let remaining_op = op_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining_op.is_zero() {
+                return Err(failure("plugin artifact read timed out"));
+            }
+
+            let send_res = tokio::time::timeout(
+                remaining_op,
+                self.backend
+                    .client
+                    .get_object()
+                    .bucket(&self.backend.bucket)
+                    .key(key)
+                    .send(),
+            )
+            .await;
+
+            let out = match send_res {
+                Ok(Ok(out)) => out,
+                Err(_) | Ok(Err(SdkError::TimeoutError(_))) => {
+                    return Err(failure("plugin artifact read timed out"));
                 }
-                let dbg = format!("{:?}", context.err());
-                return Err(map_service_error_status(
-                    404,
-                    &dbg,
-                    "plugin artifact read unavailable",
-                ));
-            }
-            Err(SdkError::ServiceError(context)) => {
-                let status = context.raw().status().as_u16();
-                let dbg = format!("{:?}", context.err());
-                return Err(map_service_error_status(
-                    status,
-                    &dbg,
-                    "plugin artifact read unavailable",
-                ));
-            }
-            Err(_) => return Err(failure("plugin artifact read unavailable")),
-        };
-        if out
-            .content_length()
-            .is_some_and(|n| n < 0 || n as u64 > self.max_bytes as u64)
-        {
-            return Err(failure(format!(
-                "stored plugin artifact '{key}' exceeds byte limit ({})",
-                self.max_bytes
-            )));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = out
-            .body
-            .try_next()
-            .await
-            .map_err(|_| failure("plugin artifact read unavailable"))?
-        {
-            if chunk.len() > self.max_bytes.saturating_sub(bytes.len()) {
+                Ok(Err(SdkError::ServiceError(context)))
+                    if context.raw().status().as_u16() == 404 =>
+                {
+                    if context.err().is_no_such_key() {
+                        return Ok(None);
+                    }
+                    let dbg = format!("{:?}", context.err());
+                    return Err(map_service_error_status(
+                        404,
+                        &dbg,
+                        "plugin artifact read unavailable",
+                    ));
+                }
+                Ok(Err(SdkError::ServiceError(context))) => {
+                    let status = context.raw().status().as_u16();
+                    let dbg = format!("{:?}", context.err());
+                    return Err(map_service_error_status(
+                        status,
+                        &dbg,
+                        "plugin artifact read unavailable",
+                    ));
+                }
+                Ok(Err(_)) => return Err(failure("plugin artifact read unavailable")),
+            };
+
+            if out
+                .content_length()
+                .is_some_and(|n| n < 0 || n as u64 > self.max_bytes as u64)
+            {
                 return Err(failure(format!(
                     "stored plugin artifact '{key}' exceeds byte limit ({})",
                     self.max_bytes
                 )));
             }
-            bytes.extend_from_slice(&chunk);
+            let expected_len = out.content_length().map(|n| n as u64);
+
+            let remaining_for_body =
+                op_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining_for_body.is_zero() {
+                return Err(failure("plugin artifact read timed out"));
+            }
+            let body_budget = self
+                .attempt_timeout
+                .map_or(remaining_for_body, |t| t.min(remaining_for_body));
+
+            let retry_err = match tokio::time::timeout(
+                body_budget,
+                read_body_bounded(out.body, key, self.max_bytes, expected_len),
+            )
+            .await
+            {
+                Ok(Ok(bytes)) => return Ok(Some(bytes)),
+                Ok(Err(BodyReadError::Oversized(err))) => return Err(err),
+                Ok(Err(BodyReadError::StreamIo)) => failure("plugin artifact read unavailable"),
+                Err(_) => failure("plugin artifact read timed out"),
+            };
+
+            if attempt >= max_attempts {
+                return Err(retry_err);
+            }
+            let shift = 1u64
+                .checked_shl(attempt.saturating_sub(1))
+                .unwrap_or(u64::MAX);
+            let backoff = Duration::from_millis(BODY_RETRY_BASE_BACKOFF_MS.saturating_mul(shift));
+            let remaining_after_fail =
+                op_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining_after_fail <= backoff {
+                return Err(retry_err);
+            }
+            tokio::time::sleep(backoff).await;
         }
-        Ok(Some(bytes))
+
+        Err(failure("plugin artifact read unavailable"))
     }
 }
 
