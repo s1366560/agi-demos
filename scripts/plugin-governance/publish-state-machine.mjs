@@ -1,0 +1,309 @@
+// Serial, recoverable, all-or-nothing publish state machine:
+//   IDLE -> PREFLIGHT -> BUILD_PLANNED -> VERIFY_ALL -> PUBLISH_RELEASES
+//        -> INDEX_AND_VERIFY -> DEPLOY_PAGES -> COMPLETED
+//        (with terminal FAILED_BLOCKED and resumable FAILED_RETRYABLE states).
+// Never overwrites existing releases, never skips --same-payload-as, and never
+// weakens signature or trust-policy verification.
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { resolvePluginGraph } from './dependency-graph.mjs';
+import { loadWorkspaceInventory } from './inventory.mjs';
+import { verifyReleasePlan } from './plan-validator.mjs';
+import { buildUpdatedReleaseState } from './tx-sync.mjs';
+
+export const PUBLISH_STATE = Object.freeze({
+  IDLE: 'IDLE',
+  PREFLIGHT: 'PREFLIGHT',
+  BUILD_PLANNED: 'BUILD_PLANNED',
+  VERIFY_ALL: 'VERIFY_ALL',
+  PUBLISH_RELEASES: 'PUBLISH_RELEASES',
+  INDEX_AND_VERIFY: 'INDEX_AND_VERIFY',
+  DEPLOY_PAGES: 'DEPLOY_PAGES',
+  COMPLETED: 'COMPLETED',
+  FAILED_BLOCKED: 'FAILED_BLOCKED',
+  FAILED_RETRYABLE: 'FAILED_RETRYABLE',
+});
+
+export function runPublishStateMachine({
+  repoRoot,
+  planPath = 'market/release-plan.json',
+  adapter,
+  maxTransientRetries = 1,
+}) {
+  if (!adapter) throw new Error('runPublishStateMachine requires a market/release adapter');
+  const root = path.resolve(repoRoot);
+  const transitions = [PUBLISH_STATE.IDLE];
+  const published = [];
+  const skippedIdempotent = [];
+  const reused = [];
+  const blockers = [];
+  let plan = null;
+  let state = PUBLISH_STATE.IDLE;
+  let errorMessage = null;
+
+  const transition = (next) => {
+    state = next;
+    transitions.push(next);
+  };
+
+  const makeReceipt = (extra = {}) => ({
+    schema_version: 1,
+    state,
+    dry_run: adapter.dryRun === true,
+    plan_id: plan?.plan_id ?? null,
+    plan_sha256: plan?.plan_sha256 ?? null,
+    transitions,
+    published,
+    skipped_idempotent: skippedIdempotent,
+    reused,
+    blockers,
+    error: errorMessage,
+    ...extra,
+  });
+
+  // 1) PREFLIGHT
+  transition(PUBLISH_STATE.PREFLIGHT);
+  if (!adapter.hasSigningCredentials()) {
+    blockers.push({
+      code: 'BLOCK_MISSING_SIGNING_CREDENTIALS',
+      plugin_id: '*',
+      message: 'Signing credentials are unavailable; publish workflow refuses to proceed',
+    });
+    transition(PUBLISH_STATE.FAILED_BLOCKED);
+    return makeReceipt();
+  }
+
+  let liveBaseline;
+  try {
+    liveBaseline = adapter.fetchLiveBaseline();
+  } catch (err) {
+    errorMessage = err instanceof Error ? err.message : String(err);
+    transition(err?.retryable ? PUBLISH_STATE.FAILED_RETRYABLE : PUBLISH_STATE.FAILED_BLOCKED);
+    return makeReceipt();
+  }
+
+  const verify = verifyReleasePlan({
+    repoRoot: root,
+    planPath,
+    liveBaseline,
+    allowAlreadyPublishedSameVersion: true,
+  });
+  if (!verify.valid) {
+    blockers.push(...verify.issues);
+    transition(PUBLISH_STATE.FAILED_BLOCKED);
+    return makeReceipt();
+  }
+
+  plan = JSON.parse(readFileSync(path.resolve(root, planPath), 'utf8'));
+  const inventory = loadWorkspaceInventory(root);
+  const graph = resolvePluginGraph(root, inventory);
+  const trustedKeyIds = new Set(inventory.trustedPublisherKeyIds ?? []);
+
+  // 2) BUILD_PLANNED — strictly build only `action === 'publish'` items
+  transition(PUBLISH_STATE.BUILD_PLANNED);
+  const publishItems = plan.items
+    .filter((item) => item.action === 'publish')
+    .sort((a, b) => a.plugin_id.localeCompare(b.plugin_id));
+  const reuseItems = plan.items
+    .filter((item) => item.action === 'reuse')
+    .sort((a, b) => a.plugin_id.localeCompare(b.plugin_id));
+
+  const builtEntries = [];
+  for (const item of publishItems) {
+    const node = graph.nodes.get(item.plugin_id);
+    try {
+      const built = adapter.buildAndSign(item, node.targetVariants);
+      builtEntries.push({ item, built, alreadyPublishedIdempotent: false });
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+      if (err?.retryable || err?.cancelled) {
+        transition(PUBLISH_STATE.FAILED_RETRYABLE);
+      } else {
+        blockers.push({ code: err?.code ?? 'BLOCK_BUILD_FAILED', plugin_id: item.plugin_id, message: errorMessage });
+        transition(PUBLISH_STATE.FAILED_BLOCKED);
+      }
+      return makeReceipt();
+    }
+  }
+
+  // 3) VERIFY_ALL — All-or-Nothing barrier BEFORE any external publishRelease write
+  transition(PUBLISH_STATE.VERIFY_ALL);
+  for (const entry of builtEntries) {
+    const sigCheck = adapter.verifySignedArtifact(entry.built, trustedKeyIds);
+    if (!sigCheck.ok) {
+      blockers.push({
+        code: sigCheck.code ?? 'BLOCK_SIGNER_MISMATCH',
+        plugin_id: entry.item.plugin_id,
+        message: sigCheck.message,
+      });
+      continue;
+    }
+
+    const existing = adapter.getExistingRelease(entry.built.tag);
+    if (existing) {
+      if (existing.corrupted) {
+        blockers.push({
+          code: 'BLOCK_CORRUPTED_BASELINE',
+          plugin_id: entry.item.plugin_id,
+          message: `Existing release '${entry.built.tag}' is corrupted or failed integrity checks`,
+        });
+        continue;
+      }
+      if (!existing.signer_key_id || !trustedKeyIds.has(existing.signer_key_id)) {
+        blockers.push({
+          code: 'BLOCK_SIGNER_MISMATCH',
+          plugin_id: entry.item.plugin_id,
+          message: `Existing release '${entry.built.tag}' signer '${String(existing.signer_key_id)}' is untrusted`,
+        });
+        continue;
+      }
+      const samePayload = existing.payload_digest === entry.built.payload_digest
+        && existing.checksums_sha256 === entry.built.checksums_sha256;
+      if (samePayload) {
+        entry.alreadyPublishedIdempotent = true;
+      } else {
+        blockers.push({
+          code: 'BLOCK_IMMUTABILITY_VIOLATION',
+          plugin_id: entry.item.plugin_id,
+          message: `Existing release '${entry.built.tag}' has different payload than candidate build (--same-payload-as rejected)`,
+        });
+      }
+    }
+  }
+
+  for (const item of reuseItems) {
+    const livePkg = liveBaseline?.packages?.[item.plugin_id] ?? null;
+    const reuseCheck = adapter.verifyReusedRelease(item, livePkg, trustedKeyIds);
+    if (!reuseCheck.ok) {
+      blockers.push({
+        code: reuseCheck.code ?? 'BLOCK_CORRUPTED_BASELINE',
+        plugin_id: item.plugin_id,
+        message: reuseCheck.message,
+      });
+    } else {
+      reused.push({
+        plugin_id: item.plugin_id,
+        version: item.to_version,
+        signer_key_id: reuseCheck.release?.signer_key_id ?? livePkg?.signer_key_id ?? null,
+        checksums_sha256: reuseCheck.release?.checksums_sha256 ?? livePkg?.checksums_sha256 ?? null,
+      });
+    }
+  }
+
+  if (blockers.length > 0) {
+    transition(PUBLISH_STATE.FAILED_BLOCKED);
+    return makeReceipt();
+  }
+
+  // 4) PUBLISH_RELEASES — idempotent per-package publish with safe resume
+  transition(PUBLISH_STATE.PUBLISH_RELEASES);
+  const publishedMap = new Map();
+
+  for (const entry of builtEntries) {
+    const { built } = entry;
+    if (entry.alreadyPublishedIdempotent) {
+      skippedIdempotent.push({
+        plugin_id: built.plugin_id,
+        version: built.version,
+        tag: built.tag,
+        status: 'IDEMPOTENT_ALREADY_PUBLISHED',
+      });
+      publishedMap.set(built.plugin_id, {
+        version: built.version,
+        signer_key_id: built.signer_key_id,
+        checksums_sha256: built.checksums_sha256,
+        variant_digests: built.variant_digests,
+      });
+      continue;
+    }
+
+    let attempt = 0;
+    let done = false;
+    while (!done) {
+      try {
+        adapter.publishRelease(built);
+        published.push({
+          plugin_id: built.plugin_id,
+          version: built.version,
+          tag: built.tag,
+          prerelease: built.prerelease,
+          checksums_sha256: built.checksums_sha256,
+          variants: built.variants,
+        });
+        publishedMap.set(built.plugin_id, {
+          version: built.version,
+          signer_key_id: built.signer_key_id,
+          checksums_sha256: built.checksums_sha256,
+          variant_digests: built.variant_digests,
+        });
+        done = true;
+      } catch (err) {
+        const retryable = err?.retryable === true && err?.cancelled !== true;
+        if (retryable && attempt < maxTransientRetries) {
+          attempt += 1;
+          continue;
+        }
+        errorMessage = err instanceof Error ? err.message : String(err);
+        if (err?.retryable || err?.cancelled) {
+          transition(PUBLISH_STATE.FAILED_RETRYABLE);
+        } else {
+          blockers.push({
+            code: err?.code ?? 'BLOCK_PUBLISH_FAILED',
+            plugin_id: built.plugin_id,
+            message: errorMessage,
+          });
+          transition(PUBLISH_STATE.FAILED_BLOCKED);
+        }
+        return makeReceipt();
+      }
+    }
+  }
+
+  // 5) INDEX_AND_VERIFY
+  transition(PUBLISH_STATE.INDEX_AND_VERIFY);
+  let indexResult;
+  try {
+    indexResult = adapter.generateAndVerifyIndex({ plan, trustedKeyIds });
+  } catch (err) {
+    errorMessage = err instanceof Error ? err.message : String(err);
+    if (err?.retryable || err?.cancelled) {
+      transition(PUBLISH_STATE.FAILED_RETRYABLE);
+    } else {
+      blockers.push({ code: err?.code ?? 'BLOCK_INDEX_VERIFY_FAILED', plugin_id: '*', message: errorMessage });
+      transition(PUBLISH_STATE.FAILED_BLOCKED);
+    }
+    return makeReceipt();
+  }
+
+  // 6) DEPLOY_PAGES
+  transition(PUBLISH_STATE.DEPLOY_PAGES);
+  let deployResult;
+  try {
+    deployResult = adapter.deployPages({ plan, index: indexResult });
+  } catch (err) {
+    errorMessage = err instanceof Error ? err.message : String(err);
+    if (err?.retryable || err?.cancelled) {
+      transition(PUBLISH_STATE.FAILED_RETRYABLE);
+    } else {
+      blockers.push({ code: err?.code ?? 'BLOCK_PAGES_DEPLOY_FAILED', plugin_id: '*', message: errorMessage });
+      transition(PUBLISH_STATE.FAILED_BLOCKED);
+    }
+    return makeReceipt();
+  }
+
+  // 7) COMPLETED
+  transition(PUBLISH_STATE.COMPLETED);
+  const updatedReleaseState = buildUpdatedReleaseState({
+    prevState: liveBaseline,
+    plan,
+    inventory,
+    graph,
+    publishedMap,
+  });
+
+  return makeReceipt({
+    index_sha256: indexResult.index_sha256,
+    deploy: deployResult,
+    updated_release_state: updatedReleaseState,
+  });
+}
