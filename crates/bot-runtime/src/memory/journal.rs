@@ -76,28 +76,28 @@ impl Account {
         {
             return Err(STALE_UNDO_ERR.into());
         }
-        let (manual_len, is_private) = match entry.scope {
+        let manual_len = match entry.scope {
             BotMemoryScope::Bot => {
                 let def = self.bots.get(&entry.scope_id).ok_or("unknown bot")?;
-                (def.memory.chars().count(), def.private == Some(true))
+                def.memory.chars().count()
             }
             BotMemoryScope::Group => {
                 if !self.rooms.contains_key(&entry.scope_id) {
                     return Err("unknown room".into());
                 }
-                (0, false)
+                0
             }
             BotMemoryScope::Team => {
                 if entry.scope_id != TEAM_SCOPE_ID {
                     return Err("invalid team scope_id".into());
                 }
-                (0, false)
+                0
             }
         };
         let hard_limit = scope_hard_chars(entry.scope);
         let conv_id = scope_conversation_id(entry.scope, &entry.scope_id);
 
-        {
+        let revoked_version = {
             let book = self.book_mut(entry.scope, &entry.scope_id);
             match entry.op {
                 BotMemoryJournalOp::Add => {
@@ -112,7 +112,9 @@ impl Account {
                     if live.state != BotMemoryStatus::Saved || live.text != expected_after {
                         return Err(STALE_UNDO_ERR.into());
                     }
+                    let version = live.version;
                     book.entries.remove(pos);
+                    Some(version)
                 }
                 BotMemoryJournalOp::Edit => {
                     let before = entry
@@ -134,6 +136,7 @@ impl Account {
                     if live.state != BotMemoryStatus::Saved || live.text != expected_after {
                         return Err(STALE_UNDO_ERR.into());
                     }
+                    let version = live.version;
                     let other_used: usize = book
                         .entries
                         .iter()
@@ -152,6 +155,7 @@ impl Account {
                     target.text = before.to_owned();
                     target.state = BotMemoryStatus::Saved;
                     target.updated_at = now();
+                    Some(version)
                 }
                 BotMemoryJournalOp::Delete => {
                     let before = entry
@@ -182,24 +186,20 @@ impl Account {
                         author: Some(entry.actor.clone()),
                         ..Default::default()
                     });
+                    None
                 }
             }
-        }
+        };
 
         self.undone_memory_journal.insert(entry.id.clone());
-        let rev = if entry.scope == BotMemoryScope::Bot
-            && is_private
-            && matches!(entry.op, BotMemoryJournalOp::Add | BotMemoryJournalOp::Edit)
-        {
-            let cutoff = self.tick();
-            self.memories
-                .entry(entry.scope_id.clone())
-                .or_default()
-                .cutoff = cutoff;
-            cutoff
-        } else {
-            self.tick()
-        };
+        // Group & Team undos take effect on subsequent turns only; personal Bot Add/Edit
+        // undos revoke any in-flight DM turns that consumed the reverted memory.
+        if entry.scope == BotMemoryScope::Bot {
+            if let Some(prev_version) = revoked_version {
+                self.revoke_memory(&entry.scope_id, &entry.memory_id, prev_version);
+            }
+        }
+        let rev = self.tick();
 
         Ok((
             BotMemoryJournalEntry {

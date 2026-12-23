@@ -396,3 +396,153 @@ async fn group_memory_blocks_removed_members_and_group_team_edits_do_not_cancel_
 
     server.abort();
 }
+
+#[tokio::test]
+async fn personal_memory_undo_add_and_edit_revoke_inflight_dm_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("undo_revoke.sqlite");
+    let ports = Arc::new(MemoryTestPorts::default());
+    let rt = Runtime::new(sqlite::open(&db).unwrap(), ports.clone());
+    let c = caller();
+
+    let bot_def = rt
+        .define(
+            &c.owner,
+            BotDefinition {
+                name: "Helper".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let dm_conv = format!("bot:{}", bot_def.id);
+    let server = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
+
+    // Part A: Undoing a personal Bot Add revokes an in-flight DM turn that consumed that memory.
+    let added = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: bot_def.id.clone(),
+                action: BotMemoryAction::Add,
+                text: Some("Always output JSON only".into()),
+                scope: Some(BotMemoryScope::Bot),
+                scope_id: Some(bot_def.id.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let add_entry = rt
+        .memory_journal(&c.owner, BotMemoryScope::Bot, &bot_def.id, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.op == BotMemoryJournalOp::Add && e.memory_id == added.id)
+        .expect("personal add journal entry");
+
+    ports.hold_request("dm-consumes-added-memory");
+    ports.push_llm(answer_ok("Should be cancelled by undo Add"));
+    let running_add = rt
+        .send(&c, msg(&dm_conv, "dm-consumes-added-memory"))
+        .await
+        .unwrap();
+    ports.wait_hold_entered().await;
+
+    rt.undo_memory(
+        &c,
+        BotMemoryUndoCommand {
+            entry_id: add_entry.id,
+            scope: Some(BotMemoryScope::Bot),
+            scope_id: Some(bot_def.id.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    ports.hold_release.notify_waiters();
+
+    let finished_add = wait_task_terminal(&rt, &c.owner, &running_add.task_id).await;
+    assert_eq!(
+        finished_add.state,
+        BotState::Cancelled,
+        "Undoing personal Bot Add must cancel in-flight DM turns that consumed the added memory"
+    );
+
+    // Part B: Undoing a personal Bot Edit revokes an in-flight DM turn that consumed the edited version.
+    let base = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: bot_def.id.clone(),
+                action: BotMemoryAction::Add,
+                text: Some("Use Rust 2021".into()),
+                scope: Some(BotMemoryScope::Bot),
+                scope_id: Some(bot_def.id.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let edited = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: bot_def.id.clone(),
+                id: base.id.clone(),
+                version: base.version,
+                action: BotMemoryAction::Edit,
+                text: Some("Use Rust 2024".into()),
+                scope: Some(BotMemoryScope::Bot),
+                scope_id: Some(bot_def.id.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let edit_entry = rt
+        .memory_journal(&c.owner, BotMemoryScope::Bot, &bot_def.id, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.op == BotMemoryJournalOp::Edit && e.memory_id == edited.id)
+        .expect("personal edit journal entry");
+
+    ports.hold_request("dm-consumes-edited-memory");
+    ports.push_llm(answer_ok("Should be cancelled by undo Edit"));
+    let running_edit = rt
+        .send(&c, msg(&dm_conv, "dm-consumes-edited-memory"))
+        .await
+        .unwrap();
+    ports.wait_hold_entered().await;
+
+    rt.undo_memory(
+        &c,
+        BotMemoryUndoCommand {
+            entry_id: edit_entry.id,
+            scope: Some(BotMemoryScope::Bot),
+            scope_id: Some(bot_def.id.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    ports.hold_release.notify_waiters();
+
+    let finished_edit = wait_task_terminal(&rt, &c.owner, &running_edit.task_id).await;
+    assert_eq!(
+        finished_edit.state,
+        BotState::Cancelled,
+        "Undoing personal Bot Edit must cancel in-flight DM turns that consumed the edited memory"
+    );
+
+    let memories = rt.memories(&c.owner, &bot_def.id).await.unwrap();
+    let restored = memories
+        .iter()
+        .find(|m| m.id == base.id)
+        .expect("original personal memory should remain restored");
+    assert_eq!(restored.text, "Use Rust 2021");
+
+    server.abort();
+}

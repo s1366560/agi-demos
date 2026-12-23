@@ -700,7 +700,10 @@ impl Account {
         self.room_goal_review.remove(&room_id);
         self.tick();
 
-        if matches!(action, "start" | "pause" | "stop" | "cancel" | "clear") {
+        if matches!(
+            action,
+            "start" | "complete" | "pause" | "stop" | "cancel" | "clear"
+        ) {
             let current_id = current_job.map(|j| j.task.task_id.as_str());
             self.cancel_stale_room_goal_checks(&room_id, current_id, false);
         }

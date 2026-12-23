@@ -505,3 +505,139 @@ async fn resuming_paused_idle_goal_enqueues_single_admin_check_without_duplicate
 
     runner.abort();
 }
+
+#[tokio::test]
+async fn main_bot_cross_room_goal_start_and_resume_schedule_idle_target_room_admin_check() {
+    let ports = Arc::new(GroupWorkPorts::default());
+    let (_dir, rt) = new_runtime(ports.clone());
+    let c = caller();
+    let chief = define_bot(&rt, &c, "Chief", true).await;
+    let lead = define_bot(&rt, &c, "Lead", false).await;
+    let coder = define_bot(&rt, &c, "Coder", false).await;
+    let room = create_room(
+        &rt,
+        &c,
+        "CrossRoomGoal",
+        &lead.id,
+        vec![lead.id.clone(), coder.id.clone()],
+    )
+    .await;
+    let chief_dm = format!("bot:{}", chief.id);
+
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
+
+    // Part A: Main Bot drafts & starts a goal in an idle target room from its DM.
+    // Once Chief's DM turn finishes, target room's Admin must automatically receive a goal check.
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "room_action",
+            "text": "",
+            "room_action": {
+                "kind": "goal",
+                "op": "draft",
+                "room_id": room.id,
+                "title": "Cross-room Delivery",
+                "objective": "Ship feature from DM command"
+            }
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "room_action",
+            "text": "",
+            "room_action": {
+                "kind": "goal",
+                "op": "start",
+                "room_id": room.id,
+                "acceptance": "Tests pass",
+                "stages": [{"title": "Build", "acceptance": "Green"}]
+            }
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Goal started in CrossRoomGoal", "verified": true, "verification": "ok"}
+    })));
+    // Admin's automatically scheduled check pauses the goal to prove it ran without any room message.
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "room_action",
+            "text": "",
+            "room_action": {"kind": "goal", "op": "pause"}
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Paused for checkpoint", "verified": true, "verification": "ok"}
+    })));
+
+    let dm_start = rt
+        .send(&c, msg(&chief_dm, "Start delivery goal in CrossRoomGoal"))
+        .await
+        .unwrap();
+    wait_task(&rt, &c.owner, &dm_start.task_id, BotState::Completed).await;
+    wait_until(|| {
+        let rt = rt.clone();
+        let key = c.owner.clone();
+        let rid = room.id.clone();
+        Box::pin(async move {
+            let snap = rt.snapshot(&key, 0).await.unwrap();
+            snap.rooms
+                .iter()
+                .find(|r| r.id == rid)
+                .and_then(|r| r.goal.as_ref())
+                .is_some_and(|g| g.status == BotGoalStatus::Paused)
+        })
+    })
+    .await;
+
+    // Part B: Main Bot resumes the paused goal from its DM -> idle target room Admin check runs and completes it.
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "room_action",
+            "text": "",
+            "room_action": {"kind": "goal", "op": "resume", "room_id": room.id}
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Goal resumed in CrossRoomGoal", "verified": true, "verification": "ok"}
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "room_action",
+            "text": "",
+            "room_action": {
+                "kind": "goal",
+                "op": "complete",
+                "summary": "Delivered via cross-room resume",
+                "evidence": "All checks verified"
+            }
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Goal completed", "verified": true, "verification": "ok"}
+    })));
+
+    let dm_resume = rt
+        .send(&c, msg(&chief_dm, "Resume delivery goal in CrossRoomGoal"))
+        .await
+        .unwrap();
+    wait_task(&rt, &c.owner, &dm_resume.task_id, BotState::Completed).await;
+    wait_until(|| {
+        let rt = rt.clone();
+        let key = c.owner.clone();
+        let rid = room.id.clone();
+        Box::pin(async move {
+            let snap = rt.snapshot(&key, 0).await.unwrap();
+            snap.rooms
+                .iter()
+                .find(|r| r.id == rid)
+                .and_then(|r| r.goal.as_ref())
+                .is_some_and(|g| g.status == BotGoalStatus::Complete)
+        })
+    })
+    .await;
+
+    runner.abort();
+}

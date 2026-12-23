@@ -615,6 +615,7 @@ impl Account {
             self.mark_mission_completed(&j.task.conversation_id, j.context.origin.as_deref());
         }
         self.on_room_job_finished(j, state, text);
+        self.flush_cross_room_goal_checks(j);
         self.wake_owner(j, text);
         self.sync_mission_tasks_with(&j.task.conversation_id, Some(j));
     }

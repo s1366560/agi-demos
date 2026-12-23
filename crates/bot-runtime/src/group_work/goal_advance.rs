@@ -187,6 +187,26 @@ impl Account {
         self.enqueue_room_goal_check_excluding(room_id, auth, None, 0)
     }
 
+    pub(crate) fn flush_cross_room_goal_checks(&mut self, j: &mut Job) {
+        let rooms = std::mem::take(&mut j.cross_room_goal_rooms);
+        for room_id in rooms {
+            let status = self
+                .rooms
+                .get(&room_id)
+                .and_then(|r| r.goal.as_ref())
+                .map(|g| g.status);
+            match status {
+                Some(BotGoalStatus::Active) => {
+                    self.enqueue_room_goal_check(&room_id, j.auth.clone());
+                }
+                Some(BotGoalStatus::Drafting) => {
+                    self.enqueue_room_goal_draft_plan(&room_id, j.auth.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub(super) fn enqueue_room_goal_check_after(
         &mut self,
         room_id: &str,

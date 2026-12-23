@@ -332,6 +332,8 @@ struct Job {
     room_post_request: bool,
     #[serde(default)]
     room_goal_check: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cross_room_goal_rooms: Vec<String>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 enum Phase {
@@ -746,6 +748,7 @@ impl Job {
             room_unified_policy: false,
             room_post_request: false,
             room_goal_check: false,
+            cross_room_goal_rooms: vec![],
         }
     }
 }
