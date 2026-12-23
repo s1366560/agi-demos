@@ -146,6 +146,12 @@ export function buildReleasePlan({
         ...(Array.isArray(basePkg.exported_versions) ? basePkg.exported_versions : []),
       ])
       : null;
+    const reusableVersion = basePkg?.validated_version
+      ?? (isPrerelease(plugin.version)
+        ? (basePkg?.latest_prerelease_version ?? basePkg?.latest_stable_version)
+        : (basePkg?.latest_stable_version ?? basePkg?.latest_prerelease_version))
+      ?? publishedFloor
+      ?? plugin.version;
     const fromVersion = publishedFloor ?? plugin.version;
 
     if (BLOCKING_VERDICTS.has(det.verdict)) {
@@ -212,17 +218,17 @@ export function buildReleasePlan({
         origin: plugin.origin,
         action: 'reuse',
         verdict: det.verdict,
-        from_version: fromVersion,
-        to_version: fromVersion,
+        from_version: reusableVersion,
+        to_version: reusableVersion,
         bump_source: 'none',
-        prerelease: isPrerelease(fromVersion),
+        prerelease: isPrerelease(reusableVersion),
         input_digest: node.inputDigest,
         content_digest: node.contentDigest,
         expected_checksums_sha256: det.checksumsSha256 ?? basePkg?.checksums_sha256 ?? null,
         missing_variants: [],
         trigger_reasons: det.reasons,
       });
-      plannedVersions.set(plugin.id, fromVersion);
+      plannedVersions.set(plugin.id, reusableVersion);
       continue;
     }
 

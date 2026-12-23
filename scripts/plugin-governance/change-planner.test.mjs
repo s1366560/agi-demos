@@ -407,3 +407,29 @@ test('snapshot and digestless baselines derive published floor from all exported
   assert.equal(curated.from_version, '2.0.1');
   assert.equal(curated.to_version, '2.0.2');
 });
+
+test('forced verification on unchanged inputs honors explicit immutability_violation status even with empty changedVariants', (t) => {
+  const fx = createSyntheticWorkspace(t);
+  const baseline = fx.buildBaseline();
+  const { plan } = runPlan(fx.root, baseline, {
+    forceVerifyUnchanged: true,
+    payloadProbe: (plugin, node, base) => (plugin.id === 'agistack.agent-runtime'
+      ? {
+        status: 'immutability_violation',
+        reason: 'Published release payload mismatch at 0.3.13',
+        verifiedVariants: node.targetVariants,
+        changedVariants: [],
+        signerKeyId: TRUSTED_KEY_ID,
+      }
+      : {
+        status: 'ok',
+        verifiedVariants: node.targetVariants,
+        changedVariants: [],
+        checksumsSha256: base.checksums_sha256,
+        signerKeyId: TRUSTED_KEY_ID,
+      }),
+  });
+  assert.equal(plan.status, 'BLOCKED');
+  assert.ok(plan.blockers.some((b) => b.code === VERDICT.BLOCK_IMMUTABILITY_VIOLATION && b.plugin_id === 'agistack.agent-runtime'));
+  assert.equal(plan.items.find((i) => i.plugin_id === 'agistack.agent-runtime').verdict, VERDICT.BLOCK_IMMUTABILITY_VIOLATION);
+});

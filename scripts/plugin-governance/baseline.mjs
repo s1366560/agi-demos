@@ -32,16 +32,33 @@ function normalizeDshV1Index(doc, trustedKeyIds) {
     const latestStable = maxSemver(stableVers);
     const latestPre = maxSemver(preVers);
     const activeEntry = versions.find((v) => v.version === (latestStable ?? latestPre)) ?? latestEntry;
-    const signer = activeEntry?.signer_key_id ?? null;
+
+    let anyCorrupted = !activeEntry;
+    let anyUntrusted = !activeEntry;
+    let firstUntrustedSigner = null;
+    for (const v of versions) {
+      if (!v || typeof v.version !== 'string') continue;
+      const vSha = v.sha256 ?? null;
+      if (vSha !== null && !SHA256_RE.test(vSha)) anyCorrupted = true;
+      const vSigner = v.signer_key_id ?? null;
+      const vTrusted = typeof vSigner === 'string'
+        && KEY_ID_RE.test(vSigner)
+        && trustedSet.size > 0
+        && trustedSet.has(vSigner);
+      if (!vTrusted) {
+        anyUntrusted = true;
+        if (firstUntrustedSigner === null) firstUntrustedSigner = vSigner;
+      }
+    }
+
+    const signer = anyUntrusted ? firstUntrustedSigner : (activeEntry?.signer_key_id ?? null);
     const sha = activeEntry?.sha256 ?? null;
-    const corrupted = !activeEntry || (sha !== null && !SHA256_RE.test(sha));
-    const trusted = typeof signer === 'string'
-      && KEY_ID_RE.test(signer)
-      && trustedSet.size > 0
-      && trustedSet.has(signer);
+    const corrupted = anyCorrupted;
+    const trusted = !anyUntrusted;
 
     packages[pkg.id] = {
       kind: pkg.id.startsWith('agistack.') ? 'official' : 'curated',
+      validated_version: activeEntry?.version ?? null,
       latest_stable_version: latestStable,
       latest_prerelease_version: latestPre,
       exported_versions: versions.map((v) => v.version).filter(Boolean),

@@ -314,6 +314,21 @@ export function detectChanges({
           });
           continue;
         }
+        if (probe.status === 'immutability_violation') {
+          results.set(plugin.id, {
+            plugin_id: plugin.id,
+            origin: plugin.origin,
+            verdict: VERDICT.BLOCK_IMMUTABILITY_VIOLATION,
+            inputChanged: false,
+            reasons: [probe.reason || `Published payload differs at immutable version ${plugin.id}@${plugin.version}`],
+            verifiedVariants: probe.verifiedVariants ?? [],
+            missingVariants: [],
+            changedVariants: probe.changedVariants ?? [],
+            checksumsSha256: probe.checksumsSha256 ?? null,
+            warnings,
+          });
+          continue;
+        }
         if ((probe.changedVariants ?? []).length > 0 || (probe.checksumsSha256 && basePkg.checksums_sha256 && probe.checksumsSha256 !== basePkg.checksums_sha256)) {
           results.set(plugin.id, {
             plugin_id: plugin.id,
