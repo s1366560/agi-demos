@@ -237,6 +237,11 @@ fn reconfigure_clears_instances_only_when_api_url_changes() {
             endpoint: Some("http://127.0.0.1:80".into()),
             created_at_ms: 1,
             last_used_at_ms: 1,
+            volume_mounts: Vec::new(),
+            backend: None,
+            pause_snapshot_id: None,
+            pause_remote_status: None,
+            metadata: BTreeMap::new(),
         },
     );
 
@@ -301,6 +306,11 @@ async fn exec_connect_timeout_strictly_below_exec_timeout_returns_transport_not_
                 endpoint: Some(format!("https://127.0.0.1:{port}")),
                 created_at_ms: 1,
                 last_used_at_ms: 1,
+                volume_mounts: Vec::new(),
+                backend: None,
+                pause_snapshot_id: None,
+                pause_remote_status: None,
+                metadata: BTreeMap::new(),
             },
         );
 
