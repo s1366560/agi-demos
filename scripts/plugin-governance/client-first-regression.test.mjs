@@ -12,6 +12,7 @@ import {
   extractRawPublicKeyFromPkcs8,
   signPayloadEd25519,
 } from '../desktop-update-manifest.mjs';
+import { buildSnapshotBaseline } from './baseline.mjs';
 import { detectChanges } from './change-detector.mjs';
 import { loadChangesets } from './changesets.mjs';
 import { DESKTOP_REQUIRED_PLATFORMS } from './client-readiness.mjs';
@@ -369,4 +370,67 @@ test('C6/C7 regression: shared multi-plugin changesets defer atomically and defe
     baselinePackage: null,
   });
   assert.equal(schema22Audit.requiresClientFirst, true);
+
+  // Snapshot baseline MUST persist host_api so host_api upgrades trigger Client-First readiness.
+  const snap = buildSnapshotBaseline(inv0, resolvePluginGraph(ws.root, inv0));
+  assert.equal(snap.packages['agistack.bot'].host_api, '^0.2.0');
+
+  // Deferring a stable workspace plugin when a higher prerelease exists MUST retain the stable track (0.3.6).
+  const dualTrackWs = createSyntheticWorkspace(t, { includeCurated: false });
+  const dualBotPath = path.join(dualTrackWs.root, 'plugins/agistack.bot/agistack-plugin.toml');
+  const dualBotBase = fs.readFileSync(dualBotPath, 'utf8');
+  fs.writeFileSync(
+    dualBotPath,
+    `${dualBotBase}\n[compatibility.service_contracts]\nbot = "^2.0.0"\n\n[permissions]\nrequired = ["event:request:host.service.bot", "route:register:/status"]\n\n[[routes]]\nmethod = "GET"\npath = "/status"\n`,
+    'utf8',
+  );
+  const dualInv0 = loadWorkspaceInventory(dualTrackWs.root);
+  const dualBaseline = dualTrackWs.buildBaseline({
+    'agistack.bot': {
+      latest_stable_version: '0.3.6',
+      latest_prerelease_version: '0.4.0-beta.1',
+      exported_versions: ['0.3.6', '0.4.0-beta.1'],
+      contract_fingerprint: dualInv0.byId.get('agistack.bot').contractFingerprint,
+      service_contracts: { bot: '^2.0.0' },
+    },
+  });
+  fs.writeFileSync(
+    dualBotPath,
+    `${dualBotBase}\n[compatibility.service_contracts]\nbot = "^2.1.0"\n\n[permissions]\nrequired = ["event:request:host.service.bot", "route:register:/status", "route:register:/usage"]\n\n[[routes]]\nmethod = "GET"\npath = "/status"\n\n[[routes]]\nmethod = "GET"\npath = "/usage"\n`,
+    'utf8',
+  );
+  fs.appendFileSync(path.join(dualTrackWs.root, 'plugins/agistack.agent-runtime/backend/src/lib.rs'), '\n// dual track sibling\n');
+  dualTrackWs.writeChangeset('cs-bot.json', {
+    schema_version: 1,
+    id: 'cs-bot',
+    summary: 'Bot 0.4.0',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'minor' }],
+  });
+  dualTrackWs.writeChangeset('cs-agent.json', {
+    schema_version: 1,
+    id: 'cs-agent',
+    summary: 'Sibling fix',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+  const dualInv1 = loadWorkspaceInventory(dualTrackWs.root);
+  const dualGraph1 = resolvePluginGraph(dualTrackWs.root, dualInv1);
+  const dualCs1 = loadChangesets(dualTrackWs.root);
+  const dualDet1 = detectChanges({ inventory: dualInv1, graph: dualGraph1, baseline: dualBaseline, changesets: dualCs1 });
+  const dualPlan = buildReleasePlan({
+    inventory: dualInv1,
+    graph: dualGraph1,
+    baseline: dualBaseline,
+    changesets: dualCs1,
+    detections: dualDet1,
+    mode: 'plan',
+    enforceContractAudit: true,
+    clientReleases: [oldClient.release],
+    trustedClientKeys: oldClient.trustedKeys,
+  });
+  const dualBotItem = dualPlan.items.find((i) => i.plugin_id === 'agistack.bot');
+  assert.equal(dualBotItem.action, 'deferred_waiting_for_client');
+  assert.equal(dualBotItem.to_version, '0.3.6');
+  applyReleasePlanTransaction({ repoRoot: dualTrackWs.root, plan: dualPlan, dryRun: false });
+  const dualVerified = verifyReleasePlan({ repoRoot: dualTrackWs.root, liveBaseline: dualBaseline });
+  assert.equal(dualVerified.valid, true, JSON.stringify(dualVerified.issues));
 });

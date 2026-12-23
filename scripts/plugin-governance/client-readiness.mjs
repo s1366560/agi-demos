@@ -8,7 +8,7 @@ import {
   parseManifestYaml,
   verifyDetachedEd25519,
 } from '../desktop-update-manifest.mjs';
-import { compareSemver, satisfiesRange } from './semver.mjs';
+import { compareSemver, isPrerelease, satisfiesRange } from './semver.mjs';
 
 export const DESKTOP_REQUIRED_PLATFORMS = Object.freeze([
   'macos-x86_64',
@@ -342,11 +342,25 @@ export function evaluatePluginsClientReadiness({
   items,
   inventory,
   changesets = null,
+  reusableVersionByPlugin = null,
   clientReleases = [],
   trustedKeys = {},
 }) {
   const byId = new Map(items.map((item) => [item.plugin_id, item]));
   const deferredPluginIds = new Set();
+  const deferItem = (item, extraFields, reasonTag) => {
+    const retainedVersion = reusableVersionByPlugin?.has(item.plugin_id)
+      ? reusableVersionByPlugin.get(item.plugin_id)
+      : item.from_version;
+    item.deferred_target_version = item.to_version;
+    item.action = 'deferred_waiting_for_client';
+    item.verdict = 'DEFERRED_WAITING_FOR_CLIENT';
+    item.to_version = retainedVersion;
+    item.prerelease = Boolean(retainedVersion && isPrerelease(retainedVersion));
+    Object.assign(item, extraFields);
+    item.trigger_reasons = [...(item.trigger_reasons ?? []), reasonTag];
+    deferredPluginIds.add(item.plugin_id);
+  };
 
   // Pass 1: defer contract-upgrading publish items whose Client release is not yet ready.
   for (const item of items) {
@@ -365,16 +379,11 @@ export function evaluatePluginsClientReadiness({
       item.satisfied_by_client_version = check.match.client_version;
       continue;
     }
-    item.deferred_target_version = item.to_version;
-    item.action = 'deferred_waiting_for_client';
-    item.verdict = 'DEFERRED_WAITING_FOR_CLIENT';
-    item.to_version = item.from_version;
-    item.client_readiness_failures = check.failures;
-    item.trigger_reasons = [
-      ...(item.trigger_reasons ?? []),
+    deferItem(
+      item,
+      { client_readiness_failures: check.failures },
       `waiting_for_client_release:${check.failures[0].code}`,
-    ];
-    deferredPluginIds.add(item.plugin_id);
+    );
   }
 
   // Pass 2: fixed-point propagation for (a) plugins depending on a deferred plugin's
@@ -401,16 +410,11 @@ export function evaluatePluginsClientReadiness({
         }
       }
       if (deferredByDep) {
-        item.deferred_target_version = item.to_version;
-        item.action = 'deferred_waiting_for_client';
-        item.verdict = 'DEFERRED_WAITING_FOR_CLIENT';
-        item.to_version = item.from_version;
-        item.blocked_by_dependency = deferredByDep;
-        item.trigger_reasons = [
-          ...(item.trigger_reasons ?? []),
+        deferItem(
+          item,
+          { blocked_by_dependency: deferredByDep },
           `waiting_for_deferred_dependency:${deferredByDep}`,
-        ];
-        deferredPluginIds.add(item.plugin_id);
+        );
         changed = true;
         continue;
       }
@@ -419,16 +423,11 @@ export function evaluatePluginsClientReadiness({
         && cs.changes.some((c) => c.plugin_id === item.plugin_id && c.bump !== 'none')
         && cs.changes.some((c) => deferredPluginIds.has(c.plugin_id)));
       if (sharedCs) {
-        item.deferred_target_version = item.to_version;
-        item.action = 'deferred_waiting_for_client';
-        item.verdict = 'DEFERRED_WAITING_FOR_CLIENT';
-        item.to_version = item.from_version;
-        item.blocked_by_shared_changeset = sharedCs.id;
-        item.trigger_reasons = [
-          ...(item.trigger_reasons ?? []),
+        deferItem(
+          item,
+          { blocked_by_shared_changeset: sharedCs.id },
           `waiting_for_shared_changeset:${sharedCs.id}`,
-        ];
-        deferredPluginIds.add(item.plugin_id);
+        );
         changed = true;
       }
     }

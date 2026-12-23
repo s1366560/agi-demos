@@ -141,6 +141,7 @@ export function buildReleasePlan({
   const items = [];
   const baselinePackages = baseline?.packages ?? {};
   const plannedVersions = new Map();
+  const reusableVersionByPlugin = new Map();
 
   for (const plugin of inventory.allPlugins) {
     const node = graph.nodes.get(plugin.id);
@@ -183,6 +184,7 @@ export function buildReleasePlan({
         : (basePkg?.latest_stable_version ?? basePkg?.latest_prerelease_version))
       ?? publishedFloor
       ?? plugin.version;
+    reusableVersionByPlugin.set(plugin.id, basePkg ? reusableVersion : null);
     const fromVersion = publishedFloor ?? plugin.version;
 
     if (BLOCKING_VERDICTS.has(det.verdict)) {
@@ -413,6 +415,7 @@ export function buildReleasePlan({
       items,
       inventory,
       changesets,
+      reusableVersionByPlugin,
       clientReleases,
       trustedKeys: trustedClientKeys ?? {},
     });

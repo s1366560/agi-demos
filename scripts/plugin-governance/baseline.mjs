@@ -176,6 +176,10 @@ export function buildSnapshotBaseline(inventory, graph) {
       ...(plugin.serviceContracts && Object.keys(plugin.serviceContracts).length > 0
         ? { service_contracts: plugin.serviceContracts }
         : {}),
+      ...(plugin.hostApiRange ? { host_api: plugin.hostApiRange } : {}),
+      ...(Array.isArray(plugin.requiredCapabilities) && plugin.requiredCapabilities.length > 0
+        ? { required_capabilities: [...plugin.requiredCapabilities] }
+        : {}),
     };
   }
   return {
