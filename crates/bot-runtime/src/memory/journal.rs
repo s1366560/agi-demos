@@ -24,7 +24,25 @@ pub(super) struct MemoryJournalRecord<'a> {
     pub memory_id: &'a str,
     pub before: Option<String>,
     pub after: Option<String>,
+    pub before_topic: Option<String>,
+    pub after_topic: Option<String>,
     pub actor: &'a str,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct StoredMemoryJournalRow {
+    #[serde(flatten)]
+    pub(super) entry: BotMemoryJournalEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) before_topic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) after_topic: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(super) topic_tracked: bool,
 }
 
 impl Account {
@@ -46,7 +64,13 @@ impl Account {
             created_at: now(),
             undone: false,
         };
-        let body = serde_json::to_string(&entry).map_err(|_| "storage unavailable".to_owned())?;
+        let stored = StoredMemoryJournalRow {
+            entry: entry.clone(),
+            before_topic: rec.before_topic,
+            after_topic: rec.after_topic,
+            topic_tracked: true,
+        };
+        let body = serde_json::to_string(&stored).map_err(|_| "storage unavailable".to_owned())?;
         self.memory_mutation_seq
             .insert(mutation_key(rec.scope, rec.scope_id, rec.memory_id), seq);
         self.additions.push(store::Entry {
@@ -61,10 +85,11 @@ impl Account {
 
     pub(super) fn apply_undo_memory(
         &mut self,
-        entry: &BotMemoryJournalEntry,
+        row: &StoredMemoryJournalRow,
         newer_entry_ids: &[String],
         scanned_through: i64,
     ) -> Result<(BotMemoryJournalEntry, i64)> {
+        let entry = &row.entry;
         if self.undone_memory_journal.contains(&entry.id) {
             return Err("memory journal entry already undone".into());
         }
@@ -109,7 +134,10 @@ impl Account {
                         .position(|e| e.id == entry.memory_id)
                         .ok_or("memory entry no longer exists")?;
                     let live = &book.entries[pos];
-                    if live.state != BotMemoryStatus::Saved || live.text != expected_after {
+                    if live.state != BotMemoryStatus::Saved
+                        || live.text != expected_after
+                        || (row.topic_tracked && live.topic != row.after_topic)
+                    {
                         return Err(STALE_UNDO_ERR.into());
                     }
                     let version = live.version;
@@ -127,13 +155,19 @@ impl Account {
                         .as_deref()
                         .ok_or("missing updated memory text")?;
                     secret_filter::check_no_secret(before)?;
+                    if let Some(ref bt) = row.before_topic {
+                        secret_filter::check_no_secret(bt)?;
+                    }
                     let pos = book
                         .entries
                         .iter()
                         .position(|e| e.id == entry.memory_id)
                         .ok_or("memory entry no longer exists")?;
                     let live = &book.entries[pos];
-                    if live.state != BotMemoryStatus::Saved || live.text != expected_after {
+                    if live.state != BotMemoryStatus::Saved
+                        || live.text != expected_after
+                        || (row.topic_tracked && live.topic != row.after_topic)
+                    {
                         return Err(STALE_UNDO_ERR.into());
                     }
                     let version = live.version;
@@ -153,6 +187,9 @@ impl Account {
                         .checked_add(1)
                         .ok_or("memory version conflict")?;
                     target.text = before.to_owned();
+                    if row.topic_tracked {
+                        target.topic = row.before_topic.clone();
+                    }
                     target.state = BotMemoryStatus::Saved;
                     target.updated_at = now();
                     Some(version)
@@ -164,6 +201,9 @@ impl Account {
                         .filter(|s| !s.trim().is_empty())
                         .ok_or("missing deleted memory text")?;
                     secret_filter::check_no_secret(before)?;
+                    if let Some(ref bt) = row.before_topic {
+                        secret_filter::check_no_secret(bt)?;
+                    }
                     if book.entries.iter().any(|e| e.id == entry.memory_id) {
                         return Err("memory entry already exists".into());
                     }
@@ -183,6 +223,7 @@ impl Account {
                         updated_at: now(),
                         scope: Some(entry.scope),
                         scope_id: Some(entry.scope_id.clone()),
+                        topic: row.before_topic.clone(),
                         author: Some(entry.actor.clone()),
                         ..Default::default()
                     });
@@ -231,12 +272,12 @@ impl Runtime {
             .await?;
         let mut out = Vec::with_capacity(rows.len());
         for raw in rows {
-            let mut entry: BotMemoryJournalEntry =
+            let mut stored: StoredMemoryJournalRow =
                 serde_json::from_str(&raw).map_err(|_| "corrupt journal record".to_owned())?;
-            if account.undone_memory_journal.contains(&entry.id) {
-                entry.undone = true;
+            if account.undone_memory_journal.contains(&stored.entry.id) {
+                stored.entry.undone = true;
             }
-            out.push(entry);
+            out.push(stored.entry);
         }
         Ok(out)
     }
@@ -273,10 +314,10 @@ impl Runtime {
             let mut max_seq = after;
             for row in &rows {
                 max_seq = max_seq.max(row.seq);
-                let parsed: BotMemoryJournalEntry = serde_json::from_str(&row.body)
+                let parsed: StoredMemoryJournalRow = serde_json::from_str(&row.body)
                     .map_err(|_| "corrupt journal record".to_owned())?;
-                if parsed.memory_id == entry.memory_id && parsed.seq > entry.seq {
-                    newer_ids.push(parsed.id);
+                if parsed.entry.memory_id == entry.memory_id && parsed.entry.seq > entry.seq {
+                    newer_ids.push(parsed.entry.id);
                 }
             }
             if max_seq <= after || rows.len() < 128 {
@@ -304,8 +345,9 @@ impl Runtime {
             .await?
             .pop()
             .ok_or("unknown memory journal entry")?;
-        let entry: BotMemoryJournalEntry =
+        let stored: StoredMemoryJournalRow =
             serde_json::from_str(&raw).map_err(|_| "corrupt journal record".to_owned())?;
+        let entry = &stored.entry;
         if let Some(expected_scope) = cmd.scope {
             if expected_scope != entry.scope {
                 return Err("memory journal scope mismatch".into());
@@ -318,12 +360,12 @@ impl Runtime {
             }
         }
         let newer_entry_ids = self
-            .newer_journal_ids_for_memory(&caller.owner, &entry, scanned_through)
+            .newer_journal_ids_for_memory(&caller.owner, entry, scanned_through)
             .await?;
         let (undone, rev) = self
             .store
             .update(&caller.owner, |a| {
-                a.apply_undo_memory(&entry, &newer_entry_ids, scanned_through)
+                a.apply_undo_memory(&stored, &newer_entry_ids, scanned_through)
             })
             .await?;
         self.notify.notify_one();

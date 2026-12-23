@@ -463,7 +463,7 @@ impl Account {
             if target_id == MANUAL {
                 return Err("edit the manual note in Bot settings".into());
             }
-            let (before_text, updated_id, prev_ver, updated_ver) = {
+            let (before_text, old_topic, new_topic, updated_id, prev_ver, updated_ver) = {
                 let book = self.book_mut(scope, scope_id);
                 let pos = book
                     .entries
@@ -482,6 +482,7 @@ impl Account {
                 }
                 let entry = &mut book.entries[pos];
                 let old_text = entry.text.clone();
+                let old_topic = entry.topic.clone();
                 let prev_ver = entry.version;
                 entry.version = entry
                     .version
@@ -493,7 +494,14 @@ impl Account {
                 }
                 entry.author = Some(actor_ref.clone());
                 entry.updated_at = now();
-                (old_text, entry.id.clone(), prev_ver, entry.version)
+                (
+                    old_text,
+                    old_topic,
+                    entry.topic.clone(),
+                    entry.id.clone(),
+                    prev_ver,
+                    entry.version,
+                )
             };
             self.record_memory_journal(MemoryJournalRecord {
                 scope,
@@ -502,6 +510,8 @@ impl Account {
                 memory_id: &updated_id,
                 before: Some(before_text),
                 after: Some(text),
+                before_topic: old_topic,
+                after_topic: new_topic,
                 actor: &actor_ref,
             })?;
             if scope == BotMemoryScope::Bot {
@@ -539,7 +549,7 @@ impl Account {
             ));
         }
 
-        let new_id = {
+        let (new_id, saved_topic) = {
             let book = self.book_mut(scope, scope_id);
             let used: usize = book.entries.iter().map(|e| e.text.chars().count()).sum();
             if book.entries.len() >= MAX_ROWS || manual_len + used + text.chars().count() > limit {
@@ -561,8 +571,9 @@ impl Account {
                 author: Some(actor_ref.clone()),
             };
             let eid = entry.id.clone();
+            let saved_topic = entry.topic.clone();
             book.entries.push(entry);
-            eid
+            (eid, saved_topic)
         };
         self.record_memory_journal(MemoryJournalRecord {
             scope,
@@ -571,6 +582,8 @@ impl Account {
             memory_id: &new_id,
             before: None,
             after: Some(text),
+            before_topic: None,
+            after_topic: saved_topic,
             actor: &actor_ref,
         })?;
         Ok((
@@ -646,6 +659,8 @@ impl Account {
             memory_id: &removed.id,
             before: Some(removed.text),
             after: None,
+            before_topic: removed.topic,
+            after_topic: None,
             actor: &actor_ref,
         })?;
         // Personal Bot forget revokes other in-flight DM turns that consumed the deleted memory

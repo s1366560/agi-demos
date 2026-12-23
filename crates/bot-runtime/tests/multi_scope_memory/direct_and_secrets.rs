@@ -360,3 +360,169 @@ async fn direct_memory_remember_writes_synthesized_facts_and_rejects_secrets() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn memory_undo_restores_topic_on_edit_and_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("topic_undo.sqlite");
+    let ports = Arc::new(MemoryTestPorts::default());
+    let rt = Runtime::new(sqlite::open(&db).unwrap(), ports);
+    let c = caller();
+
+    let bot_a = rt
+        .define(
+            &c.owner,
+            BotDefinition {
+                name: "Chief".into(),
+                is_main: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // 1) Add tagged memory -> topic-only edit -> undo restores original topic.
+    let added = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: bot_a.id.clone(),
+                action: BotMemoryAction::Add,
+                text: Some("Deploy via blue-green rollout".into()),
+                topic: Some("release".into()),
+                scope: Some(BotMemoryScope::Team),
+                scope_id: Some("team".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let edited_topic = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: bot_a.id.clone(),
+                id: added.id.clone(),
+                version: added.version,
+                action: BotMemoryAction::Edit,
+                text: Some("Deploy via blue-green rollout".into()),
+                topic: Some("ops".into()),
+                scope: Some(BotMemoryScope::Team),
+                scope_id: Some("team".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let edit_entry = rt
+        .memory_journal(&c.owner, BotMemoryScope::Team, "team", 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.op == BotMemoryJournalOp::Edit && e.memory_id == edited_topic.id)
+        .expect("topic edit journal entry");
+    rt.undo_memory(
+        &c,
+        BotMemoryUndoCommand {
+            entry_id: edit_entry.id,
+            scope: Some(BotMemoryScope::Team),
+            scope_id: Some("team".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let after_edit_undo = rt
+        .memories_for_scope(&c.owner, BotMemoryScope::Team, "team")
+        .await
+        .unwrap();
+    let restored_edit = after_edit_undo
+        .iter()
+        .find(|m| m.id == added.id)
+        .expect("memory present after edit undo");
+    assert_eq!(restored_edit.topic.as_deref(), Some("release"));
+
+    // 2) Clear topic -> undo restores "release"; delete tagged memory -> undo restores text + topic.
+    let cleared = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: bot_a.id.clone(),
+                id: restored_edit.id.clone(),
+                version: restored_edit.version,
+                action: BotMemoryAction::Edit,
+                text: Some(restored_edit.text.clone()),
+                topic: Some(String::new()),
+                scope: Some(BotMemoryScope::Team),
+                scope_id: Some("team".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let clear_entry = rt
+        .memory_journal(&c.owner, BotMemoryScope::Team, "team", 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.op == BotMemoryJournalOp::Edit && !e.undone && e.memory_id == cleared.id)
+        .expect("topic clear journal entry");
+    rt.undo_memory(
+        &c,
+        BotMemoryUndoCommand {
+            entry_id: clear_entry.id,
+            scope: Some(BotMemoryScope::Team),
+            scope_id: Some("team".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let after_clear_undo = rt
+        .memories_for_scope(&c.owner, BotMemoryScope::Team, "team")
+        .await
+        .unwrap();
+    let restored_clear = after_clear_undo
+        .iter()
+        .find(|m| m.id == added.id)
+        .expect("memory present after clear undo");
+    assert_eq!(restored_clear.topic.as_deref(), Some("release"));
+
+    rt.control_memory(
+        &c,
+        BotMemoryControl {
+            bot_id: bot_a.id.clone(),
+            id: restored_clear.id.clone(),
+            version: restored_clear.version,
+            action: BotMemoryAction::Delete,
+            scope: Some(BotMemoryScope::Team),
+            scope_id: Some("team".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let delete_entry = rt
+        .memory_journal(&c.owner, BotMemoryScope::Team, "team", 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|e| e.op == BotMemoryJournalOp::Delete && e.memory_id == added.id)
+        .expect("delete journal entry");
+    rt.undo_memory(
+        &c,
+        BotMemoryUndoCommand {
+            entry_id: delete_entry.id,
+            scope: Some(BotMemoryScope::Team),
+            scope_id: Some("team".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let after_delete_undo = rt
+        .memories_for_scope(&c.owner, BotMemoryScope::Team, "team")
+        .await
+        .unwrap();
+    let restored_del = after_delete_undo
+        .iter()
+        .find(|m| m.id == added.id)
+        .expect("deleted memory restored");
+    assert_eq!(restored_del.text, "Deploy via blue-green rollout");
+    assert_eq!(restored_del.topic.as_deref(), Some("release"));
+}

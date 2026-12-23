@@ -500,6 +500,8 @@ impl Account {
                 memory_id: &entry.id,
                 before: None,
                 after: Some(entry.text.clone()),
+                before_topic: None,
+                after_topic: entry.topic.clone(),
                 actor: "user",
             })?;
             return Ok(receipt(&entry));
@@ -508,7 +510,7 @@ impl Account {
         if cmd.id == MANUAL {
             return Err("edit the manual note in Bot settings".into());
         }
-        let (mut entry, was_saved, old_text) = {
+        let (mut entry, was_saved, old_text, old_topic) = {
             let book = self
                 .book_ref(scope, &scope_id)
                 .ok_or("memory version conflict")?;
@@ -520,7 +522,8 @@ impl Account {
             let current = book.entries[pos].clone();
             let was_saved = current.state == BotMemoryStatus::Saved;
             let old_text = current.text.clone();
-            (current, was_saved, old_text)
+            let old_topic = current.topic.clone();
+            (current, was_saved, old_text, old_topic)
         };
         entry.version = entry
             .version
@@ -604,10 +607,17 @@ impl Account {
             self.settle_preferences(&scope_id, &outcome);
         }
         if let Some(op) = journal_op {
-            let (before, after) = match op {
-                BotMemoryJournalOp::Add => (None, Some(entry.text.clone())),
-                BotMemoryJournalOp::Edit => (Some(old_text), Some(entry.text.clone())),
-                BotMemoryJournalOp::Delete => (Some(old_text), None),
+            let (before, after, before_topic, after_topic) = match op {
+                BotMemoryJournalOp::Add => {
+                    (None, Some(entry.text.clone()), None, entry.topic.clone())
+                }
+                BotMemoryJournalOp::Edit => (
+                    Some(old_text),
+                    Some(entry.text.clone()),
+                    old_topic,
+                    entry.topic.clone(),
+                ),
+                BotMemoryJournalOp::Delete => (Some(old_text), None, old_topic, None),
             };
             self.record_memory_journal(journal::MemoryJournalRecord {
                 scope,
@@ -616,6 +626,8 @@ impl Account {
                 memory_id: &entry.id,
                 before,
                 after,
+                before_topic,
+                after_topic,
                 actor: "user",
             })?;
         } else {
