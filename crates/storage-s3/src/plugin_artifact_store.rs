@@ -22,6 +22,7 @@ use std::time::Duration;
 use agistack_core::ports::{CoreError, CoreResult};
 use aws_sdk_s3::error::SdkError;
 use aws_sdk_s3::primitives::ByteStream;
+use aws_smithy_types::retry::RetryConfig;
 use sha2::{Digest, Sha256};
 
 use crate::config::{
@@ -534,26 +535,63 @@ impl S3PluginArtifactStore {
         let max_attempts = self.max_attempts.max(1);
 
         for attempt in 1..=max_attempts {
-            let remaining_op = op_deadline.saturating_duration_since(tokio::time::Instant::now());
+            let attempt_start = tokio::time::Instant::now();
+            let remaining_op = op_deadline.saturating_duration_since(attempt_start);
             if remaining_op.is_zero() {
                 return Err(failure("plugin artifact read timed out"));
             }
+            let attempt_budget = self
+                .attempt_timeout
+                .map_or(remaining_op, |t| t.min(remaining_op));
+            let attempt_deadline = attempt_start + attempt_budget;
 
-            let send_res = tokio::time::timeout(
-                remaining_op,
+            // Disable SDK-internal retries for GetObject so HTTP failures, header timeouts,
+            // body timeouts, and mid-stream truncations share one bounded `1..=max_attempts`
+            // ceiling and one per-attempt deadline across headers + body.
+            let send_res = tokio::time::timeout_at(
+                attempt_deadline,
                 self.backend
                     .client
                     .get_object()
                     .bucket(&self.backend.bucket)
                     .key(key)
+                    .customize()
+                    .config_override(
+                        aws_sdk_s3::config::Builder::new().retry_config(RetryConfig::disabled()),
+                    )
                     .send(),
             )
             .await;
 
-            let out = match send_res {
-                Ok(Ok(out)) => out,
+            let retry_err = match send_res {
+                Ok(Ok(out)) => {
+                    if out
+                        .content_length()
+                        .is_some_and(|n| n < 0 || n as u64 > self.max_bytes as u64)
+                    {
+                        return Err(failure(format!(
+                            "stored plugin artifact '{key}' exceeds byte limit ({})",
+                            self.max_bytes
+                        )));
+                    }
+                    let expected_len = out.content_length().map(|n| n as u64);
+
+                    match tokio::time::timeout_at(
+                        attempt_deadline,
+                        read_body_bounded(out.body, key, self.max_bytes, expected_len),
+                    )
+                    .await
+                    {
+                        Ok(Ok(bytes)) => return Ok(Some(bytes)),
+                        Ok(Err(BodyReadError::Oversized(err))) => return Err(err),
+                        Ok(Err(BodyReadError::StreamIo)) => {
+                            failure("plugin artifact read unavailable")
+                        }
+                        Err(_) => failure("plugin artifact read timed out"),
+                    }
+                }
                 Err(_) | Ok(Err(SdkError::TimeoutError(_))) => {
-                    return Err(failure("plugin artifact read timed out"));
+                    failure("plugin artifact read timed out")
                 }
                 Ok(Err(SdkError::ServiceError(context)))
                     if context.raw().status().as_u16() == 404 =>
@@ -571,45 +609,22 @@ impl S3PluginArtifactStore {
                 Ok(Err(SdkError::ServiceError(context))) => {
                     let status = context.raw().status().as_u16();
                     let dbg = format!("{:?}", context.err());
-                    return Err(map_service_error_status(
-                        status,
-                        &dbg,
-                        "plugin artifact read unavailable",
-                    ));
+                    let err =
+                        map_service_error_status(status, &dbg, "plugin artifact read unavailable");
+                    if status == 408
+                        || status == 429
+                        || status >= 500
+                        || dbg.contains("RequestTimeout")
+                    {
+                        err
+                    } else {
+                        return Err(err);
+                    }
+                }
+                Ok(Err(SdkError::DispatchFailure(_) | SdkError::ResponseError(_))) => {
+                    failure("plugin artifact read unavailable")
                 }
                 Ok(Err(_)) => return Err(failure("plugin artifact read unavailable")),
-            };
-
-            if out
-                .content_length()
-                .is_some_and(|n| n < 0 || n as u64 > self.max_bytes as u64)
-            {
-                return Err(failure(format!(
-                    "stored plugin artifact '{key}' exceeds byte limit ({})",
-                    self.max_bytes
-                )));
-            }
-            let expected_len = out.content_length().map(|n| n as u64);
-
-            let remaining_for_body =
-                op_deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining_for_body.is_zero() {
-                return Err(failure("plugin artifact read timed out"));
-            }
-            let body_budget = self
-                .attempt_timeout
-                .map_or(remaining_for_body, |t| t.min(remaining_for_body));
-
-            let retry_err = match tokio::time::timeout(
-                body_budget,
-                read_body_bounded(out.body, key, self.max_bytes, expected_len),
-            )
-            .await
-            {
-                Ok(Ok(bytes)) => return Ok(Some(bytes)),
-                Ok(Err(BodyReadError::Oversized(err))) => return Err(err),
-                Ok(Err(BodyReadError::StreamIo)) => failure("plugin artifact read unavailable"),
-                Err(_) => failure("plugin artifact read timed out"),
             };
 
             if attempt >= max_attempts {
