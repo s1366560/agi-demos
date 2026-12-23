@@ -1,0 +1,11 @@
+[package]
+name = "agistack-plugin-host"
+description = "Isolated Wasmtime plugin worker over bounded stdio frames."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agistack-ptc-wasm = { path = "../../crates/ptc-wasm" }
+tokio.workspace = true

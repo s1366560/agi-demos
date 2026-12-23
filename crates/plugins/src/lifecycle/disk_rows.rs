@@ -39,6 +39,10 @@ impl PluginManager {
         package_dir: &Path,
         manifest: &PluginManifestV2,
     ) -> Result<(), String> {
+        if manifest.runtime.is_process() {
+            let bytes = guest_bytes(package_dir, manifest)?;
+            return crate::validate_process_module(manifest, &bytes).await;
+        }
         if manifest.runtime.kind == PluginRuntimeKind::WasmModule {
             return self.compile_guest(package_dir, manifest).await.map(drop);
         }
@@ -120,12 +124,31 @@ impl PluginManager {
         pkg: &InstalledPackageState,
         replacing: bool,
     ) -> Result<Arc<dyn ZeroPrivilegePlugin>, String> {
+        self.prepare_disk_implementation(pkg, replacing, false)
+            .await
+    }
+
+    pub(crate) async fn prepare_disk_implementation(
+        &self,
+        pkg: &InstalledPackageState,
+        replacing: bool,
+        restoring: bool,
+    ) -> Result<Arc<dyn ZeroPrivilegePlugin>, String> {
         self.revalidate_mount(pkg)?;
         if pkg.manifest.runtime.parallel {
             self.validate_parallel_candidate(&pkg.manifest)?;
         }
         if pkg.manifest.runtime.kind == PluginRuntimeKind::NativeModule {
             return Err("disk package cannot load a native factory".into());
+        }
+        if pkg.manifest.runtime.is_process() {
+            let bytes = crate::agipkg::process_module(pkg, &self.profile_dir)?;
+            return Ok(Arc::new(crate::execution::process::ProcessPlugin::new(
+                pkg.manifest.clone(),
+                bytes,
+                self.process_diagnostics.clone(),
+                restoring,
+            )));
         }
         let compiled = if agistack_runtime::session_module(&pkg.manifest)
             || self

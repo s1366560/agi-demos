@@ -2,7 +2,6 @@
 //! opt-in, even when a package already has permission to render a view.
 use super::{
     PluginManifestV2, PluginPermissionsSpec, PluginRouteSpec, RouteAuthMode, RouteResponseMode,
-    PLUGIN_SCHEMA_VERSION_V2_1,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -113,9 +112,9 @@ impl PluginManifestV2 {
     pub(super) fn validate_notifications(&self) -> Result<(), String> {
         let ui = &self.ui;
         if (ui.isolation.is_some() || ui.notifications.is_some())
-            && self.schema_version != PLUGIN_SCHEMA_VERSION_V2_1
+            && !self.supports_portable_runtime()
         {
-            return Err("ui.isolation and ui.notifications require Schema 2.1".into());
+            return Err("ui.isolation and ui.notifications require Schema 2.1+".into());
         }
         if ui.isolation.is_some() && !ui.sandboxed() {
             return Err("ui.isolation must be sandbox".into());

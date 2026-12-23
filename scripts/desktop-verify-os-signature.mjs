@@ -142,6 +142,7 @@ function inspectMacAppBundle({ label, appPath, osSigned, requireOsTrust, execFn 
       codeResourcesPresent: false,
       deepVerifyPassed: false,
       hostBinarySigned: false,
+      pluginHostBinarySigned: false,
       codesign: null,
       gatekeeper: null,
       stapler: null,
@@ -165,18 +166,25 @@ function inspectMacAppBundle({ label, appPath, osSigned, requireOsTrust, execFn 
     integrityErrors.push(`${label} codesign --verify --deep --strict failed: ${combinedOutput(deepVerify) || `exit ${deepVerify.status}`}`);
   }
 
-  const hostPath = path.join(resolvedApp, 'Contents', 'Resources', 'agistack-host');
-  let hostBinarySigned = false;
-  try {
-    assertRegularNonEmptyFile(hostPath, `${label} embedded agistack-host`);
-    const hostVerify = execFn('codesign', ['--verify', '--strict', '--verbose=2', hostPath]);
-    hostBinarySigned = hostVerify.status === 0;
-    if (!hostBinarySigned) {
-      integrityErrors.push(`${label} embedded agistack-host codesign verify failed: ${combinedOutput(hostVerify) || `exit ${hostVerify.status}`}`);
+  const verifyEmbeddedBinary = (binaryName) => {
+    const binPath = path.join(resolvedApp, 'Contents', 'Resources', binaryName);
+    try {
+      assertRegularNonEmptyFile(binPath, `${label} embedded ${binaryName}`);
+      const binVerify = execFn('codesign', ['--verify', '--strict', '--verbose=2', binPath]);
+      if (binVerify.status !== 0) {
+        integrityErrors.push(
+          `${label} embedded ${binaryName} codesign verify failed: ${combinedOutput(binVerify) || `exit ${binVerify.status}`}`,
+        );
+        return false;
+      }
+      return true;
+    } catch (err) {
+      integrityErrors.push(err.message);
+      return false;
     }
-  } catch (err) {
-    integrityErrors.push(err.message);
-  }
+  };
+  const hostBinarySigned = verifyEmbeddedBinary('agistack-host');
+  const pluginHostBinarySigned = verifyEmbeddedBinary('agistack-plugin-host');
 
   const detailRes = execFn('codesign', ['-dvv', resolvedApp]);
   const codesign = parseCodesignDetails(combinedOutput(detailRes));
@@ -219,6 +227,7 @@ function inspectMacAppBundle({ label, appPath, osSigned, requireOsTrust, execFn 
     codeResourcesPresent,
     deepVerifyPassed,
     hostBinarySigned,
+    pluginHostBinarySigned,
     codesign,
     gatekeeper,
     stapler,
@@ -347,6 +356,7 @@ function hasMagicBytes(filePath, expected) {
 export function verifyWindowsArtifacts({
   exePath,
   hostPath,
+  pluginHostPath,
   installerPath,
   osSigned = false,
   requireOsTrust = osSigned,
@@ -359,9 +369,14 @@ export function verifyWindowsArtifacts({
   const specs = [
     ['desktop-exe', exePath],
     ['host-exe', hostPath],
+    ['plugin-host-exe', pluginHostPath],
     ['nsis-installer', installerPath],
   ].filter(([, p]) => Boolean(p));
-  if (specs.length === 0) throw new Error('verifyWindowsArtifacts requires at least one of --exe-path, --host-path, --installer-path');
+  if (specs.length === 0) {
+    throw new Error(
+      'verifyWindowsArtifacts requires at least one of --exe-path, --host-path, --plugin-host-path, --installer-path',
+    );
+  }
 
   const integrityErrors = [];
   const policyErrors = [];
@@ -432,21 +447,37 @@ export function verifyWindowsArtifacts({
   };
 }
 
-export function verifyLinuxArtifacts({ appImagePath, osSigned = false } = {}) {
+export function verifyLinuxArtifacts({ appImagePath, hostPath, pluginHostPath, osSigned = false } = {}) {
   const resolved = path.resolve(appImagePath || '');
   const integrityErrors = [];
+  const checkElfExecutable = (filePath, label) => {
+    const resolvedFile = path.resolve(filePath || '');
+    const st = assertRegularNonEmptyFile(resolvedFile, label);
+    const elfValid = hasMagicBytes(resolvedFile, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+    if (!elfValid) integrityErrors.push(`${label} is not a valid ELF binary: ${resolvedFile}`);
+    const executable = process.platform === 'win32' ? true : (st.mode & 0o111) !== 0;
+    if (!executable) integrityErrors.push(`${label} is missing executable permission bits: ${resolvedFile}`);
+    return { path: resolvedFile, size: st.size, elfValid, executable };
+  };
   let size = 0;
   let elfValid = false;
   let executable = false;
   try {
-    const st = assertRegularNonEmptyFile(resolved, 'Linux .AppImage');
-    size = st.size;
-    elfValid = hasMagicBytes(resolved, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
-    if (!elfValid) integrityErrors.push(`Linux .AppImage is not a valid ELF binary: ${resolved}`);
-    executable = process.platform === 'win32' ? true : (st.mode & 0o111) !== 0;
-    if (!executable) integrityErrors.push(`Linux .AppImage is missing executable permission bits: ${resolved}`);
+    ({ size, elfValid, executable } = checkElfExecutable(resolved, 'Linux .AppImage'));
   } catch (err) {
     integrityErrors.push(err.message);
+  }
+  const embeddedBinaries = [];
+  for (const [label, binPath] of [
+    ['Linux embedded agistack-host', hostPath],
+    ['Linux embedded agistack-plugin-host', pluginHostPath],
+  ]) {
+    if (!binPath) continue;
+    try {
+      embeddedBinaries.push({ label, ...checkElfExecutable(binPath, label) });
+    } catch (err) {
+      integrityErrors.push(err.message);
+    }
   }
 
   return {
@@ -463,6 +494,7 @@ export function verifyLinuxArtifacts({ appImagePath, osSigned = false } = {}) {
       size,
       elfValid,
       executable,
+      embeddedBinaries,
     },
     osSecurityPolicy: {
       policy: 'linux-checksum-and-ed25519-manifest',
@@ -540,6 +572,7 @@ function runCli(argv) {
     result = verifyWindowsArtifacts({
       exePath: f['exe-path'],
       hostPath: f['host-path'],
+      pluginHostPath: f['plugin-host-path'],
       installerPath: f['installer-path'],
       osSigned,
       requireOsTrust,
@@ -548,6 +581,8 @@ function runCli(argv) {
   } else if (platform === 'linux') {
     result = verifyLinuxArtifacts({
       appImagePath: f['appimage-path'],
+      hostPath: f['host-path'],
+      pluginHostPath: f['plugin-host-path'],
       osSigned,
     });
   } else {

@@ -1,0 +1,56 @@
+=== Host Info ===
+Linux devbox 6.18.65 #1-DevBox SMP PREEMPT_DYNAMIC @1795419406 x86_64 x86_64 x86_64 GNU/Linux
+rustc 1.100.1 (20ddd0171 2026-11-25)
+
+=== Regime 1: Empty Cache (env -u HOME, mode=process) ===
+
+running 1 test
+test compare_observability_workers ... Observability signed process pack + sign + install including preflight=975273.46 us (n=1)
+Observability signed process: boot P95=22370.31 us, first call P95=46487.06 us (n=20), warm P95=2355.16 us (n=1000), max sampled Host + worker RSS before/after requests=12536/24956 KiB
+Observability signed process boot P50=18890.87 us P95=22370.31 us P99=22583.61 us (n=20)
+Observability signed process first call P50=34916.37 us P95=46487.06 us P99=47521.23 us (n=20)
+Observability signed process boot + first call P50=53808.60 us P95=66797.14 us P99=68857.37 us (n=20)
+Observability signed process warm P50=1501.53 us P95=2355.16 us P99=3241.35 us (n=1000)
+Observability signed process first call on later boots P50=34916.37 us P95=47521.23 us P99=47521.23 us (n=19)
+Observability signed process first call on initial boot=35008.64 us (n=1)
+Observability signed process first call after signed install and preflight P50=26318.59 us (n=5, fresh worker, mount cache retained if available)
+Observability signed process first call same mount, fresh tenant P50=25360.35 us (n=5, fresh worker, mount cache retained if available)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 8.92s
+
+
+=== Regime 2: Non-empty Cache Miss (modules/, mode=nonempty_miss) ===
+
+running 1 test
+test compare_observability_workers ... Observability signed process nonempty-cache-miss: first call P50=87676.08 us P95=92563.27 us P99=94107.40 us (n=20), warm P50=1505.02 us P95=2219.16 us P99=9724.31 us (n=1000, failures=0), max Host + worker RSS=32012 KiB
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 4.94s
+
+
+=== Regime 3: Preflight Cache Hit (fresh HOME, mode=process) ===
+
+running 1 test
+test compare_observability_workers ... Observability signed process pack + sign + install including preflight=964395.01 us (n=1)
+Observability signed process: boot P95=21529.01 us, first call P95=29546.17 us (n=20), warm P95=865.67 us (n=1000), max sampled Host + worker RSS before/after requests=12536/23132 KiB
+Observability signed process boot P50=18855.00 us P95=21529.01 us P99=23479.53 us (n=20)
+Observability signed process first call P50=26515.71 us P95=29546.17 us P99=34232.27 us (n=20)
+Observability signed process boot + first call P50=45338.25 us P95=53025.69 us P99=53391.72 us (n=20)
+Observability signed process warm P50=668.56 us P95=865.67 us P99=1142.57 us (n=1000)
+Observability signed process first call on later boots P50=26526.30 us P95=34232.27 us P99=34232.27 us (n=19)
+Observability signed process first call on initial boot=26515.71 us (n=1)
+Observability signed process first call after signed install and preflight P50=27353.34 us (n=5, fresh worker, mount cache retained if available)
+Observability signed process first call same mount, fresh tenant P50=26079.36 us (n=5, fresh worker, mount cache retained if available)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 5.89s
+
+
+=== Regime 4: Verified Portable -> Native Post-Promotion Steady (fresh HOME cleared before restore, mode=steady) ===
+
+running 1 test
+test compare_observability_workers ... Observability signed process post-promotion steady (verified portable->native): first(portable)=35482.16 us, promoted_in=1383.82 ms (promotions=1), steady P50=710.98 us P95=1046.51 us P99=1682.54 us (n=1000, failures=0), Host + worker RSS=44396 KiB
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 3.25s

@@ -276,7 +276,7 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
 
-      - name: Compile agistack-host for Linux inside Ubuntu 22.04 (GLIBC <= 2.35)
+      - name: Compile agistack-host and agistack-plugin-host for Linux inside Ubuntu 22.04 (GLIBC <= 2.35)
         if: matrix.platform == 'linux'
         shell: bash
         env:
@@ -307,13 +307,16 @@ jobs:
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1 --no-modify-path
               export PATH="/opt/cargo/bin:$PATH"
               rustup target add --toolchain 1.100.1 "$TARGET"
-              cargo build --locked --release -p agistack-host --target "$TARGET"
+              cargo build --locked --release -p agistack-host -p agistack-plugin-host --target "$TARGET"
             '
           node scripts/desktop-stage-resources.mjs check-glibc \
             --binary "target/$TARGET/release/agistack-host" \
             --max 2.35
+          node scripts/desktop-stage-resources.mjs check-glibc \
+            --binary "target/$TARGET/release/agistack-plugin-host" \
+            --max 2.35
 
-      - name: Compile agistack-host for macOS (deployment target 14.0)
+      - name: Compile agistack-host and agistack-plugin-host for macOS (deployment target 14.0)
         if: matrix.platform == 'darwin'
         shell: bash
         env:
@@ -321,7 +324,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
           set -euo pipefail
-          cargo build --locked --release -p agistack-host --target "$TARGET"
+          cargo build --locked --release -p agistack-host -p agistack-plugin-host --target "$TARGET"
 
       - name: Verify Windows ConPTY terminal and vault ACL semantics
         if: matrix.platform == 'win32'
@@ -334,7 +337,7 @@ jobs:
           cargo test --locked -p agistack-harness --target "$TARGET" terminal -- --nocapture
           cargo test --locked -p agistack-vault-auth --target "$TARGET" -- --nocapture
 
-      - name: Compile agistack-host for Windows (reproducible link)
+      - name: Compile agistack-host and agistack-plugin-host for Windows (reproducible link)
         if: matrix.platform == 'win32'
         shell: bash
         env:
@@ -342,7 +345,7 @@ jobs:
           RUSTFLAGS: "-C link-arg=/Brepro"
         run: |
           set -euo pipefail
-          cargo build --locked --release -p agistack-host --target "$TARGET"
+          cargo build --locked --release -p agistack-host -p agistack-plugin-host --target "$TARGET"
 
       - name: Download built Web SPA bundle
         uses: actions/download-artifact@v8
@@ -373,6 +376,7 @@ jobs:
             stage
             --desktop-dir apps/desktop
             --host-bin "target/$TARGET/release/agistack-host$EXE_EXT"
+            --plugin-host-bin "target/$TARGET/release/agistack-plugin-host$EXE_EXT"
             --web-dist apps/web/dist
             --release-repo "$RELEASE_REPO"
             --platform "$PLATFORM"
@@ -515,6 +519,7 @@ jobs:
             verify_args+=(
               --exe-path "$APP_DIR/AGI Stack.exe"
               --host-path "$RESOURCES_DIR/agistack-host.exe"
+              --plugin-host-path "$RESOURCES_DIR/agistack-plugin-host.exe"
               --installer-path "apps/desktop/release/AGI-Stack-Setup-${VERSION}-${ARCH}.exe"
             )
             if [[ "$OS_SIGNED" == "true" && -n "${WIN_PUBLISHER_NAME:-}" ]]; then
@@ -523,6 +528,8 @@ jobs:
           elif [[ "$PLATFORM" == "linux" ]]; then
             verify_args+=(
               --appimage-path "apps/desktop/release/AGI-Stack-${VERSION}-linux-${ARCH}.AppImage"
+              --host-path "$RESOURCES_DIR/agistack-host"
+              --plugin-host-path "$RESOURCES_DIR/agistack-plugin-host"
             )
           fi
           node scripts/desktop-verify-os-signature.mjs "${verify_args[@]}"

@@ -86,7 +86,31 @@ impl RequestSnapshot {
 
     /// A response subscription must also pin the layer that owns the command.
     pub fn provider_at(&self, topic: &str, capability: &str) -> Option<(String, ScopePath)> {
-        self.authorized_provider(topic, capability, None)
+        self.authorized_provider(topic, capability, None, None)
+    }
+
+    /// Activation IDs belong to the provider's registry. Pin the registration
+    /// from that same layer so a same-named callback cannot take its place.
+    pub(crate) fn provider_registration(
+        &self,
+        scope: &ScopePath,
+        topic: &str,
+        dependency: &crate::manifest::PluginDependencySpec,
+    ) -> Option<(String, Registration)> {
+        let (owner, layer) = self.authorized_provider(
+            topic,
+            &dependency.target,
+            None,
+            dependency.version_range.as_deref(),
+        )?;
+        if &layer != scope {
+            return None;
+        }
+        let (_, registration) = self
+            .layers
+            .iter()
+            .find_map(|layer| resolve_topic(layer, topic))?;
+        Some((owner, registration.clone()))
     }
 
     /// Recheck the same provider's authority to make an additional request
@@ -97,7 +121,7 @@ impl RequestSnapshot {
         capability: &str,
         callback: &str,
     ) -> Option<String> {
-        self.authorized_provider(topic, capability, Some(callback))
+        self.authorized_provider(topic, capability, Some(callback), None)
             .map(|(id, _)| id)
     }
 
@@ -109,7 +133,7 @@ impl RequestSnapshot {
             && env.caller_role == self.principal.role
             && env.caller_superadmin == self.principal.is_platform_superadmin()
             && self
-                .authorized_provider(topic, capability, Some(&env.topic))
+                .authorized_provider(topic, capability, Some(&env.topic), None)
                 .is_some_and(|(owner, scope)| {
                     owner == env.source_plugin && env.request_scope.as_ref() == Some(&scope)
                 })
@@ -120,6 +144,7 @@ impl RequestSnapshot {
         topic: &str,
         capability: &str,
         callback: Option<&str>,
+        version_range: Option<&str>,
     ) -> Option<(String, ScopePath)> {
         let layer = self
             .layers
@@ -138,6 +163,10 @@ impl RequestSnapshot {
             };
             let manifest = authority.manifest();
             if !manifest.provides.iter().any(|item| item == capability)
+                || version_range.is_some_and(|range| {
+                    !range.trim().is_empty()
+                        && !crate::dependency_version_satisfies(&manifest.version, range)
+                })
                 || !manifest
                     .events
                     .handles

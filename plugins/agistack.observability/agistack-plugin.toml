@@ -1,7 +1,7 @@
-schema_version = "2.1"
+schema_version = "2.2"
 id = "agistack.observability"
 name = "Observability & Audit"
-version = "0.3.5"
+version = "0.3.6"
 description = "Review token usage, cache hits, routing decisions and supervisor audits for the active Agent."
 category = "observability"
 keywords = ["observability", "telemetry", "audit", "tokens"]
@@ -13,6 +13,8 @@ platforms = ["*"]
 
 [runtime]
 parallel = true
+execution = "process"
+activation = "on_request"
 kind = "wasm_module"
 entry = "backend/plugin.wasm"
 

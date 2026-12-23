@@ -4,10 +4,62 @@ use std::fs;
 use tempfile::tempdir;
 
 #[test]
-fn five_templates_have_valid_source_manifests_and_refuse_overwrites() {
+fn schema_22_process_source_and_package_keep_the_signed_execution_policy() {
+    let root = tempdir().unwrap();
+    let source = r#"schema_version = "2.2"
+id = "example.reports"
+name = "Reports"
+version = "1.0.0"
+[runtime]
+kind = "wasm_module"
+parallel = true
+execution = "process"
+activation = "on_request"
+entry = "backend/plugin.wasm"
+[[routes]]
+method = "GET"
+path = "/stats"
+[permissions]
+required = ["route:register:/stats", "event:request:stats.read"]
+"#;
+    let path = root.path().join("agistack-plugin.toml");
+    for invalid in [
+        source.replace("2.2", "2.1"),
+        source.replace("activation = \"on_request\"", ""),
+        source.replace("GET", "POST"),
+        source.replace("stats.read", "host.service.test"),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert!(super::check::source(root.path(), true, true).is_err());
+    }
+    fs::write(path, source).unwrap();
+    let manifest = super::check::source(root.path(), true, true).unwrap();
+    assert!(manifest.runtime.is_process());
+
+    let stage = tempdir().unwrap();
+    fs::create_dir(stage.path().join("backend")).unwrap();
+    fs::write(stage.path().join("backend/plugin.wasm"), b"\0asm\x01\0\0\0").unwrap();
+    fs::write(
+        stage.path().join("agistack-plugin.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let package = root.path().join("example.agipkg");
+    agistack_plugins::agipkg::pack(stage.path(), &package).unwrap();
+    let key = root.path().join("publisher.key");
+    let signer = agistack_plugins::agipkg::keygen(&key).unwrap();
+    agistack_plugins::agipkg::sign(&package, &key).unwrap();
+    let checked = agistack_plugins::agipkg::verify(&fs::read(package).unwrap(), None).unwrap();
+    assert_eq!(checked.signer_key_id, Some(signer));
+    assert_eq!(checked.manifest, manifest);
+}
+
+#[test]
+fn templates_have_valid_source_manifests_and_refuse_overwrites() {
     let workspace = tempdir().unwrap();
     for (template, kind) in [
         ("rust-wasm", "wasm_module"),
+        ("rust-process", "wasm_module"),
         ("ts-fullstack", "wasm_js"),
         ("ui-only", "declarative"),
         ("mcp-bundle", "mcp"),
@@ -21,10 +73,28 @@ fn five_templates_have_valid_source_manifests_and_refuse_overwrites() {
         source.validate().unwrap();
         assert_eq!(source.runtime.kind.as_str(), kind);
         assert_eq!(source.id, format!("acme.{template}"));
-        assert_eq!(source.schema_version, "2.1");
+        if template == "rust-process" {
+            assert_eq!(source.schema_version, "2.2");
+            assert!(source.runtime.is_process());
+            assert_eq!(super::check::source(&root, true, true).unwrap(), source);
+            assert_eq!(source.routes[0].path, "/hello");
+            let cargo: serde_json::Value =
+                toml::from_str(&fs::read_to_string(root.join("backend/Cargo.toml")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                cargo["dependencies"]["agistack-plugin-sdk"]["default-features"],
+                false
+            );
+        } else {
+            assert_eq!(source.schema_version, "2.1");
+            assert!(!source.runtime.is_process());
+        }
         assert_eq!(
             source.ui.sandboxed(),
-            matches!(template, "rust-wasm" | "ts-fullstack" | "ui-only")
+            matches!(
+                template,
+                "rust-wasm" | "rust-process" | "ts-fullstack" | "ui-only"
+            )
         );
         assert!(source.ui.notifications.is_none());
         assert!(init(&root, "declarative").is_err());
@@ -126,12 +196,13 @@ async fn dev_is_loopback_only_before_any_build_or_network() {
 }
 
 #[test]
-#[ignore = "requires Node, the installed TS SDK and wasm32-unknown-unknown"]
+#[ignore = "requires Node, the installed TS SDK, wasm32-unknown-unknown and agistack-plugin-host"]
 fn independent_sdk_examples_build_real_repeatable_artifacts() {
     for (template, path) in [
         ("ui-only", "ui/client.mjs"),
         ("ts-fullstack", "backend/entry.mjs"),
         ("rust-wasm", "backend/plugin.wasm"),
+        ("rust-process", "backend/plugin.wasm"),
     ] {
         let workspace = tempdir().unwrap();
         let root = workspace.path().join("acme.demo");
@@ -142,7 +213,7 @@ fn independent_sdk_examples_build_real_repeatable_artifacts() {
         build(&root, b.path(), true).unwrap();
         let artifact = fs::read(a.path().join(path)).unwrap();
         assert_eq!(artifact, fs::read(b.path().join(path)).unwrap());
-        if template == "rust-wasm" {
+        if matches!(template, "rust-wasm" | "rust-process") {
             assert!(artifact.starts_with(b"\0asm"));
         } else {
             let entry = fs::read_to_string(a.path().join("ui/client.mjs")).unwrap();
