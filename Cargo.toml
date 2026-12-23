@@ -55,6 +55,8 @@ members = [
     "crates/plugin-sdk-macros",
     "crates/runtime",
     "crates/contracts",
+    "crates/admin-contracts",
+    "crates/saas-governance",
     "crates/net-guard",
     "crates/llm",
     "crates/harness",
