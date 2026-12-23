@@ -586,23 +586,57 @@ pub async fn delete_workflow(
         .map_err(|e| WorkflowError::Storage(e.to_string()))
 }
 
-/// Looks up a saved workflow by exact ID or case-insensitive name for explicit
-/// `/workflow <id_or_name> [k=v ...]` protocol directives.
+/// Resolves a saved workflow for explicit `/workflow <id_or_name> [k=v ...]`
+/// directives: exact ID takes precedence, then a unique case-insensitive name
+/// match; ambiguous matches fail closed with `ambiguous_workflow_target`.
 pub async fn find_saved_workflow(
     state: &OpenskyState,
     principal: &PrincipalContext,
     target: &str,
-) -> Option<OpenskyWorkflowDto> {
+) -> Result<OpenskyWorkflowDto, WorkflowError> {
     let candidate = target.trim();
     if candidate.is_empty() {
-        return None;
+        return Err(WorkflowError::NotFound(format!(
+            "workflow '{target}' not found"
+        )));
     }
-    let workflows = list_workflows(state.host(), &principal.tenant_id)
-        .await
-        .ok()?;
-    workflows
-        .into_iter()
-        .find(|w| w.id.eq_ignore_ascii_case(candidate) || w.name.eq_ignore_ascii_case(candidate))
+    let workflows = list_workflows(state.host(), &principal.tenant_id).await?;
+    let id_matches: Vec<&OpenskyWorkflowDto> = workflows
+        .iter()
+        .filter(|w| w.id.eq_ignore_ascii_case(candidate))
+        .collect();
+    match id_matches.as_slice() {
+        [only] => return Ok((*only).clone()),
+        many if many.len() > 1 => {
+            return Err(WorkflowError::Execution(format!(
+                "ambiguous_workflow_target: target '{target}' matched {} workflow IDs",
+                many.len()
+            )));
+        }
+        _ => {}
+    }
+    let norm = candidate.to_lowercase();
+    let name_matches: Vec<&OpenskyWorkflowDto> = workflows
+        .iter()
+        .filter(|w| w.name.trim().to_lowercase() == norm)
+        .collect();
+    match name_matches.as_slice() {
+        [only] => Ok((*only).clone()),
+        [] => Err(WorkflowError::NotFound(format!(
+            "workflow '{target}' not found"
+        ))),
+        many => {
+            let ids = many
+                .iter()
+                .map(|w| w.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(WorkflowError::Execution(format!(
+                "ambiguous_workflow_target: workflow name '{target}' matched {} workflows ({ids}); specify the exact workflow ID",
+                many.len()
+            )))
+        }
+    }
 }
 
 pub fn workflow_error_json(err: &WorkflowError) -> (u16, Value) {
@@ -617,5 +651,134 @@ pub fn workflow_error_json(err: &WorkflowError) -> (u16, Value) {
             500,
             json!({ "error": "WORKFLOW_STORAGE_ERROR", "message": m }),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use agistack_desktop_control::{
+        ConsentTokenRegistry, DesktopControlPort, DesktopHardwareArbiter, DesktopNativeDriver,
+        FakeDesktopDriver, FakeSurfaceBridge, SurfaceBridgeTransport,
+    };
+    use agistack_opensky_contracts::OpenskyCommandRequest;
+    use agistack_runtime::{
+        HostKernel, InMemoryScopedStorage, ScopedDesktopPort, ZeroPrivilegePlugin,
+    };
+
+    fn mk_wf(name: &str, line: &str) -> CreateWorkflowInput {
+        CreateWorkflowInput {
+            name: name.into(),
+            description: String::new(),
+            lines: Some(vec![line.into()]),
+            steps: None,
+        }
+    }
+
+    fn mk_rename(name: &str) -> UpdateWorkflowInput {
+        UpdateWorkflowInput {
+            name: Some(name.into()),
+            description: None,
+            lines: None,
+            steps: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn workflow_lookup_prefers_exact_id_and_rejects_ambiguous_duplicate_names() {
+        let kernel = HostKernel::new("desktop");
+        kernel.attach_storage_port(Arc::new(InMemoryScopedStorage::new()));
+        let port = Arc::new(DesktopControlPort::new(
+            Arc::new(DesktopHardwareArbiter::new()),
+            Arc::new(ConsentTokenRegistry::new()),
+            Arc::new(FakeDesktopDriver::new()) as Arc<dyn DesktopNativeDriver>,
+            Arc::new(FakeSurfaceBridge::new()) as Arc<dyn SurfaceBridgeTransport>,
+        ));
+        kernel.attach_desktop_port(port as Arc<dyn ScopedDesktopPort>);
+
+        struct CaptureHostPlugin(Arc<std::sync::Mutex<Option<ScopedHostApi>>>);
+        #[async_trait::async_trait]
+        impl ZeroPrivilegePlugin for CaptureHostPlugin {
+            fn manifest(&self) -> agistack_runtime::PluginManifestV2 {
+                crate::OpenskyPlugin::build_manifest()
+            }
+            async fn activate(&self, host: &ScopedHostApi) -> agistack_runtime::RuntimeResult<()> {
+                *self.0.lock().unwrap() = Some(host.clone());
+                Ok(())
+            }
+        }
+
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let capture = Arc::new(CaptureHostPlugin(Arc::clone(&slot)));
+        let grants = capture.manifest().permissions.required.clone();
+        kernel
+            .mount_plugin(capture, None, Some(grants))
+            .await
+            .unwrap();
+        let host = slot.lock().unwrap().take().unwrap();
+        let state = Arc::new(OpenskyState::new(host.clone(), None));
+        let principal = PrincipalContext::local_desktop();
+
+        // 1. Exact ID must take precedence over another workflow whose name equals that ID.
+        let first = create_workflow(&host, &principal.tenant_id, mk_wf("foo", "wait 1"))
+            .await
+            .unwrap();
+        assert_eq!(first.id, "foo");
+        update_workflow(&host, &principal.tenant_id, &first.id, mk_rename("z"))
+            .await
+            .unwrap();
+        let second = create_workflow(
+            &host,
+            &principal.tenant_id,
+            mk_wf("foo", "click NonExistentButton"),
+        )
+        .await
+        .unwrap();
+        assert_ne!(second.id, "foo");
+
+        let cmd_req = |text: &str| OpenskyCommandRequest {
+            text: text.into(),
+            locale: Some("en".into()),
+            source: Some("bar".into()),
+            session_id: None,
+            display_id: None,
+            window_only: None,
+        };
+        let exact_id_resp =
+            crate::commands::execute_command(&state, &principal, cmd_req("/workflow foo"))
+                .await
+                .expect("exact ID 'foo' must win over workflow named 'foo'");
+        assert!(exact_id_resp.message.contains("Workflow 'z' executed"));
+
+        // 2. Ambiguous duplicate names with no exact ID match must fail closed (HTTP 409).
+        for slug in ["alpha", "beta"] {
+            let wf = create_workflow(&host, &principal.tenant_id, mk_wf(slug, "wait 1"))
+                .await
+                .unwrap();
+            update_workflow(&host, &principal.tenant_id, &wf.id, mk_rename("DailySync"))
+                .await
+                .unwrap();
+        }
+        let dup_err =
+            crate::commands::execute_command(&state, &principal, cmd_req("/workflow DailySync"))
+                .await
+                .expect_err("duplicate workflow names must fail closed");
+        assert_eq!(dup_err.0, 409);
+        assert!(dup_err.1.contains("ambiguous_workflow_target"));
+
+        // 3. Unique name match still succeeds, and unknown target returns 404.
+        let unique_resp =
+            crate::commands::execute_command(&state, &principal, cmd_req("/workflow z"))
+                .await
+                .expect("unique name 'z' should resolve cleanly");
+        assert!(unique_resp.message.contains("Workflow 'z' executed"));
+
+        let missing_err =
+            crate::commands::execute_command(&state, &principal, cmd_req("/workflow missing"))
+                .await
+                .expect_err("unknown workflow must fail closed");
+        assert_eq!(missing_err.0, 404);
     }
 }

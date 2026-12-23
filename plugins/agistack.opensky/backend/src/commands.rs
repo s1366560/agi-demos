@@ -27,7 +27,7 @@ use crate::policy::{
     escape_hidden_chars, layout_numbered_badges, parse_protocol_command, ControlRect,
     LearningCommand, LocalCommand, MAX_NUMBERED_BADGES,
 };
-use crate::workflows::{find_saved_workflow, run_workflow};
+use crate::workflows::{find_saved_workflow, run_workflow, WorkflowError};
 
 fn empty_action(action: &str) -> DesktopActionDto {
     DesktopActionDto {
@@ -494,7 +494,12 @@ async fn execute_local_command(
         LocalCommand::RunWorkflow { target, variables } => {
             let wf = find_saved_workflow(state, principal, &target)
                 .await
-                .ok_or_else(|| (404, format!("workflow '{target}' not found")))?;
+                .map_err(|e| match &e {
+                    WorkflowError::NotFound(_) => (404, e.to_string()),
+                    WorkflowError::Execution(_) => (409, e.to_string()),
+                    WorkflowError::Invalid(_) => (400, e.to_string()),
+                    WorkflowError::Storage(_) => (500, e.to_string()),
+                })?;
             let run = run_workflow(
                 state,
                 principal,
