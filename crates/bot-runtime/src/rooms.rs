@@ -157,6 +157,7 @@ impl Account {
         // Any user message in the room clears stagnation pause, goal waiting_user, and resets streaks.
         self.clear_room_stagnation(room_id);
         self.clear_room_goal_waiting(room_id);
+        self.cancel_stale_room_goal_checks(room_id, None, true);
 
         if let Some(ref task) = m.reply_to {
             let old = self.jobs.remove(task).ok_or("unknown task")?;

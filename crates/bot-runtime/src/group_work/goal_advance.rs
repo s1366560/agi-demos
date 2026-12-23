@@ -151,6 +151,38 @@ impl Account {
         }
     }
 
+    pub(crate) fn cancel_stale_room_goal_checks(
+        &mut self,
+        room_id: &str,
+        exclude_task_id: Option<&str>,
+        unstarted_only: bool,
+    ) {
+        let conv = format!("room:{room_id}");
+        let stale: Vec<String> = self
+            .jobs
+            .values()
+            .filter(|other| {
+                other.room_goal_check
+                    && other.task.conversation_id == conv
+                    && Some(other.task.task_id.as_str()) != exclude_task_id
+                    && !other.task.state.terminal()
+                    && (!unstarted_only
+                        || (other.task.state == BotState::Accepted && other.fence.is_empty()))
+            })
+            .map(|other| other.task.task_id.clone())
+            .collect();
+        for tid in stale {
+            let before = self.events.len();
+            self.cancel(&tid);
+            for ev in &mut self.events[before..] {
+                if ev.task_id == tid && ev.kind == BotKind::Cancelled {
+                    ev.visible = Some(false);
+                    ev.audience = Some(BotAudience::Activity);
+                }
+            }
+        }
+    }
+
     pub(crate) fn enqueue_room_goal_check(&mut self, room_id: &str, auth: Value) -> bool {
         self.enqueue_room_goal_check_excluding(room_id, auth, None, 0)
     }

@@ -369,6 +369,8 @@ impl Runtime {
                 a.cancel_revoked();
                 if clearing_pause {
                     a.enqueue_room_goal_check(&room_id, caller.auth.clone());
+                } else if saved.idle_paused == Some(true) {
+                    a.cancel_stale_room_goal_checks(&room_id, None, true);
                 }
                 Ok(saved)
             })

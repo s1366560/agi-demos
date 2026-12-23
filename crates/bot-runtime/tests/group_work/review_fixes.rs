@@ -412,11 +412,6 @@ async fn unknown_room_tool_outcome_and_idle_paused_job_completion_do_not_spawn_g
     .await
     .unwrap();
 
-    let runner = tokio::spawn({
-        let rt = rt.clone();
-        async move { rt.serve().await }
-    });
-
     ports.push_llm(Ok(json!({
         "arguments": {
             "action": "tool",
@@ -429,6 +424,10 @@ async fn unknown_room_tool_outcome_and_idle_paused_job_completion_do_not_spawn_g
         .send(&c, msg(&room_conv, "Write out.txt now"))
         .await
         .unwrap();
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
     wait_task(&rt, &c.owner, &r_unknown.task_id, BotState::Unknown).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
@@ -493,11 +492,6 @@ async fn unknown_room_tool_outcome_and_idle_paused_job_completion_do_not_spawn_g
     .await
     .unwrap();
 
-    let runner2 = tokio::spawn({
-        let rt2 = rt2.clone();
-        async move { rt2.serve().await }
-    });
-
     let held_text = "@Coder work before pause";
     ports2.hold_request(held_text);
     ports2.push_llm(Ok(json!({
@@ -509,6 +503,10 @@ async fn unknown_room_tool_outcome_and_idle_paused_job_completion_do_not_spawn_g
         }
     })));
     let r_job = rt2.send(&c2, msg(&conv2, held_text)).await.unwrap();
+    let runner2 = tokio::spawn({
+        let rt2 = rt2.clone();
+        async move { rt2.serve().await }
+    });
     ports2.wait_hold_entered().await;
 
     // Pause the room while Coder's job is actively running, then release Coder to complete!

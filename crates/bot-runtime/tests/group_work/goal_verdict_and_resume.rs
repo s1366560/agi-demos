@@ -37,11 +37,6 @@ async fn goal_stagnation_continue_verdict_recovers_from_transient_check_failures
     .await
     .unwrap();
 
-    let runner = tokio::spawn({
-        let rt = rt.clone();
-        async move { rt.serve().await }
-    });
-
     // User turn -> Check #1 transient error -> Check #2 transient error ->
     // agent verdict inspects failed checks and chooses "continue" -> Check #3 completes goal!
     ports.push_llm(Ok(json!({
@@ -73,6 +68,10 @@ async fn goal_stagnation_continue_verdict_recovers_from_transient_check_failures
     })));
 
     rt.send(&c, msg(&room_conv, "Start work")).await.unwrap();
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
 
     wait_until(|| {
         let rt = rt.clone();
@@ -150,11 +149,6 @@ async fn goal_stagnation_unavailable_verdict_does_not_mark_waiting_user() {
     .await
     .unwrap();
 
-    let runner = tokio::spawn({
-        let rt = rt.clone();
-        async move { rt.serve().await }
-    });
-
     ports.push_llm(Ok(json!({
         "arguments": {"action": "answer", "text": "Kickoff", "verified": true, "verification": "ok"}
     })));
@@ -180,6 +174,10 @@ async fn goal_stagnation_unavailable_verdict_does_not_mark_waiting_user() {
     })));
 
     rt.send(&c, msg(&room_conv, "Begin")).await.unwrap();
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
 
     wait_until(|| {
         let rt = rt.clone();
@@ -372,10 +370,6 @@ async fn resuming_paused_idle_goal_enqueues_single_admin_check_without_duplicate
     .unwrap();
 
     // Part A: Pause while a member job is running; let it finish so the room is completely idle.
-    let runner = tokio::spawn({
-        let rt = rt.clone();
-        async move { rt.serve().await }
-    });
     ports.hold_request("@Coder finish draft");
     ports.push_llm(Ok(json!({
         "arguments": {"action": "answer", "text": "Draft ready", "verified": true, "verification": "ok"}
@@ -384,6 +378,10 @@ async fn resuming_paused_idle_goal_enqueues_single_admin_check_without_duplicate
         .send(&c, msg(&room_conv, "@Coder finish draft"))
         .await
         .unwrap();
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
     ports.wait_hold_entered().await;
 
     rt.mutate_room_goal(

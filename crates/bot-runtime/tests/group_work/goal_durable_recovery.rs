@@ -156,58 +156,23 @@ async fn room_stagnation_continue_verdict_enqueues_deferred_active_goal_check() 
         })
         .await;
     }
-    // Recreate and start an active goal without sending a room user message (keeping streak=2).
-    rt.mutate_room_goal(
-        &c,
-        BotGroupGoalCommand {
-            room_id: room.id.clone(),
-            action: "stop".into(),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    rt.mutate_room_goal(
-        &c,
-        BotGroupGoalCommand {
-            room_id: room.id.clone(),
-            action: "clear".into(),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    rt.mutate_room_goal(
-        &c,
-        BotGroupGoalCommand {
-            room_id: room.id.clone(),
-            action: "draft".into(),
-            title: Some("Goal During Relay 3".into()),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    rt.mutate_room_goal(
-        &c,
-        BotGroupGoalCommand {
-            room_id: room.id.clone(),
-            action: "start".into(),
-            acceptance: Some("Deferred check runs after continue verdict".into()),
-            stages: Some(vec![BotGoalStage {
-                title: "Verify".into(),
-                acceptance: "Done".into(),
-                ..Default::default()
-            }]),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-
-    // Ping #3 completes Worker in room -> streak hits 3 -> room stagnation review triggers ->
-    // on_room_goal_job_finished defers -> continue verdict clears review and enqueues deferred check!
+    // Hold Worker on Ping #3, resume goal while Worker is actively running (so resume enqueues
+    // zero duplicate check), then release Worker -> streak=3 trips room stagnation while goal is
+    // Active -> on_room_goal_job_finished defers -> continue verdict enqueues the deferred check!
+    ports.hold_request("Check status");
     rt.send(&c, msg(&admin_dm, "Ping room 3")).await.unwrap();
+    ports.wait_hold_entered().await;
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "resume".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    ports.hold_release.notify_waiters();
 
     wait_until(|| {
         let rt = rt.clone();
@@ -300,6 +265,7 @@ async fn restarted_worker_durably_recovers_pending_and_expired_in_flight_goal_re
             .unwrap()
             .expect("account persisted");
         let mut acct: Value = serde_json::from_str(&raw).unwrap();
+        acct["jobs"] = json!({});
         acct["room_goal_review"] = json!({
             room.id.clone(): {
                 "review_pending": pending,
@@ -456,6 +422,80 @@ async fn resuming_paused_room_restarts_eligible_active_goal_advancement() {
     )
     .await
     .unwrap();
+
+    wait_until(|| {
+        let rt = rt.clone();
+        let key = c.owner.clone();
+        let rid = room.id.clone();
+        Box::pin(async move {
+            let snap = rt.snapshot(&key, 0).await.unwrap();
+            snap.rooms
+                .iter()
+                .find(|r| r.id == rid)
+                .and_then(|r| r.goal.as_ref())
+                .is_some_and(|g| g.status == BotGoalStatus::Complete)
+        })
+    })
+    .await;
+
+    runner.abort();
+}
+
+#[tokio::test]
+async fn starting_draft_goal_in_idle_room_enqueues_admin_check_immediately() {
+    let ports = Arc::new(GroupWorkPorts::default());
+    let (_dir, rt) = new_runtime(ports.clone());
+    let c = caller();
+    let admin = define_bot(&rt, &c, "Lead", false).await;
+    let room = create_room(&rt, &c, "StartIdleRoom", &admin.id, vec![admin.id.clone()]).await;
+
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "draft".into(),
+            title: Some("Idle Start Goal".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "start".into(),
+            acceptance: Some("Started goal advances without extra message".into()),
+            stages: Some(vec![BotGoalStage {
+                title: "Execute".into(),
+                acceptance: "Verified".into(),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "room_action",
+            "text": "",
+            "room_action": {
+                "kind": "goal",
+                "op": "complete",
+                "summary": "Completed by Admin check enqueued on user start",
+                "evidence": "Start action enqueued Admin check"
+            }
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Done", "verified": true, "verification": "ok"}
+    })));
 
     wait_until(|| {
         let rt = rt.clone();

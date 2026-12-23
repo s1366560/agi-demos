@@ -70,11 +70,6 @@ async fn group_goal_rejects_empty_evidence_auto_advances_on_idle_and_sets_waitin
         .await
         .is_err());
 
-    let runner = tokio::spawn({
-        let rt = rt.clone();
-        async move { rt.serve().await }
-    });
-
     // Turn 0 (normal user turn): Coder replies without touching goal -> room becomes idle
     // -> triggers Admin check #1 (no progress -> stagnant = 1)
     // -> triggers Admin check #2 (no progress -> stagnant = 2 -> waiting_user = true, halts!).
@@ -113,6 +108,10 @@ async fn group_goal_rejects_empty_evidence_auto_advances_on_idle_and_sets_waitin
     rt.send(&c, msg(&room_conv, "@Coder inspect repo"))
         .await
         .unwrap();
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
 
     wait_until(|| {
         let rt = rt.clone();
@@ -379,6 +378,20 @@ async fn goal_completion_skips_main_bot_dm_summary_when_already_awaited_by_post_
                 }
             }));
         }
+        if prompt["request"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Goal auto-advance check")
+        {
+            return Ok(json!({
+                "arguments": {
+                    "action": "answer",
+                    "text": "[PASS]",
+                    "verified": true,
+                    "verification": "wait for dispatch"
+                }
+            }));
+        }
         let n = lead_step.fetch_add(1, Ordering::SeqCst);
         if n == 0 {
             return Ok(json!({
@@ -499,11 +512,6 @@ async fn goal_check_tool_execution_resets_stagnant_streak_and_idle_paused_suppre
     .await
     .unwrap();
 
-    let runner = tokio::spawn({
-        let rt = rt.clone();
-        async move { rt.serve().await }
-    });
-
     // Turn 0 (user): Admin answers -> idle -> Check #1 (stagnant=1)
     // -> Check #2 executes `read` tool then answers (resets stagnant=0!)
     // -> Check #3 (stagnant=1) -> Check #4 (stagnant=2 -> waiting_user = true!).
@@ -540,6 +548,10 @@ async fn goal_check_tool_execution_resets_stagnant_streak_and_idle_paused_suppre
     rt.send(&c, msg(&room_conv, "Begin inspecting"))
         .await
         .unwrap();
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
 
     wait_until(|| {
         let rt = rt.clone();

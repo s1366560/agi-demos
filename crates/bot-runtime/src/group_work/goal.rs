@@ -701,29 +701,16 @@ impl Account {
         self.tick();
 
         if matches!(action, "start" | "pause" | "stop" | "cancel" | "clear") {
-            let conv = format!("room:{room_id}");
             let current_id = current_job.map(|j| j.task.task_id.as_str());
-            let stale_checks: Vec<String> = self
-                .jobs
-                .values()
-                .filter(|other| {
-                    other.room_goal_check
-                        && other.task.conversation_id == conv
-                        && Some(other.task.task_id.as_str()) != current_id
-                        && !other.task.state.terminal()
-                })
-                .map(|other| other.task.task_id.clone())
-                .collect();
-            for tid in stale_checks {
-                self.cancel(&tid);
-            }
-        } else if actor.is_user() && action == "draft" {
+            self.cancel_stale_room_goal_checks(&room_id, current_id, false);
+        }
+        if actor.is_user() {
             if let Some(c) = caller {
-                self.enqueue_room_goal_draft_plan(&room_id, c.auth.clone());
-            }
-        } else if actor.is_user() && action == "resume" {
-            if let Some(c) = caller {
-                self.enqueue_room_goal_check(&room_id, c.auth.clone());
+                if action == "draft" {
+                    self.enqueue_room_goal_draft_plan(&room_id, c.auth.clone());
+                } else if matches!(action, "start" | "resume") {
+                    self.enqueue_room_goal_check(&room_id, c.auth.clone());
+                }
             }
         }
 
