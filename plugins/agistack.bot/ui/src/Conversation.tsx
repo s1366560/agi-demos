@@ -52,7 +52,7 @@ interface Props {
   reply: (task: BotTask) => void;
   edit: () => void;
   connections: () => void;
-  onGoalCommand?: (args?: string) => void;
+  onGoalCommand?: (args?: string) => boolean | void | Promise<boolean | void>;
   onSideCommand?: (args?: string) => void;
   onRoutineCommand?: (args?: string) => void;
   onNewPartCommand?: (args?: string) => void | Promise<unknown>;
@@ -100,8 +100,11 @@ export function Conversation({
   const [sharing, setSharing] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [newPartPending, setNewPartPending] = useState(false);
+  const [goalPending, setGoalPending] = useState(false);
   const [commandHint, setCommandHint] = useState('');
   const [caret, setCaret] = useState(() => draft.text.length);
+  const draftTextRef = useRef(draft.text);
+  draftTextRef.current = draft.text;
   const composerKeyRef = useRef<(event: KeyboardEvent<HTMLTextAreaElement>) => boolean>(() => false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -190,6 +193,25 @@ export function Conversation({
     }
   }
 
+  async function runGoalCommand(goalArgs: string, clearDraftOnSuccess: boolean) {
+    if (goalPending) return;
+    const submittedText = draftTextRef.current;
+    setGoalPending(true);
+    setCommandHint('');
+    try {
+      const outcome = await onGoalCommand?.(goalArgs);
+      if (!mountedRef.current || outcome === false) return;
+      if (clearDraftOnSuccess && draftTextRef.current === submittedText) {
+        setDraft({ text: '' });
+        setCaret(0);
+      }
+    } catch (err) {
+      if (mountedRef.current) setCommandHint(errorText(err, client.getLocale()));
+    } finally {
+      if (mountedRef.current) setGoalPending(false);
+    }
+  }
+
   const hasActiveAdmin = useMemo(
     () => Boolean(
       room?.host_id &&
@@ -230,10 +252,7 @@ export function Conversation({
         return;
       }
       const goalArgs = (goalMatch[1] ?? '').trim();
-      setCommandHint('');
-      setDraft({ text: '' });
-      setCaret(0);
-      onGoalCommand?.(goalArgs);
+      void runGoalCommand(goalArgs, true);
       return;
     }
     setCommandHint('');
@@ -289,7 +308,7 @@ export function Conversation({
     setCommandHint('');
     if (command === 'goal') {
       if (!room || !hasActiveAdmin) setCommandHint(bt('bot.goal.commandRequiresAdmin'));
-      else onGoalCommand?.('');
+      else void runGoalCommand('', false);
     } else if (command === 'side') {
       if (room) setCommandHint(bt('bot.side.roomRejected'));
       else onSideCommand?.('');

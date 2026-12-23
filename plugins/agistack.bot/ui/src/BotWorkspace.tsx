@@ -276,14 +276,14 @@ function Workspace({ sdk, host, visible = true }: WorkspaceProps) {
       setPendingSideAsk({ botId: entry.bot.id, question: trimmed, seq: ++sideAskSeqRef.current });
     }
   }
-  async function handleGoalCommand(args?: string) {
-    if (!room) return;
+  async function handleGoalCommand(args?: string): Promise<boolean> {
+    if (!room) return false;
     const hasActiveAdmin = Boolean(
       room.host_id &&
       room.members.includes(room.host_id) &&
       data?.bots.some(b => b.id === room.host_id && !b.archived && !b.disabled && !b.private),
     );
-    if (!hasActiveAdmin) return;
+    if (!hasActiveAdmin) return false;
     const trimmed = args?.trim();
     if (trimmed) {
       try {
@@ -298,15 +298,17 @@ function Workspace({ sdk, host, visible = true }: WorkspaceProps) {
         setDetail('');
         setGuide(true);
         if (drafted) setShowGoalSeq(n => n + 1);
+        return true;
       } catch (e) {
         client.setError(errorText(e, client.getLocale()));
+        return false;
       }
-      return;
     }
     setMode('details');
     setDetail('');
     setGuide(true);
     if (room.goal) setShowGoalSeq(n => n + 1);
+    return true;
   }
   function openSource(source: string) {
     if (!entries.some(item => item.key === source)) {

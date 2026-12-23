@@ -524,6 +524,70 @@ describe('BotWorkspace /goal slash command wiring', () => {
       objective: 'Ship v2',
     });
     expect(await screen.findAllByText('Ship v2')).not.toHaveLength(0);
+    expect(roomInput.value).toBe('');
     expect(sentMessages).toHaveLength(0);
+  });
+
+  it('preserves the /goal composer draft when /rooms/goal rejects and clears it only after success', async () => {
+    const { sdk } = createTestUiSdk('agistack.bot');
+    let goalAttempts = 0;
+    let currentRoom = { ...roomWithAdmin };
+    const snap = (): BotSnapshot => ({
+      revision: 1,
+      bots: [chief, coder],
+      rooms: [currentRoom],
+      tasks: [],
+      messages: [],
+    });
+
+    vi.spyOn(sdk.routes, 'fetch').mockImplementation(async (path, init) => {
+      if (path === '/snapshot' || path.startsWith('/events')) return snap();
+      if (path === '/rooms/goal') {
+        goalAttempts += 1;
+        if (goalAttempts === 1) {
+          throw Object.assign(new Error('conflict'), { status: 409 });
+        }
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const created: BotGroupGoal = {
+          id: 'goal-2',
+          title: String(body.title ?? ''),
+          objective: String(body.objective ?? ''),
+          acceptance: '',
+          constraints: [],
+          status: 'drafting',
+          stages: [],
+          current_stage: 0,
+          waiting_user: false,
+          created_at: 1700000000000,
+          updated_at: 1700000000000,
+        };
+        currentRoom = { ...currentRoom, goal: created };
+        return created;
+      }
+      if (path.startsWith('/history')) return [];
+      return [];
+    });
+
+    Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1200 });
+    render(
+      <RecoveryProvider value={emptyRecoveryStore()}>
+        <BotWorkspace sdk={sdk} host={{ onCloseView: vi.fn() }} />
+      </RecoveryProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Engineering' }));
+    const roomInput = (await screen.findByRole('textbox')) as HTMLTextAreaElement;
+    const draftCmd = '/goal Preserve this objective across failure';
+    fireEvent.change(roomInput, { target: { value: draftCmd, selectionStart: draftCmd.length } });
+    fireEvent.keyDown(roomInput, { key: 'Enter' });
+
+    await waitFor(() => expect(goalAttempts).toBe(1));
+    expect(await screen.findByRole('alert')).toBeVisible();
+    expect(roomInput.value).toBe(draftCmd);
+
+    // Retry succeeds -> clears the composer draft.
+    fireEvent.keyDown(roomInput, { key: 'Enter' });
+    await waitFor(() => expect(goalAttempts).toBe(2));
+    await waitFor(() => expect(roomInput.value).toBe(''));
   });
 });
