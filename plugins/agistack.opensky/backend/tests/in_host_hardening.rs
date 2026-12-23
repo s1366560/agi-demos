@@ -3,7 +3,7 @@
 mod support;
 
 use std::io::Cursor;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agistack_desktop_control::{
@@ -40,6 +40,9 @@ struct FaultyDesktopPort {
     drop_epoch: AtomicBool,
     drop_epoch_on_consent: AtomicBool,
     inject_password_control: AtomicBool,
+    capture_calls: AtomicUsize,
+    controls_calls: AtomicUsize,
+    foreground_calls: AtomicUsize,
 }
 
 impl FaultyDesktopPort {
@@ -51,6 +54,9 @@ impl FaultyDesktopPort {
             drop_epoch: AtomicBool::new(false),
             drop_epoch_on_consent: AtomicBool::new(false),
             inject_password_control: AtomicBool::new(false),
+            capture_calls: AtomicUsize::new(0),
+            controls_calls: AtomicUsize::new(0),
+            foreground_calls: AtomicUsize::new(0),
         }
     }
 }
@@ -100,6 +106,18 @@ impl ScopedDesktopPort for FaultyDesktopPort {
         scope: DesktopLeaseScope,
         request: DesktopInspectRequest,
     ) -> RuntimeResult<DesktopInspectResponse> {
+        match &request {
+            DesktopInspectRequest::CaptureFrame { .. } => {
+                self.capture_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            DesktopInspectRequest::ActiveControls { .. } => {
+                self.controls_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            DesktopInspectRequest::ForegroundIdentity => {
+                self.foreground_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            _ => {}
+        }
         if matches!(request, DesktopInspectRequest::CaptureFrame { .. })
             && self.fail_capture.load(Ordering::SeqCst)
         {
@@ -534,4 +552,119 @@ async fn clean_name_and_system_prompt_prevent_pii_leak_and_multiline_injection()
     assert!(!prompt.contains("tok987654"));
     // Untrusted `]` in role cannot break out of `[role]`.
     assert!(!prompt.contains("[button]"));
+}
+
+#[tokio::test]
+async fn agent_turn_does_not_capture_before_authorization_or_provider_check_and_respects_share_controls(
+) {
+    // Helper that mounts Opensky behind FaultyDesktopPort so every inspect call is counted.
+    async fn mount_spy_opensky(
+        initial_config: Option<Value>,
+        extra_grants: &[&str],
+    ) -> (HostKernel, Arc<FaultyDesktopPort>) {
+        let kernel = HostKernel::new("desktop");
+        kernel.attach_storage_port(Arc::new(InMemoryScopedStorage::new()));
+        let driver = Arc::new(FakeDesktopDriver::new());
+        driver.set_capture_frame(solid_png_frame(30, 60, 90));
+        driver.set_controls(vec![make_control("btn-1", "button", "Run", 50.0, 50.0)]);
+        let bridge = Arc::new(FakeSurfaceBridge::new());
+        let raw_port = Arc::new(DesktopControlPort::new(
+            Arc::new(DesktopHardwareArbiter::new()),
+            Arc::new(ConsentTokenRegistry::new()),
+            driver as Arc<dyn DesktopNativeDriver>,
+            bridge as Arc<dyn SurfaceBridgeTransport>,
+        ));
+        let spy = Arc::new(FaultyDesktopPort::new(raw_port));
+        kernel.attach_desktop_port(Arc::clone(&spy) as Arc<dyn ScopedDesktopPort>);
+
+        let factory = OpenskyFactory::new().with_image_store(Some(memory_image_store()));
+        let plugin = factory.build();
+        let mut grants = plugin.manifest().permissions.required.clone();
+        for g in extra_grants {
+            grants.push((*g).to_string());
+        }
+        kernel
+            .mount_plugin(plugin, initial_config, Some(grants))
+            .await
+            .expect("mount agistack.opensky");
+        (kernel, spy)
+    }
+
+    let nl_body = json!(OpenskyCommandRequest {
+        text: "Summarize this screen".into(),
+        locale: Some("en".into()),
+        source: Some("bar".into()),
+        session_id: None,
+        display_id: None,
+        window_only: None,
+    });
+
+    // 1. Optional `event:request:agent.command.send_message` NOT granted -> 403 and ZERO captures.
+    let (k_ungranted, spy_ungranted) = mount_spy_opensky(None, &[]).await;
+    let resp_403 = call_route(&k_ungranted, "POST", "/command", Some(nl_body.clone())).await;
+    assert_eq!(resp_403.status, 403);
+    assert_eq!(
+        spy_ungranted.capture_calls.load(Ordering::SeqCst),
+        0,
+        "must not capture screen when event:request:agent.command.send_message is ungranted"
+    );
+    assert_eq!(
+        spy_ungranted.controls_calls.load(Ordering::SeqCst),
+        0,
+        "must not inspect controls when event:request:agent.command.send_message is ungranted"
+    );
+    assert_eq!(
+        spy_ungranted.foreground_calls.load(Ordering::SeqCst),
+        0,
+        "must not inspect foreground window when agent turn is unauthorized"
+    );
+
+    // 2. Capability granted, but NO `capability:agent-runtime` provider mounted -> 503 and ZERO captures.
+    let (k_no_provider, spy_no_provider) =
+        mount_spy_opensky(None, &["event:request:agent.command.send_message"]).await;
+    let resp_503 = call_route(&k_no_provider, "POST", "/command", Some(nl_body.clone())).await;
+    assert_eq!(resp_503.status, 503);
+    assert_eq!(
+        spy_no_provider.capture_calls.load(Ordering::SeqCst),
+        0,
+        "must not capture screen when no agent-runtime provider is mounted"
+    );
+    assert_eq!(
+        spy_no_provider.controls_calls.load(Ordering::SeqCst),
+        0,
+        "must not inspect controls when no agent-runtime provider is mounted"
+    );
+    assert_eq!(
+        spy_no_provider.foreground_calls.load(Ordering::SeqCst),
+        0,
+        "must not inspect foreground window when no agent-runtime provider is mounted"
+    );
+
+    // 3. Granted + provider mounted + default `share_controls: false` -> captures screen once,
+    //    but NEVER scrapes accessibility controls.
+    let (k_ok, spy_ok) = mount_spy_opensky(
+        Some(json!({ "share_controls": false })),
+        &["event:request:agent.command.send_message"],
+    )
+    .await;
+    let sends = Arc::new(Mutex::new(Vec::<Value>::new()));
+    k_ok.mount_plugin(
+        Arc::new(MockAgentRuntime {
+            recorded_sends: Arc::clone(&sends),
+        }),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let resp_200 = call_route(&k_ok, "POST", "/command", Some(nl_body)).await;
+    assert_eq!(resp_200.status, 200);
+    assert_eq!(spy_ok.capture_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(spy_ok.foreground_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        spy_ok.controls_calls.load(Ordering::SeqCst),
+        0,
+        "must not query accessibility controls when share_controls is false"
+    );
+    assert_eq!(sends.lock().unwrap().len(), 1);
 }

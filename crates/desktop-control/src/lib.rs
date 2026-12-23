@@ -18,7 +18,7 @@ pub mod driver_macos;
 pub mod driver_windows;
 #[cfg(target_os = "linux")]
 pub mod driver_wlroots_experimental;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub mod driver_x11;
 #[cfg(target_os = "linux")]
 pub mod linux_detect;

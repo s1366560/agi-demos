@@ -9,7 +9,7 @@ use agistack_agent_runtime_contracts::{validate_session_id, TOPIC_AGENT_CMD_SEND
 use agistack_opensky_contracts::{
     OpenskyCommandRequest, OpenskyCommandResponse, OpenskyStreamEvent, TOOL_DESKTOP,
 };
-use agistack_runtime::PrincipalContext;
+use agistack_runtime::{PrincipalContext, RuntimeError};
 use serde_json::{json, Value};
 
 use crate::guard::verify::{
@@ -132,6 +132,24 @@ fn build_desktop_system_prompt(
     prompt
 }
 
+fn fail_agent_turn(
+    state: &OpenskyState,
+    principal: &PrincipalContext,
+    status: u16,
+    msg: String,
+) -> (u16, String) {
+    state.set_activity(false, "trouble");
+    state.emit_sse_for_tenant(
+        &principal.tenant_id,
+        OpenskyStreamEvent::Error {
+            code: "AGENT_UNAVAILABLE".into(),
+            message: msg.clone(),
+        },
+    );
+    state.broadcast_status_for_tenant(&principal.tenant_id);
+    (status, msg)
+}
+
 /// Dispatches a non-local Floating Bar command to `agistack.agent-runtime`
 /// strictly narrowed to the `desktop` tool with an inline screenshot attachment.
 pub async fn run_floating_bar_agent_turn(
@@ -156,6 +174,29 @@ pub async fn run_floating_bar_agent_turn(
         return Err((
             400,
             "window_lock_violation: window_only mode is active but no window is locked".into(),
+        ));
+    }
+
+    // Fail closed BEFORE capturing any screen pixels, foreground metadata, or
+    // accessibility controls when agent-turn delegation is unauthorized or absent.
+    let send_capability = format!("event:request:{TOPIC_AGENT_CMD_SEND}");
+    if let Err(err) = host.require_capability(&principal.tenant_id, &send_capability) {
+        return Err(fail_agent_turn(
+            state,
+            principal,
+            403,
+            format!("permission_denied: {err}"),
+        ));
+    }
+    if host
+        .providers_for_capability("capability:agent-runtime")
+        .is_empty()
+    {
+        return Err(fail_agent_turn(
+            state,
+            principal,
+            503,
+            "agent_runtime_unavailable: no active agent-runtime provider".into(),
         ));
     }
 
@@ -187,11 +228,15 @@ pub async fn run_floating_bar_agent_turn(
         }));
     }
 
-    let raw_controls = query_active_controls(host, principal, locked_window_id.clone())
-        .await
-        .unwrap_or_default();
-    let issued_controls = state.issue_control_refs(raw_controls, locked_window_id);
-    let shared_controls = state.share_controls().then_some(issued_controls.as_slice());
+    let issued_controls = if state.share_controls() {
+        let raw_controls = query_active_controls(host, principal, locked_window_id.clone())
+            .await
+            .unwrap_or_default();
+        Some(state.issue_control_refs(raw_controls, locked_window_id))
+    } else {
+        None
+    };
+    let shared_controls = issued_controls.as_deref();
 
     let locale = req.locale.clone().unwrap_or_else(|| state.locale());
     let system_prompt = build_desktop_system_prompt(&locale, fg_title, fg_app, shared_controls);
@@ -246,17 +291,11 @@ pub async fn run_floating_bar_agent_turn(
             })
         }
         Err(err) => {
-            let msg = format!("agent_runtime_unavailable: {err}");
-            state.set_activity(false, "trouble");
-            state.emit_sse_for_tenant(
-                &principal.tenant_id,
-                OpenskyStreamEvent::Error {
-                    code: "AGENT_UNAVAILABLE".into(),
-                    message: msg.clone(),
-                },
-            );
-            state.broadcast_status_for_tenant(&principal.tenant_id);
-            Err((503, msg))
+            let (status, msg) = match err {
+                RuntimeError::PermissionDenied { .. } => (403, format!("permission_denied: {err}")),
+                other => (503, format!("agent_runtime_unavailable: {other}")),
+            };
+            Err(fail_agent_turn(state, principal, status, msg))
         }
     }
 }

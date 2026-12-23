@@ -618,28 +618,26 @@ impl DesktopNativeDriver for X11DesktopDriver {
         _max_width: Option<u32>,
         format: Option<&str>,
     ) -> Result<CapturedFrame, String> {
+        let locked_window_id = {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .locked_window_id
+                .clone()
+        };
+        let effective_window_id =
+            resolve_x11_capture_window(locked_window_id.as_deref(), window_id)?;
+        let args = build_x11_import_args(display_id, effective_window_id.as_deref(), format)?;
+
         if !Self::has_display() || !Path::new(IMPORT_BIN).is_file() {
             return Err("X11 screen capture helper unavailable".into());
         }
-        let target = match window_id {
-            Some(id) => {
-                let trimmed = id.trim();
-                if trimmed.is_empty()
-                    || trimmed.starts_with('-')
-                    || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric())
-                {
-                    return Err("invalid X11 window identifier".into());
-                }
-                trimmed
-            }
-            None => "root",
-        };
         let use_jpeg = matches!(
             format.map(str::to_ascii_lowercase).as_deref(),
             Some("jpeg" | "jpg")
         );
-        let out_arg = if use_jpeg { "jpeg:-" } else { "png:-" };
-        let bytes = Self::run_fixed_tool(IMPORT_BIN, &["-window", target, out_arg]).await?;
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let bytes = Self::run_fixed_tool(IMPORT_BIN, &arg_refs).await?;
         let img = image::load_from_memory(&bytes)
             .map_err(|e| format!("failed to decode captured X11 frame: {e}"))?;
         Ok(CapturedFrame {
@@ -648,7 +646,7 @@ impl DesktopNativeDriver for X11DesktopDriver {
             height: img.height(),
             data_base64: BASE64_STANDARD.encode(bytes),
             display_id: display_id.map(str::to_owned),
-            window_id: window_id.map(str::to_owned),
+            window_id: effective_window_id,
         })
     }
 
@@ -703,35 +701,94 @@ fn parse_xrandr_geometry(geom: &str) -> Option<(u32, u32, i32, i32)> {
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn x11_clipboard_ownership_correlation_and_capabilities_are_honest() {
-        let driver = X11DesktopDriver::new();
-        let caps = driver.capabilities().await.unwrap();
-        assert!(
-            !caps.accessibility_available,
-            "X11 driver must report accessibility_available = false until AT-SPI is wired"
-        );
-
-        // Recording ownership correlates iff live clipboard text still matches written text.
-        driver.record_clipboard_ownership("pasted payload", Some("marker-uuid-1"));
-        assert_eq!(
-            driver.resolve_clipboard_ownership(Some("pasted payload")),
-            Some("marker-uuid-1".into())
-        );
-
-        // Once user copies anything else, ownership returns None and is cleared permanently.
-        assert_eq!(
-            driver.resolve_clipboard_ownership(Some("user copied something else")),
-            None
-        );
-        assert_eq!(
-            driver.resolve_clipboard_ownership(Some("pasted payload")),
-            None,
-            "stale ownership must not be resurrected after mismatch"
-        );
+/// Resolves the effective capture window against any active window lock on X11.
+pub fn resolve_x11_capture_window(
+    locked_window_id: Option<&str>,
+    requested_window_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let locked = locked_window_id.map(str::trim).filter(|s| !s.is_empty());
+    let requested = match requested_window_id {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("invalid empty X11 window_id".into());
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+    match (locked, requested) {
+        (Some(lock_id), Some(req_id)) if req_id != lock_id => Err(format!(
+            "window_lock_violation: requested X11 capture window '{req_id}' does not match locked window '{lock_id}'"
+        )),
+        (Some(lock_id), _) => Ok(Some(lock_id.to_owned())),
+        (None, Some(req_id)) => Ok(Some(req_id.to_owned())),
+        (None, None) => Ok(None),
     }
 }
+
+fn canonicalize_x11_window_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return None;
+    }
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        if hex.is_empty() || hex.len() > 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let val = u64::from_str_radix(hex, 16).ok()?;
+        return (val > 0).then(|| format!("0x{val:x}"));
+    }
+    if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let val = trimmed.parse::<u64>().ok()?;
+    (val > 0).then(|| val.to_string())
+}
+
+/// Builds strict `/usr/bin/import` arguments honoring window and display scope.
+///
+/// - Positive numeric/hex X11 window IDs pass `-window <id>`.
+/// - Non-numeric window IDs (e.g. `"root"`, Electron source IDs) and any
+///   `display_id` without a window target fail closed so `DesktopControlPort`
+///   delegates to the scoped Electron capture bridge instead of capturing `root`.
+pub fn build_x11_import_args(
+    display_id: Option<&str>,
+    effective_window_id: Option<&str>,
+    format: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let use_jpeg = matches!(
+        format.map(str::to_ascii_lowercase).as_deref(),
+        Some("jpeg" | "jpg")
+    );
+    let out_arg = if use_jpeg { "jpeg:-" } else { "png:-" };
+
+    if let Some(raw_wid) = effective_window_id {
+        let Some(wid) = canonicalize_x11_window_id(raw_wid) else {
+            return Err(
+                "X11 native import requires numeric/hex window_id; delegate to scoped bridge"
+                    .into(),
+            );
+        };
+        return Ok(vec!["-window".into(), wid, out_arg.into()]);
+    }
+
+    if let Some(raw_did) = display_id {
+        if raw_did.trim().is_empty() {
+            return Err("invalid empty X11 display_id".into());
+        }
+        return Err(
+            "X11 native import cannot scope capture to display_id without a window target; delegate to scoped bridge"
+                .into(),
+        );
+    }
+
+    Ok(vec!["-window".into(), "root".into(), out_arg.into()])
+}
+
+#[cfg(test)]
+#[path = "driver_x11_tests.rs"]
+mod tests;
