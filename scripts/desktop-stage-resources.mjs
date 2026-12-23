@@ -122,6 +122,29 @@ export function buildElectronBuilderOverride({
     publish,
   };
   const trimmedPublisher = typeof windowsPublisherName === 'string' ? windowsPublisherName.trim() : '';
+  if (osSigned === true && (platform === 'darwin' || platform === 'win32')) {
+    override.forceCodeSigning = true;
+  }
+  if (platform === 'darwin') {
+    if (osSigned === true) {
+      override.mac = { strictVerify: true };
+      override.dmg = { sign: true };
+    } else {
+      // Explicitly opt into ad-hoc signing when Apple Developer ID credentials are absent
+      // so AGI Stack.app seals top-level Contents/_CodeSignature/CodeResources and nested
+      // binaries (including Contents/Resources/agistack-host) instead of skipping codesign.
+      // build-meta.json still records osSigned: false (Gatekeeper/notarization remain blocked
+      // until official Apple Developer ID + notarization credentials are configured).
+      override.mac = {
+        identity: '-',
+        hardenedRuntime: false,
+        timestamp: 'none',
+        notarize: false,
+        strictVerify: true,
+      };
+      override.dmg = { sign: false };
+    }
+  }
   if (platform === 'win32' && osSigned === true && trimmedPublisher) {
     // app-builder-lib@26.18.1 schema requires publisherName under win.signtoolOptions (rejects win.publisherName).
     override.win = { signtoolOptions: { publisherName: [trimmedPublisher] } };

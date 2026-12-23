@@ -433,6 +433,8 @@ test('Review Focus #4: verifyReleaseDirectory passes complete 6-arch stable & be
     expectedVersion: '0.3.0',
     requireAllArches: false,
   });
+  assert.equal(subOk.trustDomain, 'ed25519-update-manifest');
+  assert.equal(subOk.osSecurityPolicyChecked, false);
   assert.deepEqual(subOk.verifiedManifests, ['latest-linux.yml']);
 });
 
@@ -458,9 +460,36 @@ test('Review Focus #4: evaluateReleaseGates enforces all-or-nothing OS signing, 
   assert.equal(passRes.version, '0.3.0');
   assert.equal(passRes.channel, 'stable');
   assert.equal(passRes.osSigned, true);
+  assert.equal(passRes.manifestTrust.trustDomain, 'ed25519-update-manifest');
+  assert.equal(passRes.manifestTrust.signingKeyId, keyA.keyId);
+  assert.equal(passRes.osTrust.trustDomain, 'os-artifact-code-signing');
+  assert.equal(passRes.osTrust.normalOsSecurityReady, true);
+  assert.equal(passRes.osTrust.macosSigningMode, 'developer-id-notarized');
+  assert.equal(passRes.osTrust.windowsSigningMode, 'authenticode');
+  assert.deepEqual(passRes.osTrust.blockers, []);
   assert.equal(passRes.releaseOwner, 's1366560');
   assert.equal(passRes.releaseRepoName, 'agi-stack-releases');
   assert.deepEqual(passRes.errors, []);
+
+  // Unsigned beta dry-run separates manifestTrust from blocked osTrust with explicit credential blockers.
+  const unsignedBeta = evaluateReleaseGates({
+    ...validReal,
+    tagOrVersion: 'desktop-v0.3.0-beta.1',
+    packageVersion: '0.3.0-beta.1',
+    hasAppleSigning: false,
+    hasWindowsSigning: false,
+    requireOsSigning: false,
+    dryRun: false,
+  });
+  assert.equal(unsignedBeta.ok, true);
+  assert.equal(unsignedBeta.manifestTrust.ed25519Required, true);
+  assert.equal(unsignedBeta.osTrust.osSigned, false);
+  assert.equal(unsignedBeta.osTrust.normalOsSecurityReady, false);
+  assert.equal(unsignedBeta.osTrust.macosSigningMode, 'ad-hoc');
+  assert.equal(unsignedBeta.osTrust.windowsSigningMode, 'unsigned');
+  assert.equal(unsignedBeta.osTrust.blockers.length, 2);
+  assert.ok(unsignedBeta.osTrust.blockers.some((b) => /APPLE_CERT_B64/.test(b)));
+  assert.ok(unsignedBeta.osTrust.blockers.some((b) => /WIN_CSC_CERT_B64/.test(b)));
 
   // Infers beta channel for prerelease semver.
   const betaRes = evaluateReleaseGates({
