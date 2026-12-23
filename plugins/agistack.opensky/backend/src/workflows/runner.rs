@@ -34,6 +34,47 @@ fn control_matches_target(node: &RawControlNode, target: &str) -> bool {
     !t.is_empty() && (n == t || n.contains(&t))
 }
 
+fn resolve_unique_click_target(
+    controls: &[RawControlNode],
+    target: &str,
+) -> Result<usize, WorkflowError> {
+    let normalized = target.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Err(WorkflowError::Execution(format!(
+            "control_not_found: cannot click '{target}'"
+        )));
+    }
+
+    let exact_matches: Vec<usize> = controls
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, c)| (c.name.trim().to_lowercase() == normalized).then_some(idx))
+        .collect();
+
+    match exact_matches.as_slice() {
+        [only_idx] => Ok(*only_idx),
+        [] => {
+            let partial_count = controls
+                .iter()
+                .filter(|c| c.name.trim().to_lowercase().contains(&normalized))
+                .count();
+            if partial_count > 0 {
+                Err(WorkflowError::Execution(format!(
+                    "ambiguous_control_target: no exact match for '{target}' ({partial_count} partial candidate(s) found); specify an exact unique control name"
+                )))
+            } else {
+                Err(WorkflowError::Execution(format!(
+                    "control_not_found: cannot click '{target}'"
+                )))
+            }
+        }
+        many => Err(WorkflowError::Execution(format!(
+            "ambiguous_control_target: target '{target}' matched {} exact controls; disambiguate before clicking",
+            many.len()
+        ))),
+    }
+}
+
 fn control_satisfies_condition(node: &RawControlNode, condition: Option<&str>) -> bool {
     let Some(cond) = condition else {
         return true;
@@ -239,14 +280,7 @@ async fn execute_bound_steps(
                 let controls = query_active_controls(host, principal, locked_window_id.clone())
                     .await
                     .map_err(|e| WorkflowError::Execution(e.to_string()))?;
-                let matched_idx = controls
-                    .iter()
-                    .position(|c| control_matches_target(c, target))
-                    .ok_or_else(|| {
-                        WorkflowError::Execution(format!(
-                            "control_not_found: cannot click '{target}'"
-                        ))
-                    })?;
+                let matched_idx = resolve_unique_click_target(&controls, target)?;
                 let issued = state.issue_control_refs(controls, locked_window_id.clone());
                 let ctrl_ref = issued
                     .get(matched_idx)
@@ -441,5 +475,192 @@ mod tests {
         .await;
         assert!(cmd_err.is_err());
         assert_eq!(state.zoom_budget_entries(), 0);
+    }
+
+    #[tokio::test]
+    async fn workflow_click_requires_unique_exact_target_and_rejects_ambiguous_controls() {
+        use agistack_desktop_control::{ControlBounds, DesktopControlNode, FakeDesktopAction};
+        use serde_json::json;
+
+        let kernel = HostKernel::new("desktop");
+        kernel.attach_storage_port(Arc::new(InMemoryScopedStorage::new()));
+        let driver = Arc::new(FakeDesktopDriver::new());
+        let bridge = Arc::new(FakeSurfaceBridge::new());
+        bridge.set_handler(Arc::new(|method, _scope, _params| {
+            if method == "consent.request" {
+                return Ok(json!({ "approved": true }));
+            }
+            Ok(json!({ "ok": true }))
+        }));
+        let port = Arc::new(DesktopControlPort::new(
+            Arc::new(DesktopHardwareArbiter::new()),
+            Arc::new(ConsentTokenRegistry::new()),
+            Arc::clone(&driver) as Arc<dyn DesktopNativeDriver>,
+            Arc::clone(&bridge) as Arc<dyn SurfaceBridgeTransport>,
+        ));
+        kernel.attach_desktop_port(port as Arc<dyn ScopedDesktopPort>);
+
+        struct CaptureHostPlugin {
+            slot: Arc<std::sync::Mutex<Option<agistack_runtime::ScopedHostApi>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl ZeroPrivilegePlugin for CaptureHostPlugin {
+            fn manifest(&self) -> agistack_runtime::PluginManifestV2 {
+                crate::OpenskyPlugin::build_manifest()
+            }
+
+            async fn activate(
+                &self,
+                host: &agistack_runtime::ScopedHostApi,
+            ) -> agistack_runtime::RuntimeResult<()> {
+                *self.slot.lock().unwrap() = Some(host.clone());
+                Ok(())
+            }
+        }
+
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let capture = Arc::new(CaptureHostPlugin {
+            slot: Arc::clone(&slot),
+        });
+        let grants = capture.manifest().permissions.required.clone();
+        kernel
+            .mount_plugin(capture, None, Some(grants))
+            .await
+            .unwrap();
+        let host = slot.lock().unwrap().take().unwrap();
+        let state = OpenskyState::new(host.clone(), None);
+        let principal = PrincipalContext::local_desktop();
+
+        let mk = |id: &str, name: &str, x: f64| DesktopControlNode {
+            id: id.into(),
+            role: "button".into(),
+            name: name.into(),
+            value: None,
+            bounds: ControlBounds {
+                x,
+                y: 120.0,
+                width: 80.0,
+                height: 32.0,
+            },
+            enabled: true,
+            focused: false,
+            is_password: false,
+            actions: vec!["press".into()],
+        };
+
+        let wf = crate::workflows::create_workflow(
+            &host,
+            &principal.tenant_id,
+            crate::workflows::CreateWorkflowInput {
+                name: "click-save".into(),
+                description: "Click Save button".into(),
+                lines: Some(vec!["click Save".into()]),
+                steps: None,
+            },
+        )
+        .await
+        .expect("create workflow");
+
+        // 1. "Save As" appears BEFORE exact "Save" -> MUST click exact "Save", NEVER "Save As".
+        driver.set_controls(vec![
+            mk("btn-save-as", "Save As", 100.0),
+            mk("btn-save", "Save", 300.0),
+        ]);
+        let ok = run_workflow(
+            &state,
+            &principal,
+            &wf.id,
+            OpenskyWorkflowRunRequest::default(),
+        )
+        .await
+        .expect("unique exact 'Save' must succeed even when 'Save As' precedes it");
+        assert_eq!(ok.steps_executed, 1);
+        let actions_1 = driver.recorded_actions();
+        assert!(
+            actions_1.iter().any(|a| matches!(
+                a,
+                FakeDesktopAction::DirectInvoke { control_id, .. } if control_id == "btn-save"
+            )),
+            "expected DirectInvoke on exact 'btn-save', got {actions_1:?}"
+        );
+        assert!(
+            !actions_1.iter().any(|a| matches!(
+                a,
+                FakeDesktopAction::DirectInvoke { control_id, .. } if control_id == "btn-save-as"
+            )),
+            "must never click substring 'btn-save-as' when exact 'Save' exists; got {actions_1:?}"
+        );
+
+        // 2. Duplicate exact "Save" controls -> MUST fail closed with ambiguous_control_target.
+        let count_before_dup = driver.recorded_actions().len();
+        driver.set_controls(vec![
+            mk("btn-save-1", "Save", 100.0),
+            mk("btn-save-2", "save ", 300.0),
+        ]);
+        let dup_err = run_workflow(
+            &state,
+            &principal,
+            &wf.id,
+            OpenskyWorkflowRunRequest::default(),
+        )
+        .await
+        .expect_err("duplicate exact 'Save' controls must fail closed");
+        assert!(
+            dup_err.to_string().contains("ambiguous_control_target"),
+            "expected ambiguous_control_target error, got {dup_err}"
+        );
+        assert_eq!(
+            driver.recorded_actions().len(),
+            count_before_dup,
+            "ambiguous duplicate exact controls must not dispatch any click"
+        );
+
+        // 3. Multiple partial substring matches with no exact match -> MUST fail closed.
+        driver.set_controls(vec![
+            mk("btn-save-as", "Save As", 100.0),
+            mk("btn-save-draft", "Save Draft", 300.0),
+        ]);
+        let multi_sub_err = run_workflow(
+            &state,
+            &principal,
+            &wf.id,
+            OpenskyWorkflowRunRequest::default(),
+        )
+        .await
+        .expect_err("multiple substring matches without exact match must fail closed");
+        assert!(
+            multi_sub_err
+                .to_string()
+                .contains("ambiguous_control_target"),
+            "expected ambiguous_control_target error, got {multi_sub_err}"
+        );
+        assert_eq!(
+            driver.recorded_actions().len(),
+            count_before_dup,
+            "multiple partial controls must not dispatch any click"
+        );
+
+        // 4. Single partial substring match ("Save As" only) -> MUST fail closed (no silent guessing).
+        driver.set_controls(vec![mk("btn-save-as", "Save As", 100.0)]);
+        let single_sub_err = run_workflow(
+            &state,
+            &principal,
+            &wf.id,
+            OpenskyWorkflowRunRequest::default(),
+        )
+        .await
+        .expect_err("substring-only 'Save As' must not silently satisfy 'click Save'");
+        assert!(
+            single_sub_err
+                .to_string()
+                .contains("ambiguous_control_target"),
+            "expected ambiguous_control_target error, got {single_sub_err}"
+        );
+        assert_eq!(
+            driver.recorded_actions().len(),
+            count_before_dup,
+            "substring-only match must not dispatch any click"
+        );
     }
 }

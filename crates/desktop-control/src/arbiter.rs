@@ -24,6 +24,60 @@ pub struct DesktopHardwareArbiter {
     leases: StdMutex<HashMap<String, Vec<DesktopLeaseScope>>>,
 }
 
+/// Ensures `release_modifiers` always completes BEFORE releasing the shared
+/// physical-input mutex, even when the caller's future is dropped or aborted
+/// directly (for example via `JoinHandle::abort()` without an epoch bump).
+struct DropCleanupGuard<R, RFut>
+where
+    R: FnOnce() -> RFut + Send + 'static,
+    RFut: Future<Output = ()> + Send + 'static,
+{
+    state: Option<(OwnedMutexGuard<()>, R)>,
+}
+
+impl<R, RFut> DropCleanupGuard<R, RFut>
+where
+    R: FnOnce() -> RFut + Send + 'static,
+    RFut: Future<Output = ()> + Send + 'static,
+{
+    fn new(guard: OwnedMutexGuard<()>, release_modifiers: R) -> Self {
+        Self {
+            state: Some((guard, release_modifiers)),
+        }
+    }
+
+    async fn run_and_await(mut self) -> Option<OwnedMutexGuard<()>> {
+        let (guard, release_modifiers) = self.state.take()?;
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let handle = rt.spawn(async move {
+                release_modifiers().await;
+                guard
+            });
+            handle.await.ok()
+        } else {
+            release_modifiers().await;
+            Some(guard)
+        }
+    }
+}
+
+impl<R, RFut> Drop for DropCleanupGuard<R, RFut>
+where
+    R: FnOnce() -> RFut + Send + 'static,
+    RFut: Future<Output = ()> + Send + 'static,
+{
+    fn drop(&mut self) {
+        if let Some((guard, release_modifiers)) = self.state.take() {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    release_modifiers().await;
+                    drop(guard);
+                });
+            }
+        }
+    }
+}
+
 impl Default for DesktopHardwareArbiter {
     fn default() -> Self {
         Self::new()
@@ -141,7 +195,7 @@ impl DesktopHardwareArbiter {
 
     /// Acquires the physical input mutex with pre-lock epoch watching, executes `op`
     /// while racing against `DesktopEpoch` bumps, and always runs `release_modifiers`
-    /// in a `finally` cleanup path once execution begins.
+    /// in a drop-safe `finally` cleanup path before unlocking physical input.
     pub async fn run_with_epoch_guard<T, F, Fut, R, RFut>(
         &self,
         op: F,
@@ -150,8 +204,8 @@ impl DesktopHardwareArbiter {
     where
         F: FnOnce(u64) -> Fut,
         Fut: Future<Output = Result<T, String>>,
-        R: FnOnce() -> RFut,
-        RFut: Future<Output = ()>,
+        R: FnOnce() -> RFut + Send + 'static,
+        RFut: Future<Output = ()> + Send + 'static,
     {
         self.run_with_epoch_guard_and_post(op, release_modifiers, |val, epoch| (val, epoch))
             .await
@@ -172,11 +226,12 @@ impl DesktopHardwareArbiter {
     where
         F: FnOnce(u64) -> Fut,
         Fut: Future<Output = Result<T, String>>,
-        R: FnOnce() -> RFut,
-        RFut: Future<Output = ()>,
+        R: FnOnce() -> RFut + Send + 'static,
+        RFut: Future<Output = ()> + Send + 'static,
         P: FnOnce(T, u64) -> U,
     {
-        let (_guard, mut epoch_rx, start_epoch) = self.lock_physical_input_with_epoch().await?;
+        let (guard, mut epoch_rx, start_epoch) = self.lock_physical_input_with_epoch().await?;
+        let cleanup = DropCleanupGuard::new(guard, release_modifiers);
         let outcome = {
             let op_fut = op(start_epoch);
             tokio::pin!(op_fut);
@@ -197,13 +252,13 @@ impl DesktopHardwareArbiter {
                 }
             }
         };
-        release_modifiers().await;
+        let _guard = cleanup.run_and_await().await;
         outcome.map(|val| on_ok(val, start_epoch))
     }
 
     /// Executes chunked physical input with pre-lock epoch watching, checking
     /// `DesktopEpoch` before, during, and after every chunk, and always running
-    /// `release_modifiers` in a `finally` cleanup path once execution begins.
+    /// `release_modifiers` in a drop-safe `finally` cleanup path before unlocking.
     pub async fn run_chunked_with_epoch_guard<C, F, Fut, R, RFut>(
         &self,
         chunks: &[C],
@@ -213,10 +268,11 @@ impl DesktopHardwareArbiter {
     where
         F: FnMut(&C) -> Fut,
         Fut: Future<Output = Result<(), String>>,
-        R: FnOnce() -> RFut,
-        RFut: Future<Output = ()>,
+        R: FnOnce() -> RFut + Send + 'static,
+        RFut: Future<Output = ()> + Send + 'static,
     {
-        let (_guard, mut epoch_rx, start_epoch) = self.lock_physical_input_with_epoch().await?;
+        let (guard, mut epoch_rx, start_epoch) = self.lock_physical_input_with_epoch().await?;
+        let cleanup = DropCleanupGuard::new(guard, release_modifiers);
         let mut executed = 0usize;
         let mut outcome: Result<usize, String> = Ok(0);
 
@@ -254,8 +310,8 @@ impl DesktopHardwareArbiter {
             }
         }
 
-        // Unconditional `finally` cleanup releases any held modifiers.
-        release_modifiers().await;
+        // Unconditional drop-safe `finally` cleanup releases any held modifiers.
+        let _guard = cleanup.run_and_await().await;
         outcome
     }
 }
@@ -345,7 +401,7 @@ mod tests {
                             Ok(())
                         }
                     },
-                    || {
+                    move || {
                         let mods_ref = Arc::clone(&mods_ref);
                         async move {
                             mods_ref.lock().unwrap().clear();
@@ -450,5 +506,131 @@ mod tests {
         arbiter.revoke_plugin("agistack.opensky");
         assert!(arbiter.active_leases_for("agistack.opensky").is_empty());
         assert_eq!(arbiter.current_epoch(), epoch_before + 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn aborted_future_runs_release_modifiers_before_unlocking_physical_input() {
+        let arbiter = Arc::new(DesktopHardwareArbiter::new());
+        let op_entered = Arc::new(Notify::new());
+        let release_started = Arc::new(Notify::new());
+        let release_gate = Arc::new(Notify::new());
+        let release_finished = Arc::new(AtomicBool::new(false));
+
+        let a1 = Arc::clone(&arbiter);
+        let entered = Arc::clone(&op_entered);
+        let rel_started = Arc::clone(&release_started);
+        let rel_gate = Arc::clone(&release_gate);
+        let rel_done = Arc::clone(&release_finished);
+
+        let handle = tokio::spawn(async move {
+            a1.run_with_epoch_guard(
+                move |_epoch| async move {
+                    entered.notify_one();
+                    std::future::pending::<Result<(), String>>().await
+                },
+                move || async move {
+                    rel_started.notify_one();
+                    rel_gate.notified().await;
+                    rel_done.store(true, AtomicOrdering::SeqCst);
+                },
+            )
+            .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), op_entered.notified())
+            .await
+            .expect("op should enter guarded execution");
+
+        // Directly abort the task (matching voice_loop ToolCallCancellation),
+        // dropping the future without bumping DesktopEpoch.
+        handle.abort();
+        let join_err = handle.await.expect_err("task should be cancelled");
+        assert!(join_err.is_cancelled());
+
+        // Cleanup must STILL start even though the caller future was dropped.
+        tokio::time::timeout(Duration::from_secs(2), release_started.notified())
+            .await
+            .expect("dropping guarded future must still invoke release_modifiers");
+
+        // Physical input mutex MUST remain locked while cleanup is still running.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), arbiter.lock_physical_input())
+                .await
+                .is_err(),
+            "physical input mutex must not unlock before release_modifiers finishes"
+        );
+        assert!(!release_finished.load(AtomicOrdering::SeqCst));
+
+        // Let cleanup complete; next waiter may now acquire the mutex and must see cleanup finished.
+        release_gate.notify_one();
+        let _next_guard =
+            tokio::time::timeout(Duration::from_secs(2), arbiter.lock_physical_input())
+                .await
+                .expect("mutex must unlock promptly once release_modifiers completes");
+        assert!(
+            release_finished.load(AtomicOrdering::SeqCst),
+            "release_modifiers must have completed strictly before physical input unlocked"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn aborted_chunked_future_runs_release_modifiers_before_unlocking_physical_input() {
+        let arbiter = Arc::new(DesktopHardwareArbiter::new());
+        let chunk_entered = Arc::new(Notify::new());
+        let release_started = Arc::new(Notify::new());
+        let release_gate = Arc::new(Notify::new());
+        let release_finished = Arc::new(AtomicBool::new(false));
+
+        let a1 = Arc::clone(&arbiter);
+        let entered = Arc::clone(&chunk_entered);
+        let rel_started = Arc::clone(&release_started);
+        let rel_gate = Arc::clone(&release_gate);
+        let rel_done = Arc::clone(&release_finished);
+
+        let handle = tokio::spawn(async move {
+            let chunks = vec!["first", "second"];
+            a1.run_chunked_with_epoch_guard(
+                &chunks,
+                move |_chunk| {
+                    let entered = Arc::clone(&entered);
+                    async move {
+                        entered.notify_one();
+                        std::future::pending::<Result<(), String>>().await
+                    }
+                },
+                move || async move {
+                    rel_started.notify_one();
+                    rel_gate.notified().await;
+                    rel_done.store(true, AtomicOrdering::SeqCst);
+                },
+            )
+            .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), chunk_entered.notified())
+            .await
+            .expect("chunked op should enter first chunk");
+
+        handle.abort();
+        let join_err = handle.await.expect_err("chunked task should be cancelled");
+        assert!(join_err.is_cancelled());
+
+        tokio::time::timeout(Duration::from_secs(2), release_started.notified())
+            .await
+            .expect("dropping chunked guarded future must still invoke release_modifiers");
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), arbiter.lock_physical_input())
+                .await
+                .is_err(),
+            "physical input mutex must stay locked until chunked release_modifiers finishes"
+        );
+
+        release_gate.notify_one();
+        let _next_guard =
+            tokio::time::timeout(Duration::from_secs(2), arbiter.lock_physical_input())
+                .await
+                .expect("mutex must unlock once chunked cleanup completes");
+        assert!(release_finished.load(AtomicOrdering::SeqCst));
     }
 }
