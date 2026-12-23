@@ -85,11 +85,16 @@ function updateCargoLockVersions(content, updatesByPkgName) {
 
 function updateCuratedCatalogVersion(content, pluginId, nextVersion, relPath) {
   const escapedId = pluginId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(id:\\s*"${escapedId}"\\.into\\(\\)[\\s\\S]*?version:\\s*")([^"]+)("\\.into\\(\\))`);
-  if (!re.test(content)) {
+  const entryRe = new RegExp(`(id:\\s*"${escapedId}"\\.into\\(\\)[\\s\\S]*?version:\\s*")([^"]+)("\\.into\\(\\))`);
+  if (!entryRe.test(content)) {
     throw new Error(`Could not locate curated entry '${pluginId}' in ${relPath}`);
   }
-  return content.replace(re, `$1${nextVersion}$3`);
+  let out = content.replace(entryRe, `$1${nextVersion}$3`);
+  const manifestRe = new RegExp(`("id"\\s*:\\s*"${escapedId}"[\\s\\S]{0,200}?"version"\\s*:\\s*")([^"]+)(")`);
+  if (manifestRe.test(out)) {
+    out = out.replace(manifestRe, `$1${nextVersion}$3`);
+  }
+  return out;
 }
 
 function stageTransaction({ repoRoot, plan, inventory, planPath }) {

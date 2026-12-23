@@ -69,6 +69,7 @@ export function createMockMarketAdapter({
 } = {}) {
   const liveBaseline = structuredClone(initialBaseline ?? { schema_version: 1, trusted_publisher_key_id: trustedKeyId, packages: {} });
   const releases = new Map();
+  const simulatedDryRunReleases = new Map();
   let publishedInCurrentRun = 0;
 
   // Seed initial immutable releases from initialBaseline
@@ -246,16 +247,14 @@ export function createMockMarketAdapter({
         err.cancelled = reason.cancelled === true;
         throw err;
       }
-      if (releases.has(built.tag)) {
+      if (releases.has(built.tag) || (dryRun && simulatedDryRunReleases.has(built.tag))) {
         const err = new Error(`Refusing to overwrite immutable release '${built.tag}'`);
         err.code = 'BLOCK_IMMUTABILITY_VIOLATION';
         throw err;
       }
       publishedInCurrentRun += 1;
       stats.publishes.push({ tag: built.tag, plugin_id: built.plugin_id, version: built.version, dryRun });
-      if (dryRun) return { tag: built.tag, dry_run: true };
-
-      releases.set(built.tag, {
+      const record = {
         tag: built.tag,
         plugin_id: built.plugin_id,
         version: built.version,
@@ -265,7 +264,13 @@ export function createMockMarketAdapter({
         variant_digests: built.variant_digests,
         payload_digest: built.payload_digest,
         corrupted: false,
-      });
+      };
+      if (dryRun) {
+        simulatedDryRunReleases.set(built.tag, record);
+        return { tag: built.tag, dry_run: true };
+      }
+
+      releases.set(built.tag, record);
 
       const prev = liveBaseline.packages[built.plugin_id] ?? { kind: built.plugin_id.startsWith('agistack.') ? 'official' : 'curated', exported_versions: [] };
       const pre = isPrerelease(built.version);
@@ -294,8 +299,11 @@ export function createMockMarketAdapter({
         err.code = 'BLOCK_SIGNER_MISMATCH';
         throw err;
       }
+      const effectiveReleases = dryRun
+        ? new Map([...releases.entries(), ...simulatedDryRunReleases.entries()])
+        : releases;
       const packagesById = new Map();
-      for (const rel of releases.values()) {
+      for (const rel of effectiveReleases.values()) {
         if (rel.corrupted) {
           const err = new Error(`Corrupted release '${rel.tag}' cannot be indexed`);
           err.code = 'BLOCK_CORRUPTED_BASELINE';
@@ -308,6 +316,15 @@ export function createMockMarketAdapter({
           signer_key_id: rel.signer_key_id,
           sha256: rel.checksums_sha256,
         });
+      }
+      for (const item of plan.items ?? []) {
+        if (item.action !== 'publish' && item.action !== 'reuse') continue;
+        const versions = packagesById.get(item.plugin_id) ?? [];
+        if (!versions.some((v) => v.version === item.to_version)) {
+          const err = new Error(`Generated market index is missing expected ${item.plugin_id}@${item.to_version}`);
+          err.code = 'BLOCK_INDEX_VERIFY_FAILED';
+          throw err;
+        }
       }
       const indexDoc = {
         version: 1,

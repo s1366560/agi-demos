@@ -293,3 +293,33 @@ test('orchestrateReleasePr resolves existing Release PR branches in fresh clones
   assert.equal(rerun.pr.number, 1);
   assert.equal(prClient.listOpenReleasePrs().length, 1);
 });
+
+test('publish state machine dryRun validates newly simulated releases in generated index without mutating baseline store', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6' });
+  const baseline = fx.buildBaseline();
+  initGitWithBareRemote(t, fx.root);
+  const prClient = createInMemoryPrClient();
+
+  fx.write('plugins/agistack.agent-runtime/backend/src/lib.rs', 'pub fn run_agent() -> u32 { 66 }\n');
+  fx.writeChangeset('dry-index.json', {
+    schema_version: 1,
+    id: 'dry-index',
+    summary: 'Patch agent for dry-run index verification',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+  git(fx.root, ['add', '-A']);
+  git(fx.root, ['commit', '-m', 'feat: patch agent']);
+
+  const prRes = orchestrateReleasePr({ repoRoot: fx.root, baseBranch: 'main', remote: 'origin', liveBaseline: baseline, prClient });
+  assert.equal(prRes.action, 'CREATED_PR');
+  git(fx.root, ['merge', '--ff-only', prRes.branch]);
+
+  const dryMarket = createMockMarketAdapter({ initialBaseline: baseline, dryRun: true });
+  const receipt = runPublishStateMachine({ repoRoot: fx.root, adapter: dryMarket });
+  assert.equal(receipt.state, PUBLISH_STATE.COMPLETED);
+  assert.equal(receipt.dry_run, true);
+  // Real store remains untouched (dry-run), while generated dry-run index MUST include simulated 0.3.14
+  assert.equal(dryMarket.releases.has('plugin-agistack.agent-runtime-v0.3.14'), false);
+  const idxAgent = dryMarket.stats.lastIndex.packages.find((p) => p.id === 'agistack.agent-runtime');
+  assert.ok(idxAgent.versions.some((v) => v.version === '0.3.14'));
+});

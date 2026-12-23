@@ -273,6 +273,24 @@ test('applyReleasePlanTransaction rejects stale plans if consumed changesets wer
 
 test('explicit curated plugin bump passes verifyReleasePlan immediately after applyReleasePlanTransaction', (t) => {
   const fx = createSyntheticWorkspace(t);
+  fx.write('crates/plugins/src/builtin_catalog.rs', [
+    'fn json_tools_plugin() -> CuratedPluginEntry {',
+    '    let manifest_json = json!({',
+    '        "schema_version": "2.0",',
+    '        "id": "agistack-plugin-json-tools",',
+    '        "name": "JSON Tools",',
+    '        "version": "2.0.0",',
+    '    });',
+    '    CuratedPluginEntry {',
+    '        id: "agistack-plugin-json-tools".into(),',
+    '        name: "JSON Tools".into(),',
+    '        version: "2.0.0".into(),',
+    '        kind: PluginRuntimeKind::WasmJs,',
+    '        engine_range: "^0.2.0".into(),',
+    '        manifest_json,',
+    '    }',
+    '}',
+  ].join('\n'));
   fx.write('crates/ptc-wasm/src/lib.rs', 'pub fn engine() -> u32 { 1 }\n');
   const baseline = fx.buildBaseline();
 
@@ -290,6 +308,9 @@ test('explicit curated plugin bump passes verifyReleasePlan immediately after ap
   assert.equal(plan.items.find((i) => i.plugin_id === 'agistack-plugin-json-tools').to_version, '2.0.2');
 
   applyReleasePlanTransaction({ repoRoot: fx.root, plan, inventory });
+  const catalogAfter = readFileSync(path.join(fx.root, 'crates/plugins/src/builtin_catalog.rs'), 'utf8');
+  assert.match(catalogAfter, /"version": "2\.0\.2"/);
+  assert.match(catalogAfter, /version: "2\.0\.2"\.into\(\)/);
   const verified = verifyReleasePlan({ repoRoot: fx.root, liveBaseline: baseline });
   assert.equal(verified.valid, true, `Expected curated transaction to verify cleanly, got: ${JSON.stringify(verified.issues)}`);
   assert.equal(verified.status, 'VALID');

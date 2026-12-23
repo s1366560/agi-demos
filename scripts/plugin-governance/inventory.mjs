@@ -33,6 +33,14 @@ function extractCuratedPlugins(repoRoot) {
     if (!id || !version) continue;
     const kindMap = { WasmJs: 'wasm_js', WasmModule: 'wasm_module', Declarative: 'declarative', Mcp: 'mcp' };
     const exportedVersions = clones200To201 && version === '2.0.0' ? ['2.0.0', '2.0.1'] : [version];
+    const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const manifestVerMatch = new RegExp(`"id"\\s*:\\s*"${escapedId}"[\\s\\S]{0,200}?"version"\\s*:\\s*"([^"]+)"`).exec(src);
+    const versionParityErrors = [];
+    if (manifestVerMatch && manifestVerMatch[1] !== version) {
+      versionParityErrors.push(
+        `crates/plugins/src/builtin_catalog.rs manifest_json version '${manifestVerMatch[1]}' mismatches CuratedPluginEntry version '${version}' for ${id}`,
+      );
+    }
     entries.push({
       id,
       name,
@@ -55,7 +63,7 @@ function extractCuratedPlugins(repoRoot) {
       uiDependencies: [],
       contractsCargoVersion: null,
       contractsPkgVersion: null,
-      versionParityErrors: [],
+      versionParityErrors,
     });
   }
   entries.sort((a, b) => a.id.localeCompare(b.id));

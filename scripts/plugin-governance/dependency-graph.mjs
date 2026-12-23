@@ -248,10 +248,15 @@ function stripSelfVersion(relPath, content) {
     return content.replace(/"version"\s*:\s*"[^"]*"/, '"version": "<SELF_VERSION>"');
   }
   if (relPath === 'crates/plugins/src/builtin_catalog.rs') {
-    return content.replace(
-      /(CuratedPluginEntry\s*\{[\s\S]*?\bversion:\s*)"[^"]*"(\.into\(\))/g,
-      '$1"<CURATED_VERSION>"$2',
-    );
+    return content
+      .replace(
+        /(CuratedPluginEntry\s*\{[\s\S]*?\bversion:\s*)"[^"]*"(\.into\(\))/g,
+        '$1"<CURATED_VERSION>"$2',
+      )
+      .replace(
+        /("schema_version"\s*:\s*"[^"]*"\s*,\s*"id"\s*:\s*"[^"]*"[\s\S]{0,200}?"version"\s*:\s*)"[^"]*"/g,
+        '$1"<CURATED_VERSION>"',
+      );
   }
   return content;
 }
