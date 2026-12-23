@@ -138,9 +138,11 @@ impl Resources {
             })?;
         }
         #[cfg(feature = "bot")]
-        kernel.register_guest_adapter(agistack_bot::manifest(), || {
-            Arc::new(VersionedBotAdapter(agistack_bot::BotFactory::default()))
-        })?;
+        kernel.register_guest_adapter_with_contracts(
+            agistack_bot::manifest(),
+            bot_service_contracts(&self.runtime_profile),
+            || Arc::new(agistack_bot::BotFactory::default()),
+        )?;
         #[cfg(feature = "bot-acp")]
         kernel.register_guest_adapter(agistack_bot_acp::manifest(), || {
             Arc::new(agistack_bot_acp::shared_factory())
@@ -284,85 +286,83 @@ impl Resources {
     }
 }
 
-/// Host-side wrapper declaring the independent Bot service contract revisions
-/// supported by this Host binary without modifying the Bot `.wasm` guest.
+/// Build the independent Bot service contract revisions supported by this Host
+/// binary from declaration metadata alone (without touching the Bot `.wasm`
+/// guest or forcing the lazy runtime adapter loader).
 #[cfg(feature = "bot")]
-struct VersionedBotAdapter(agistack_bot::BotFactory);
-
-#[cfg(feature = "bot")]
-impl agistack_runtime::PluginFactory for VersionedBotAdapter {
-    fn manifest(&self) -> agistack_runtime::PluginManifestV2 {
-        self.0.manifest()
-    }
-
-    fn guest_contract(&self) -> agistack_runtime::PluginManifestV2 {
-        self.0.guest_contract()
-    }
-
-    fn legacy_guest_contract(
-        &self,
-        profile: &str,
-        version: &str,
-    ) -> Option<agistack_runtime::PluginManifestV2> {
-        self.0.legacy_guest_contract(profile, version)
-    }
-
-    fn supported_service_contracts(
-        &self,
-        profile: &str,
-    ) -> Vec<agistack_runtime::ServiceContractSpec> {
-        let mut specs = vec![agistack_runtime::ServiceContractSpec::from_manifest(
-            "bot",
-            "2.1.0",
-            self.0.manifest(),
-        )];
-        if let Some(v2_0) = self.0.legacy_guest_contract(profile, "0.3.7") {
-            specs.push(agistack_runtime::ServiceContractSpec::from_manifest(
-                "bot", "2.0.0", v2_0,
-            ));
+fn bot_service_contracts(profile: &str) -> Vec<agistack_runtime::ServiceContractSpec> {
+    use agistack_runtime::PluginFactory;
+    let factory = agistack_bot::BotFactory::default();
+    let mut specs = vec![agistack_runtime::ServiceContractSpec::from_manifest(
+        "bot",
+        "2.1.0",
+        agistack_bot::manifest(),
+    )];
+    for (contract_ver, sample_ver, legacy_vers) in [
+        (
+            "2.0.0",
+            "0.3.7",
+            &[
+                "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5", "0.3.6", "0.3.7",
+            ][..],
+        ),
+        ("1.1.0", "0.2.4", &["0.2.4"][..]),
+        ("1.0.0", "0.2.3", &["0.2.1", "0.2.2", "0.2.3"][..]),
+    ] {
+        if let Some(legacy) = factory.legacy_guest_contract(profile, sample_ver) {
+            specs.push(
+                agistack_runtime::ServiceContractSpec::from_manifest("bot", contract_ver, legacy)
+                    .with_legacy_versions(legacy_vers.iter().copied()),
+            );
         }
-        if let Some(v1_0) = self.0.legacy_guest_contract(profile, "0.2.4") {
-            specs.push(agistack_runtime::ServiceContractSpec::from_manifest(
-                "bot", "1.0.0", v1_0,
-            ));
-        }
-        specs
     }
-
-    fn build(&self) -> Arc<dyn agistack_runtime::ZeroPrivilegePlugin> {
-        self.0.build()
-    }
-
-    fn retains_policy(&self) -> bool {
-        self.0.retains_policy()
-    }
-
-    fn journal_retention(&self) -> Option<agistack_runtime::journal::JournalRetention> {
-        self.0.journal_retention()
-    }
-
-    fn policy_in_use(&self, artifact: &str) -> RuntimeResult<bool> {
-        self.0.policy_in_use(artifact)
-    }
+    specs
 }
 
 #[cfg(all(test, feature = "bot"))]
 mod bot_contract_tests {
     use super::*;
+    use agistack_runtime::PluginFactory;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
-    fn host_kernel_advertises_bot_210_200_and_100_contract_revisions() {
+    fn host_kernel_advertises_all_bot_contract_revisions_lazily() {
         let kernel = HostKernel::new("desktop");
+        let loads = Arc::new(AtomicUsize::new(0));
+        let loads_cb = loads.clone();
         kernel
-            .register_guest_adapter(agistack_bot::manifest(), || {
-                Arc::new(VersionedBotAdapter(agistack_bot::BotFactory::default()))
-            })
+            .register_guest_adapter_with_contracts(
+                agistack_bot::manifest(),
+                bot_service_contracts("desktop"),
+                move || {
+                    loads_cb.fetch_add(1, Ordering::SeqCst);
+                    Arc::new(agistack_bot::BotFactory::default())
+                },
+            )
             .unwrap();
         let summaries = kernel.service_contract_summaries();
         let versions: Vec<&str> = summaries["bot"]
             .iter()
             .map(|s| s.contract_version.as_str())
             .collect();
-        assert_eq!(versions, vec!["2.1.0", "2.0.0", "1.0.0"]);
+        assert_eq!(versions, vec!["2.1.0", "2.0.0", "1.1.0", "1.0.0"]);
+
+        // Undeclared pre-contract 0.3.7 passes, undeclared unknown 0.3.8 fails,
+        // and explicit service_contracts.bot = "^2.0.0" on 0.3.8 passes — all lazily.
+        let v037 = agistack_bot::BotFactory::default()
+            .legacy_guest_contract("desktop", "0.3.7")
+            .unwrap();
+        kernel.preflight_guest_service(&v037).unwrap();
+        let mut v038 = v037.clone();
+        v038.version = "0.3.8".into();
+        assert!(kernel.preflight_guest_service(&v038).is_err());
+        let mut explicit_20 = agistack_runtime::CompatibilityContracts::default();
+        explicit_20
+            .service_contracts
+            .insert("bot".into(), "^2.0.0".into());
+        kernel
+            .preflight_guest_service_with_contracts(&v038, &explicit_20)
+            .unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
     }
 }

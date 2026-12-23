@@ -187,6 +187,10 @@ pub struct ServiceContractSpec {
     pub fingerprint: String,
     pub parallel: bool,
     pub manifest: PluginManifestV2,
+    /// Optional exact pre-contract plugin base versions allowed when a legacy
+    /// package omits `compatibility.service_contracts`. Empty permits any
+    /// version whose canonical surface matches `manifest`.
+    pub legacy_versions: Vec<String>,
 }
 
 impl ServiceContractSpec {
@@ -205,7 +209,19 @@ impl ServiceContractSpec {
             fingerprint,
             parallel,
             manifest,
+            legacy_versions: Vec::new(),
         }
+    }
+
+    /// Restrict undeclared pre-contract fallback for this revision to exact
+    /// historical release base versions while leaving explicit
+    /// `compatibility.service_contracts` matching version-independent.
+    pub fn with_legacy_versions(
+        mut self,
+        versions: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.legacy_versions = versions.into_iter().map(Into::into).collect();
+        self
     }
 
     pub fn summary(&self) -> ServiceContractSummary {

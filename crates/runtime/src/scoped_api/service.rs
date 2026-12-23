@@ -430,10 +430,17 @@ impl HostKernel {
         }
         // Check eagerly declared supported service contract revisions lazily
         // before falling back to legacy native factory hooks.
+        let base_version = manifest
+            .version
+            .split(['-', '+'])
+            .next()
+            .unwrap_or_default();
         if manifest.id == binding.contract.id
             && manifest.runtime.kind == crate::PluginRuntimeKind::WasmModule
             && binding.supported_contracts.iter().any(|spec| {
                 spec.service == name
+                    && (spec.legacy_versions.is_empty()
+                        || spec.legacy_versions.iter().any(|v| v == base_version))
                     && (!manifest.runtime.parallel || spec.parallel)
                     && matches_contract(manifest, &spec.manifest)
             })
