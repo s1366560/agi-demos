@@ -376,6 +376,31 @@ pub fn validate_volume_mounts(
     Ok(normalized)
 }
 
+/// Enforce that a durable sandbox creation mounts at least one persistent external volume
+/// covering the normalized workspace `workdir` (exact mount match or enclosing parent path).
+pub fn ensure_durable_workdir_mount(
+    mounts: &[VolumeMountSpec],
+    workdir: &str,
+) -> SandboxProviderResult<()> {
+    let norm_workdir = validate_volume_mount_path(workdir).map_err(|e| {
+        SandboxProviderError::DurabilityViolation(format!(
+            "durable sandbox workdir '{workdir}' is invalid: {e}"
+        ))
+    })?;
+    let covered = mounts.iter().any(|m| {
+        m.mount_path == norm_workdir
+            || norm_workdir
+                .strip_prefix(&m.mount_path)
+                .is_some_and(|rest| rest.starts_with('/'))
+    });
+    if !covered {
+        return Err(SandboxProviderError::DurabilityViolation(format!(
+            "durable sandbox creation requires a persistent external volume mounted at or above workdir '{norm_workdir}'"
+        )));
+    }
+    Ok(())
+}
+
 fn contains_forbidden_secret_key_in_json(val: &serde_json::Value) -> Option<&'static str> {
     match val {
         serde_json::Value::Object(map) => {

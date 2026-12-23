@@ -29,8 +29,9 @@ use crate::provider::{
     SandboxProviderCapabilities, SandboxProviderError, SandboxProviderResult, SandboxState,
 };
 use crate::provider_workspace::{
-    validate_volume_mounts, VmSnapshotCreateSpec, VmSnapshotInfo, VolumeAttachSpec,
-    VolumeContentUrl, VolumeContentUrlSpec, VolumeCreateSpec, VolumeInfo, VolumeMountSpec,
+    ensure_durable_workdir_mount, validate_volume_mounts, VmSnapshotCreateSpec, VmSnapshotInfo,
+    VolumeAttachSpec, VolumeContentUrl, VolumeContentUrlSpec, VolumeCreateSpec, VolumeInfo,
+    VolumeMountSpec,
 };
 
 const CONTROL_PLANE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -353,6 +354,10 @@ impl CloudSandboxProvider for CubeSandboxProvider {
     ) -> SandboxProviderResult<SandboxInstance> {
         let validated_mounts = validate_volume_mounts(&spec.volume_mounts)?;
         let cfg = self.config();
+        let workdir = spec.workdir.unwrap_or_else(|| cfg.default_workdir.clone());
+        if spec.require_durable_volume {
+            ensure_durable_workdir_mount(&validated_mounts, &workdir)?;
+        }
         let template_id = spec
             .template_id
             .filter(|s| !s.trim().is_empty())
@@ -444,7 +449,7 @@ impl CloudSandboxProvider for CubeSandboxProvider {
             session_id: spec.session_id,
             template_id: created.template_id.unwrap_or(template_id),
             state: SandboxState::Running,
-            workdir: spec.workdir.unwrap_or_else(|| cfg.default_workdir.clone()),
+            workdir,
             access_token: created.envd_access_token,
             endpoint: Some(envd_base),
             created_at_ms: now,

@@ -202,15 +202,18 @@ pub async fn reconcile_workspace_attachments(
         }
     }
 
-    // Also attempt idempotent DELETE for `known_active_sandbox_id` if list lagged behind.
-    let mut destroyed_ids: Vec<String> = Vec::new();
+    // Always include non-empty `known_active_sandbox_id` in `to_destroy` even when omitted from
+    // the initial `GET /sandboxes` list (e.g. list lag), so its deletion is recorded in
+    // `destroyed_ids` and receives the same follow-up `GET /sandboxes` verification pass.
     if let Some(ref known_id) = req.known_active_sandbox_id {
-        if !known_id.trim().is_empty() && !to_destroy.contains(known_id) {
-            provider.destroy_sandbox(known_id).await?;
+        let trimmed = known_id.trim();
+        if !trimmed.is_empty() {
+            to_destroy.insert(trimmed.to_string());
         }
     }
 
     // Step 2: Terminate every matched sandbox; propagate any 5xx/Transport error Fail-Closed.
+    let mut destroyed_ids: Vec<String> = Vec::new();
     for id in &to_destroy {
         provider.destroy_sandbox(id).await?;
         destroyed_ids.push(id.clone());

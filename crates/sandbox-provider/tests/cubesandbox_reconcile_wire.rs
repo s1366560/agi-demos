@@ -6,23 +6,25 @@
 //!   no false-clear on deleting older known sandbox, automatic clear once late sandbox arrives & is deleted
 //! - Provider-enforced fencing (Condition B): immediate clear on empty list + late stale-epoch `409 Conflict`
 
+mod common;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use agistack_net_guard::{with_global_policy_async, GlobalNetworkPolicyConfig};
-use agistack_runtime::{SandboxFsOp, SandboxFsRequest};
 use agistack_sandbox_provider::{
     apply_workspace_create_metadata, generate_scoped_volume_id, reconcile_workspace_attachments,
-    CloudSandboxProvider, CubeSandboxConfig, CubeSandboxProvider, PendingCreateIntent,
-    ReconcileClearReason, SandboxCreateSpec, SandboxProviderError, SandboxProviderRegistry,
-    SandboxState, SessionSandboxConfig, SessionSandboxManager, VolumeCreateSpec, VolumeMountSpec,
-    WorkspaceReconcileOutcome, WorkspaceReconcileRequest, META_CREATE_INTENT_ID, META_LEASE_EPOCH,
+    CloudSandboxProvider, PendingCreateIntent, ReconcileClearReason, SandboxCreateSpec,
+    SandboxProviderError, SandboxProviderRegistry, SandboxState, SessionSandboxConfig,
+    SessionSandboxManager, VolumeCreateSpec, VolumeMountSpec, WorkspaceReconcileOutcome,
+    WorkspaceReconcileRequest, META_CREATE_INTENT_ID, META_LEASE_EPOCH,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use base64::Engine;
+use common::{fs_read_req, fs_write_req, make_cube_provider as make_provider};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
@@ -46,6 +48,8 @@ struct ReconcileWireState {
     fail_list_503: bool,
     fail_delete_503: bool,
     stuck_sandbox_ids: std::collections::HashSet<String>,
+    delayed_visible_sandbox: Option<MockSbx>,
+    list_calls: usize,
     fenced_volume_epochs: HashMap<String, i64>,
     delete_calls: usize,
     next_id: usize,
@@ -128,12 +132,18 @@ async fn h_delete_vol(
 }
 
 async fn h_list_sbx(State(st): State<Arc<Mutex<ReconcileWireState>>>) -> (StatusCode, Json<Value>) {
-    let g = st.lock().await;
+    let mut g = st.lock().await;
     if g.fail_list_503 {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "message": "cubeapi list unavailable" })),
         );
+    }
+    g.list_calls += 1;
+    if g.list_calls >= 2 {
+        if let Some(sbx) = g.delayed_visible_sandbox.take() {
+            g.sandboxes.insert(sbx.sandbox_id.clone(), sbx);
+        }
     }
     let items: Vec<Value> = g
         .sandboxes
@@ -301,43 +311,6 @@ async fn h_envd_write(
     }
 }
 
-fn fs_write_req(path: &str, content_b64: String) -> SandboxFsRequest {
-    SandboxFsRequest {
-        op: SandboxFsOp::WriteFile,
-        path: path.into(),
-        session_id: None,
-        sandbox_id: None,
-        provider: None,
-        content_base64: Some(content_b64),
-        recursive: false,
-    }
-}
-
-fn fs_read_req(path: &str) -> SandboxFsRequest {
-    SandboxFsRequest {
-        op: SandboxFsOp::ReadFile,
-        path: path.into(),
-        session_id: None,
-        sandbox_id: None,
-        provider: None,
-        content_base64: None,
-        recursive: false,
-    }
-}
-
-fn make_provider(api_url: String, port: u16) -> CubeSandboxProvider {
-    CubeSandboxProvider::new(CubeSandboxConfig {
-        api_url,
-        api_key: Some("cube-key".into()),
-        domain: "cube.local".into(),
-        proxy_node_ip: Some("127.0.0.1".into()),
-        proxy_port: port,
-        proxy_scheme: Some("http".into()),
-        ..Default::default()
-    })
-    .unwrap()
-}
-
 #[tokio::test]
 async fn ws_v2_a_cross_pod_warm_handoff_and_graceful_drain_preserves_sandbox() {
     with_global_policy_async(GlobalNetworkPolicyConfig::unrestricted(), || async {
@@ -380,6 +353,7 @@ async fn ws_v2_a_cross_pod_warm_handoff_and_graceful_drain_preserves_sandbox() {
             .unwrap();
 
         // Pod A manager gracefully detaches local leases without destroying remote MicroVMs.
+        // DurableVolume mode MUST reject sessions without a bound persistent volume mount!
         let reg = SandboxProviderRegistry::new();
         let mgr_a = SessionSandboxManager::new_durable(
             reg,
@@ -387,10 +361,34 @@ async fn ws_v2_a_cross_pod_warm_handoff_and_graceful_drain_preserves_sandbox() {
             SessionSandboxConfig::cloud_durable_cubesandbox(),
         )
         .unwrap();
-        let _ = mgr_a
+        assert!(matches!(
+            mgr_a
+                .ensure_session_sandbox("t1", "s-unbound", None, None)
+                .await,
+            Err(SandboxProviderError::DurabilityViolation(_))
+        ));
+        mgr_a
+            .bind_session_volume_mounts(
+                "t1",
+                "s-mgr",
+                vec![VolumeMountSpec {
+                    volume_id: vol_id.clone(),
+                    mount_path: "/workspace".into(),
+                    read_only: false,
+                }],
+            )
+            .unwrap();
+        let (_p, lease) = mgr_a
             .ensure_session_sandbox("t1", "s-mgr", None, None)
             .await
             .unwrap();
+        let mgr_sbx = pod_a_cube
+            .get_sandbox(&lease.sandbox_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(mgr_sbx.volume_mounts.len(), 1);
+        assert_eq!(mgr_sbx.volume_mounts[0].volume_id, vol_id);
         assert_eq!(mgr_a.list_leases(Some("t1")).len(), 1);
         let detached = mgr_a.detach_local_leases_only().await;
         assert_eq!(detached.len(), 1);
@@ -684,7 +682,7 @@ async fn ws_v2_de_delayed_create_after_empty_list_holds_reconciling_and_provider
                 started_at_ms: 2000,
             }),
             current_lease_epoch: 3,
-            ..req
+            ..req.clone()
         };
         let cleared_b = reconcile_workspace_attachments(&provider, &fenced_req)
             .await
@@ -723,6 +721,46 @@ async fn ws_v2_de_delayed_create_after_empty_list_holds_reconciling_and_provider
         );
         let conflict = provider.create_sandbox(stale_spec).await.unwrap_err();
         assert!(matches!(conflict, SandboxProviderError::Conflict(ref m) if m.contains("stale_lease_epoch")));
+
+        // 5. Unlisted `known_active_sandbox_id` omitted from initial GET /sandboxes MUST still
+        //    be recorded in `destroyed_ids` and trigger a follow-up GET /sandboxes verification!
+        {
+            let mut g = state.lock().await;
+            g.sandboxes.clear();
+            g.list_calls = 0;
+            g.delayed_visible_sandbox = Some(MockSbx {
+                sandbox_id: "sbx-lagging".into(),
+                template_id: "base".into(),
+                state: "running".into(),
+                mounts: vec![json!({ "name": vol_id, "path": "/workspace", "readOnly": false })],
+                metadata: BTreeMap::from([
+                    ("agistack_tenant".into(), "t1".into()),
+                    ("agistack_workspace_id".into(), "ws-delay".into()),
+                ]),
+                access_token: "tok-lag".into(),
+            });
+        }
+        let lag_out = reconcile_workspace_attachments(
+            &provider,
+            &WorkspaceReconcileRequest {
+                known_active_sandbox_id: Some("sbx-lagging".into()),
+                current_lease_epoch: 4,
+                pending_intent: None,
+                provider_enforced_fencing: false,
+                ..req
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            lag_out,
+            WorkspaceReconcileOutcome::HoldReconciling {
+                ref destroyed_sandbox_ids,
+                ref remaining_sandbox_ids,
+                ..
+            } if destroyed_sandbox_ids == &vec!["sbx-lagging".to_string()]
+                && remaining_sandbox_ids == &vec!["sbx-lagging".to_string()]
+        ));
     })
     .await;
 }

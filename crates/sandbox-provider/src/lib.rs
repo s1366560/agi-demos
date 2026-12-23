@@ -29,12 +29,12 @@ pub use provider::{
     SandboxProviderResult, SandboxState,
 };
 pub use provider_workspace::{
-    generate_scoped_volume_id, validate_vm_snapshot_name, validate_volume_id,
-    validate_volume_mount_path, validate_volume_private_data, volume_id_matches_scope,
-    RemotePersistenceStatus, VmSnapshotCreateSpec, VmSnapshotInfo, VmSnapshotMode,
-    VolumeAttachSpec, VolumeContentUrl, VolumeContentUrlSpec, VolumeCreateSpec, VolumeInfo,
-    VolumeMountSpec, WorkspacePersistenceMode, MAX_VM_SNAPSHOT_NAME_LEN, MAX_VOLUME_ID_LEN,
-    MAX_VOLUME_PRIVATE_DATA_BYTES,
+    ensure_durable_workdir_mount, generate_scoped_volume_id, validate_vm_snapshot_name,
+    validate_volume_id, validate_volume_mount_path, validate_volume_mounts,
+    validate_volume_private_data, volume_id_matches_scope, RemotePersistenceStatus,
+    VmSnapshotCreateSpec, VmSnapshotInfo, VmSnapshotMode, VolumeAttachSpec, VolumeContentUrl,
+    VolumeContentUrlSpec, VolumeCreateSpec, VolumeInfo, VolumeMountSpec, WorkspacePersistenceMode,
+    MAX_VM_SNAPSHOT_NAME_LEN, MAX_VOLUME_ID_LEN, MAX_VOLUME_PRIVATE_DATA_BYTES,
 };
 pub use session_manager::{
     BoundCloudSandboxHandle, DegradationCallback, DegradationEvent, SandboxFallbackStatus,

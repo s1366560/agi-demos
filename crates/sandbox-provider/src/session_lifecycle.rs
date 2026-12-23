@@ -12,12 +12,14 @@ use crate::provider::{
     now_ms, CloudSandboxProvider, SandboxCreateSpec, SandboxProviderError, SandboxProviderRegistry,
     SandboxProviderResult, SandboxState,
 };
-use crate::provider_workspace::WorkspacePersistenceMode;
+use crate::provider_workspace::{
+    validate_volume_mounts, VolumeMountSpec, WorkspacePersistenceMode,
+};
 use crate::session_fallback::{
     combine_dual_failure_error, is_degradable_error, EphemeralSandboxGuard, FallbackCircuitState,
     SessionSandboxConfig, SessionSandboxLease,
 };
-use crate::session_manager::SessionSandboxManager;
+use crate::session_manager::{CreateSpecParams, SessionSandboxManager};
 
 impl SessionSandboxManager {
     /// Construct a Cloud durable [`SessionSandboxManager`] locked to
@@ -42,6 +44,7 @@ impl SessionSandboxManager {
             active_provider: RwLock::new(initial_provider),
             config: RwLock::new(config),
             leases: RwLock::new(HashMap::new()),
+            session_volume_mounts: RwLock::new(HashMap::new()),
             session_locks: Mutex::new(HashMap::new()),
             circuit: RwLock::new(FallbackCircuitState::default()),
             on_degraded: RwLock::new(None),
@@ -115,6 +118,49 @@ impl SessionSandboxManager {
             )));
         }
         Ok(())
+    }
+
+    /// Bind persistent external volume mounts to `(tenant_id, session_id)` for subsequent
+    /// sandbox provisioning (required before provisioning under `DurableVolume` mode).
+    pub fn bind_session_volume_mounts(
+        &self,
+        tenant_id: &str,
+        session_id: &str,
+        mounts: Vec<VolumeMountSpec>,
+    ) -> SandboxProviderResult<()> {
+        if mounts.is_empty() {
+            return Err(SandboxProviderError::InvalidConfig(
+                "bind_session_volume_mounts requires at least one volume mount; use unbind_session_volume_mounts to clear".into(),
+            ));
+        }
+        let validated = validate_volume_mounts(&mounts)?;
+        let mut guard = self.session_volume_mounts.write().map_err(|_| {
+            SandboxProviderError::Execution("session_volume_mounts lock poisoned".into())
+        })?;
+        guard.insert((tenant_id.to_string(), session_id.to_string()), validated);
+        Ok(())
+    }
+
+    pub fn unbind_session_volume_mounts(
+        &self,
+        tenant_id: &str,
+        session_id: &str,
+    ) -> Option<Vec<VolumeMountSpec>> {
+        self.session_volume_mounts
+            .write()
+            .ok()
+            .and_then(|mut g| g.remove(&(tenant_id.to_string(), session_id.to_string())))
+    }
+
+    pub fn session_volume_mounts(&self, tenant_id: &str, session_id: &str) -> Vec<VolumeMountSpec> {
+        self.session_volume_mounts
+            .read()
+            .ok()
+            .and_then(|g| {
+                g.get(&(tenant_id.to_string(), session_id.to_string()))
+                    .cloned()
+            })
+            .unwrap_or_default()
     }
 
     pub fn list_leases(&self, tenant_id: Option<&str>) -> Vec<SessionSandboxLease> {
@@ -213,6 +259,9 @@ impl SessionSandboxManager {
                 }
             }
         }
+        if let Ok(mut mounts) = self.session_volume_mounts.write() {
+            mounts.clear();
+        }
         self.session_locks.lock().await.clear();
         destroyed
     }
@@ -225,6 +274,9 @@ impl SessionSandboxManager {
             .write()
             .map(|mut g| std::mem::take(&mut *g).into_values().collect())
             .unwrap_or_default();
+        if let Ok(mut mounts) = self.session_volume_mounts.write() {
+            mounts.clear();
+        }
         self.session_locks.lock().await.clear();
         drained
     }
@@ -288,10 +340,19 @@ impl SessionSandboxManager {
         req: SandboxExecRequest,
         cfg: &SessionSandboxConfig,
     ) -> SandboxProviderResult<SandboxExecResult> {
+        let require_durable = self.persistence_mode() == WorkspacePersistenceMode::DurableVolume;
+        let bound_mounts = effective_session
+            .as_deref()
+            .map(|sid| self.session_volume_mounts(tenant_id, sid))
+            .unwrap_or_default();
+        if require_durable && bound_mounts.is_empty() {
+            return Err(SandboxProviderError::DurabilityViolation(
+                "DurableVolume mode requires a persistent volume mount bound to the session before ephemeral execution".into(),
+            ));
+        }
+
         let ephemeral_session = effective_session
             .unwrap_or_else(|| format!("ephemeral-{}", uuid::Uuid::new_v4().simple()));
-
-        let require_durable = self.persistence_mode() == WorkspacePersistenceMode::DurableVolume;
 
         if req
             .provider
@@ -300,15 +361,16 @@ impl SessionSandboxManager {
         {
             let provider = self.resolve_provider(req.provider.as_deref())?;
             self.enforce_provider_durability(&provider)?;
-            let spec = Self::build_create_spec(
+            let spec = Self::build_create_spec(CreateSpecParams {
                 tenant_id,
-                &ephemeral_session,
-                req.template.as_deref(),
-                req.allow_network,
+                session_id: &ephemeral_session,
+                template_override: req.template.as_deref(),
+                allow_network: req.allow_network,
                 cfg,
-                false,
-                require_durable,
-            );
+                is_fallback: false,
+                require_durable_volume: require_durable,
+                volume_mounts: bound_mounts,
+            });
             return Self::exec_ephemeral_on(provider, spec, req).await;
         }
 
@@ -319,28 +381,30 @@ impl SessionSandboxManager {
 
         if self.should_fast_path_fallback(cfg) {
             if let Some(fb) = fallback {
-                let spec = Self::build_create_spec(
+                let spec = Self::build_create_spec(CreateSpecParams {
                     tenant_id,
-                    &ephemeral_session,
-                    req.template.as_deref(),
-                    req.allow_network,
+                    session_id: &ephemeral_session,
+                    template_override: req.template.as_deref(),
+                    allow_network: req.allow_network,
                     cfg,
-                    true,
-                    false,
-                );
+                    is_fallback: true,
+                    require_durable_volume: false,
+                    volume_mounts: Vec::new(),
+                });
                 return Self::exec_ephemeral_on(fb, spec, req).await;
             }
         }
 
-        let primary_spec = Self::build_create_spec(
+        let primary_spec = Self::build_create_spec(CreateSpecParams {
             tenant_id,
-            &ephemeral_session,
-            req.template.as_deref(),
-            req.allow_network,
+            session_id: &ephemeral_session,
+            template_override: req.template.as_deref(),
+            allow_network: req.allow_network,
             cfg,
-            false,
-            require_durable,
-        );
+            is_fallback: false,
+            require_durable_volume: require_durable,
+            volume_mounts: bound_mounts,
+        });
         match Self::exec_ephemeral_on(Arc::clone(&primary), primary_spec, req.clone()).await {
             Ok(out) => {
                 self.reset_circuit();
@@ -352,15 +416,16 @@ impl SessionSandboxManager {
                 };
                 let fallback_id = fb.provider_id().to_string();
                 self.trip_circuit(&primary_id, &fallback_id, primary_err.to_string());
-                let fb_spec = Self::build_create_spec(
+                let fb_spec = Self::build_create_spec(CreateSpecParams {
                     tenant_id,
-                    &ephemeral_session,
-                    req.template.as_deref(),
-                    req.allow_network,
+                    session_id: &ephemeral_session,
+                    template_override: req.template.as_deref(),
+                    allow_network: req.allow_network,
                     cfg,
-                    true,
-                    false,
-                );
+                    is_fallback: true,
+                    require_durable_volume: false,
+                    volume_mounts: Vec::new(),
+                });
                 Self::exec_ephemeral_on(fb, fb_spec, req)
                     .await
                     .map_err(|fb_err| {

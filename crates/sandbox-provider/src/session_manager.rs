@@ -13,7 +13,7 @@ use crate::provider::{
     now_ms, CloudSandboxProvider, ProviderHealth, SandboxCreateSpec, SandboxProviderCapabilities,
     SandboxProviderError, SandboxProviderRegistry, SandboxProviderResult, SandboxState,
 };
-use crate::provider_workspace::WorkspacePersistenceMode;
+use crate::provider_workspace::{VolumeMountSpec, WorkspacePersistenceMode};
 use crate::session_fallback::{
     combine_dual_failure_error, is_degradable_error, is_forbidden_fallback_id, FallbackCircuitState,
 };
@@ -25,6 +25,17 @@ pub use crate::session_fallback::{
 
 type SessionKey = (String, String);
 type SessionLockMap = Mutex<HashMap<SessionKey, Arc<Mutex<()>>>>;
+
+pub(crate) struct CreateSpecParams<'a> {
+    pub tenant_id: &'a str,
+    pub session_id: &'a str,
+    pub template_override: Option<&'a str>,
+    pub allow_network: bool,
+    pub cfg: &'a SessionSandboxConfig,
+    pub is_fallback: bool,
+    pub require_durable_volume: bool,
+    pub volume_mounts: Vec<VolumeMountSpec>,
+}
 
 struct MidSessionFallbackParams<'a> {
     key: &'a SessionKey,
@@ -43,6 +54,7 @@ pub struct SessionSandboxManager {
     pub(crate) active_provider: RwLock<Arc<dyn CloudSandboxProvider>>,
     pub(crate) config: RwLock<SessionSandboxConfig>,
     pub(crate) leases: RwLock<HashMap<SessionKey, SessionSandboxLease>>,
+    pub(crate) session_volume_mounts: RwLock<HashMap<SessionKey, Vec<VolumeMountSpec>>>,
     pub(crate) session_locks: SessionLockMap,
     pub(crate) circuit: RwLock<FallbackCircuitState>,
     pub(crate) on_degraded: RwLock<Option<DegradationCallback>>,
@@ -61,6 +73,7 @@ impl SessionSandboxManager {
             active_provider: RwLock::new(initial_provider),
             config: RwLock::new(config),
             leases: RwLock::new(HashMap::new()),
+            session_volume_mounts: RwLock::new(HashMap::new()),
             session_locks: Mutex::new(HashMap::new()),
             circuit: RwLock::new(FallbackCircuitState::default()),
             on_degraded: RwLock::new(None),
@@ -296,31 +309,25 @@ impl SessionSandboxManager {
         }
     }
 
-    pub(crate) fn build_create_spec(
-        tenant_id: &str,
-        session_id: &str,
-        template_override: Option<&str>,
-        allow_network: bool,
-        cfg: &SessionSandboxConfig,
-        is_fallback: bool,
-        require_durable_volume: bool,
-    ) -> SandboxCreateSpec {
+    pub(crate) fn build_create_spec(params: CreateSpecParams<'_>) -> SandboxCreateSpec {
         // CRITICAL: Never forward primary's `default_template_id` (e.g. CubeSandbox `"base"`)
         // to the fallback provider (e.g. Docker `"agistack/execd:latest"`).
-        let template_id = if is_fallback {
-            template_override.map(str::to_string)
+        let template_id = if params.is_fallback {
+            params.template_override.map(str::to_string)
         } else {
-            template_override
+            params
+                .template_override
                 .map(str::to_string)
-                .or_else(|| cfg.default_template_id.clone())
+                .or_else(|| params.cfg.default_template_id.clone())
         };
         SandboxCreateSpec {
-            tenant_id: tenant_id.to_string(),
-            session_id: session_id.to_string(),
+            tenant_id: params.tenant_id.to_string(),
+            session_id: params.session_id.to_string(),
             template_id,
-            timeout_secs: Some(cfg.idle_timeout_secs.max(60)),
-            allow_internet_access: allow_network || cfg.allow_internet_access,
-            require_durable_volume,
+            timeout_secs: Some(params.cfg.idle_timeout_secs.max(60)),
+            allow_internet_access: params.allow_network || params.cfg.allow_internet_access,
+            volume_mounts: params.volume_mounts,
+            require_durable_volume: params.require_durable_volume,
             ..Default::default()
         }
     }
@@ -346,6 +353,15 @@ impl SessionSandboxManager {
         cfg: &SessionSandboxConfig,
         is_fallback: bool,
     ) -> SandboxProviderResult<SessionSandboxLease> {
+        let require_durable = self.persistence_mode() == WorkspacePersistenceMode::DurableVolume;
+        let mounts = self.session_volume_mounts(&key.0, &key.1);
+        if require_durable && mounts.is_empty() {
+            return Err(SandboxProviderError::DurabilityViolation(format!(
+                "DurableVolume mode requires a persistent volume mount bound to session ({}, {})",
+                key.0, key.1
+            )));
+        }
+
         let existing = self.leases.read().ok().and_then(|g| g.get(key).cloned());
         if let Some(ref lease) = existing {
             if lease.provider_id == provider.provider_id() {
@@ -372,15 +388,16 @@ impl SessionSandboxManager {
             }
         }
 
-        let spec = Self::build_create_spec(
-            &key.0,
-            &key.1,
+        let spec = Self::build_create_spec(CreateSpecParams {
+            tenant_id: &key.0,
+            session_id: &key.1,
             template_override,
-            false,
+            allow_network: false,
             cfg,
             is_fallback,
-            self.persistence_mode() == WorkspacePersistenceMode::DurableVolume,
-        );
+            require_durable_volume: require_durable,
+            volume_mounts: mounts,
+        });
         let created = provider.create_sandbox(spec).await?;
         let lease = SessionSandboxLease::from(&created);
         let superseded = self

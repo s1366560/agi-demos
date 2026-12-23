@@ -10,12 +10,12 @@ use std::sync::Arc;
 use agistack_net_guard::{with_global_policy_async, GlobalNetworkPolicyConfig};
 use agistack_runtime::{SandboxExecRequest, SandboxFsOp, SandboxFsRequest};
 use agistack_sandbox_provider::{
-    generate_scoped_volume_id, validate_vm_snapshot_name, validate_volume_id,
-    validate_volume_mount_path, validate_volume_private_data, volume_id_matches_scope,
-    CloudSandboxProvider, CubeSandboxConfig, DockerCloudSandboxConfig, DockerCloudSandboxProvider,
-    MockCloudSandboxProvider, SandboxCreateSpec, SandboxProviderError, SandboxProviderRegistry,
-    SessionSandboxConfig, SessionSandboxManager, VolumeAttachSpec, VolumeContentUrlSpec,
-    VolumeCreateSpec, VolumeMountSpec, WorkspacePersistenceMode,
+    ensure_durable_workdir_mount, generate_scoped_volume_id, validate_vm_snapshot_name,
+    validate_volume_id, validate_volume_mount_path, validate_volume_private_data,
+    volume_id_matches_scope, CloudSandboxProvider, CubeSandboxConfig, DockerCloudSandboxConfig,
+    DockerCloudSandboxProvider, MockCloudSandboxProvider, SandboxCreateSpec, SandboxProviderError,
+    SandboxProviderRegistry, SessionSandboxConfig, SessionSandboxManager, VolumeAttachSpec,
+    VolumeContentUrlSpec, VolumeCreateSpec, VolumeMountSpec, WorkspacePersistenceMode,
 };
 use base64::Engine;
 
@@ -75,6 +75,41 @@ async fn ws_v1_volume_crud_mount_and_sandbox_recreate_persists_files() {
         assert!(matches!(
             dup_vol_err,
             SandboxProviderError::InvalidConfig(_)
+        ));
+
+        // Durable specs without a persistent volume mount covering workdir MUST fail closed
+        // before creating any rootfs-only MicroVM!
+        let missing_vol_err = provider
+            .create_sandbox(SandboxCreateSpec {
+                tenant_id: "tenant-alpha".into(),
+                session_id: "sess-no-vol".into(),
+                require_durable_volume: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            missing_vol_err,
+            SandboxProviderError::DurabilityViolation(_)
+        ));
+        let wrong_path_err = provider
+            .create_sandbox(SandboxCreateSpec {
+                tenant_id: "tenant-alpha".into(),
+                session_id: "sess-wrong-mount".into(),
+                workdir: Some("/workspace".into()),
+                volume_mounts: vec![VolumeMountSpec {
+                    volume_id: vol_id.clone(),
+                    mount_path: "/datasets".into(),
+                    read_only: true,
+                }],
+                require_durable_volume: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            wrong_path_err,
+            SandboxProviderError::DurabilityViolation(_)
         ));
 
         let sbx_a = provider
@@ -260,7 +295,20 @@ async fn ws_v4_anti_dind_downgrade_and_legacy_cubeapi_fail_closed() {
             SandboxProviderError::DurabilityViolation(_)
         ));
 
-        // Outage 503 returns Unavailable directly and NEVER touches fallback mock (both session & ephemeral).
+        // Outage 503 with bound durable volume returns Unavailable directly (never touches Docker).
+        // Unbound anonymous ephemeral exec in DurableVolume mode fails closed with DurabilityViolation.
+        let s1_vol = generate_scoped_volume_id("t1", "p-outage").unwrap();
+        manager
+            .bind_session_volume_mounts(
+                "t1",
+                "s1",
+                vec![VolumeMountSpec {
+                    volume_id: s1_vol,
+                    mount_path: "/workspace".into(),
+                    read_only: false,
+                }],
+            )
+            .unwrap();
         state.lock().await.outage_503 = true;
         let exec_err = manager
             .exec_for_session(
@@ -287,7 +335,10 @@ async fn ws_v4_anti_dind_downgrade_and_legacy_cubeapi_fail_closed() {
             )
             .await
             .unwrap_err();
-        assert!(matches!(eph_err, SandboxProviderError::Unavailable(_, _)));
+        assert!(matches!(
+            eph_err,
+            SandboxProviderError::DurabilityViolation(_)
+        ));
         assert!(!manager.fallback_status().degraded);
         assert!(fallback_mock.list_sandboxes(None).await.unwrap().is_empty());
 
@@ -433,6 +484,17 @@ fn ws_v5_tenant_scoped_volume_ids_redaction_and_private_data_validation() {
         validate_volume_mount_path("/workspace/").unwrap(),
         "/workspace"
     );
+    let ws_mount = vec![VolumeMountSpec {
+        volume_id: a1.clone(),
+        mount_path: "/workspace".into(),
+        read_only: false,
+    }];
+    assert!(ensure_durable_workdir_mount(&ws_mount, "/workspace").is_ok());
+    assert!(ensure_durable_workdir_mount(&ws_mount, "/workspace/repo").is_ok());
+    assert!(matches!(
+        ensure_durable_workdir_mount(&ws_mount, "/workspace2"),
+        Err(SandboxProviderError::DurabilityViolation(_))
+    ));
     for bad in [
         "/",
         "workspace",
