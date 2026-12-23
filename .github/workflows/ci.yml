@@ -63,7 +63,7 @@ jobs:
 
       - name: Detect changed, deleted and untracked TypeScript contracts
         run: |
-          changes=$(git status --porcelain --untracked-files=all -- apps/web/src/generated packages/plugin-contracts/src/generated 'plugins/*/contracts/src/generated')
+          changes=$(git status --porcelain --untracked-files=all -- apps/web/src/generated packages/plugin-contracts/src/generated packages/admin-contracts/src/generated 'plugins/*/contracts/src/generated')
           if [ -n "$changes" ]; then
             printf '%s\n' "$changes"
             exit 1

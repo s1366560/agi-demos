@@ -443,7 +443,10 @@ function checkApiZeroCoreDep(repoRoot) {
 // Check 3: generated-dto-parity (complements `make check-export-ts` 2-pass Rust export check)
 function checkGeneratedDtoParity(repoRoot) {
   const failures = [];
-  const genDirs = [path.join(repoRoot, 'packages/plugin-contracts/src/generated')];
+  const genDirs = [
+    path.join(repoRoot, 'packages/plugin-contracts/src/generated'),
+    path.join(repoRoot, 'packages/admin-contracts/src/generated'),
+  ];
   const pluginsRoot = path.join(repoRoot, 'plugins');
   if (fs.existsSync(pluginsRoot)) {
     for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
