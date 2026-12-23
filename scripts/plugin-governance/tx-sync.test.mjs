@@ -269,6 +269,27 @@ test('applyReleasePlanTransaction rejects stale plans if consumed changesets wer
     /unconsumed|stale/i,
   );
   assert.equal(existsSync(path.join(fx.root, 'market/release-plan.json')), false);
+
+  // 3) Removing extra.json, then mutating plugin source after plan generation MUST reject with stale content_digest
+  //    without deleting req.json or mutating manifests
+  fx.write('plugins/agistack.agent-runtime/backend/src/lib.rs', 'pub fn run_agent() -> u32 { 888 }\n');
+  const fxDrift = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6' });
+  const baseDrift = fxDrift.buildBaseline();
+  fxDrift.write('plugins/agistack.agent-runtime/backend/src/lib.rs', 'pub fn run_agent() -> u32 { 10 }\n');
+  fxDrift.writeChangeset('req-drift.json', {
+    schema_version: 1,
+    id: 'req-drift',
+    summary: 'Patch agent',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+  const { inventory: invDrift, plan: planDrift } = planWorkspace(fxDrift.root, baseDrift);
+  fxDrift.write('plugins/agistack.agent-runtime/backend/src/lib.rs', 'pub fn run_agent() -> u32 { 999 }\n');
+  assert.throws(
+    () => applyReleasePlanTransaction({ repoRoot: fxDrift.root, plan: planDrift, inventory: invDrift }),
+    /content_digest|drifted|stale/i,
+  );
+  assert.equal(existsSync(path.join(fxDrift.root, '.changesets/req-drift.json')), true);
+  assert.equal(existsSync(path.join(fxDrift.root, 'market/release-plan.json')), false);
 });
 
 test('explicit curated plugin bump passes verifyReleasePlan immediately after applyReleasePlanTransaction', (t) => {

@@ -6,6 +6,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { resolvePluginGraph } from './dependency-graph.mjs';
+import { loadWorkspaceInventory } from './inventory.mjs';
 import { isPrerelease, satisfiesRange } from './semver.mjs';
 import { computePlanSha256 } from './version-planner.mjs';
 
@@ -98,10 +100,31 @@ function updateCuratedCatalogVersion(content, pluginId, nextVersion, relPath) {
 }
 
 function stageTransaction({ repoRoot, plan, inventory, planPath }) {
+  const freshInventory = loadWorkspaceInventory(repoRoot);
+  const currentGraph = resolvePluginGraph(repoRoot, freshInventory);
+  const planItemIds = new Set(plan.items.map((item) => item.plugin_id));
+  for (const plugin of freshInventory.allPlugins) {
+    if (!planItemIds.has(plugin.id)) {
+      throw new Error(`Stale plan: workspace plugin '${plugin.id}' is missing from release plan (replan required)`);
+    }
+  }
+  for (const item of plan.items) {
+    const node = currentGraph.nodes.get(item.plugin_id);
+    if (!node) {
+      throw new Error(`Stale plan: planned plugin '${item.plugin_id}' no longer exists in workspace (replan required)`);
+    }
+    if (node.contentDigest !== item.content_digest) {
+      throw new Error(
+        `Stale plan: workspace content_digest for '${item.plugin_id}' drifted since plan generation (replan required)`,
+      );
+    }
+  }
+
   const writes = new Map();
   const deletes = new Set();
   const cargoLockUpdates = new Map();
   const plannedVersions = new Map(plan.items.map((item) => [item.plugin_id, item.to_version]));
+  const activeInventory = freshInventory ?? inventory;
 
   const readCurrent = (rel) => {
     if (writes.has(rel)) return writes.get(rel);
@@ -110,7 +133,7 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
 
   for (const item of plan.items) {
     if (item.action !== 'publish') continue;
-    const plugin = inventory.byId.get(item.plugin_id);
+    const plugin = activeInventory.byId.get(item.plugin_id);
     if (!plugin) throw new Error(`Plan references unknown workspace plugin '${item.plugin_id}'`);
 
     if (plugin.origin === 'curated') {
@@ -141,7 +164,7 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
   }
 
   // Re-verify every cross-plugin dependency range against planned target versions before writing
-  for (const plugin of inventory.officialPlugins) {
+  for (const plugin of activeInventory.officialPlugins) {
     for (const dep of plugin.dependencies) {
       const range = dep.version_range;
       if (!range) continue;
