@@ -72,7 +72,7 @@ impl Runtime {
                     return Ok(Some(receipt));
                 }
                 if cmd.action == "resume_room" {
-                    let room_id = a.resume_room(&cmd)?;
+                    let room_id = a.resume_room(&cmd, c.auth.clone())?;
                     if let Some(id) = op {
                         let receipt = BotReceipt {
                             message_id: id.into(),

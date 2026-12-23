@@ -6,6 +6,8 @@ mod permissions;
 mod post;
 mod stagnation;
 
+#[cfg(test)]
+pub(crate) use stagnation::StagnationOutcome;
 pub(crate) use stagnation::{RoomStagnation, StagnationReviewClaim};
 
 pub(crate) fn is_pass_reply(text: &str) -> bool {
@@ -486,7 +488,7 @@ impl Account {
         }
     }
 
-    pub(crate) fn resume_room(&mut self, cmd: &BotControl) -> Result<String> {
+    pub(crate) fn resume_room(&mut self, cmd: &BotControl, auth: Value) -> Result<String> {
         let raw = if !cmd.task_id.trim().is_empty() {
             cmd.task_id.trim()
         } else {
@@ -500,6 +502,7 @@ impl Account {
             return Err("unknown room".into());
         }
         self.clear_room_stagnation(room_id);
+        self.enqueue_room_goal_check(room_id, auth);
         self.tick();
         Ok(room_id.to_owned())
     }

@@ -367,6 +367,9 @@ impl Runtime {
                 a.tick();
                 a.cancel_removed_room_members(&room_id, &old_members, &new_members);
                 a.cancel_revoked();
+                if clearing_pause {
+                    a.enqueue_room_goal_check(&room_id, caller.auth.clone());
+                }
                 Ok(saved)
             })
             .await?;

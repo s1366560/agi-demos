@@ -40,6 +40,8 @@ pub(crate) struct RoomGoalReview {
     pub trigger_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_claim_id: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub review_auth: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -48,6 +50,7 @@ pub(crate) struct RoomGoalReview {
 
 pub(crate) struct GoalReviewClaim {
     pub(crate) auth: Value,
+    claim_id: String,
     epoch: u64,
     streak: u32,
     room_name: String,
@@ -163,6 +166,7 @@ impl Account {
                 rev.review_pending = false;
                 rev.review_in_flight = false;
                 rev.review_deadline = 0;
+                rev.review_claim_id = None;
             }
         };
         if self.has_active_room_job(room_id, None) {
@@ -200,8 +204,10 @@ impl Account {
         if expired_in_flight {
             rev.review_epoch = rev.review_epoch.saturating_add(1);
         }
+        let claim_id = id();
         rev.review_pending = false;
         rev.review_in_flight = true;
+        rev.review_claim_id = Some(claim_id.clone());
         rev.review_deadline = now_ms.saturating_add(GOAL_REVIEW_TIMEOUT_MS);
         let stage_title = goal
             .stages
@@ -210,6 +216,7 @@ impl Account {
             .unwrap_or_else(|| "current stage".into());
         Some(GoalReviewClaim {
             auth: rev.review_auth.clone(),
+            claim_id,
             epoch: rev.review_epoch,
             streak: rev.streak,
             room_name: room.name,
@@ -239,12 +246,16 @@ impl Account {
             self.push_usage(rec.clone());
         }
         let rev = self.room_goal_review.get_mut(room_id)?;
-        if rev.review_epoch != claim.epoch || !rev.review_in_flight {
+        if rev.review_epoch != claim.epoch
+            || !rev.review_in_flight
+            || rev.review_claim_id.as_deref() != Some(claim.claim_id.as_str())
+        {
             return None;
         }
         rev.review_in_flight = false;
         rev.review_pending = false;
         rev.review_deadline = 0;
+        rev.review_claim_id = None;
 
         let active_goal = self.rooms.get(room_id).is_some_and(|r| {
             !r.archived

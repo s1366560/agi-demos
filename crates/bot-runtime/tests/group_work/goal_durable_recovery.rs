@@ -381,3 +381,96 @@ async fn restarted_worker_durably_recovers_pending_and_expired_in_flight_goal_re
         runner.abort();
     }
 }
+
+#[tokio::test]
+async fn resuming_paused_room_restarts_eligible_active_goal_advancement() {
+    let ports = Arc::new(GroupWorkPorts::default());
+    let (_dir, rt) = new_runtime(ports.clone());
+    let c = caller();
+    let admin = define_bot(&rt, &c, "Lead", false).await;
+    let room = create_room(&rt, &c, "PausedRoomGoal", &admin.id, vec![admin.id.clone()]).await;
+
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "draft".into(),
+            title: Some("Resume Room Goal".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "start".into(),
+            acceptance: Some("Goal restarts on room resume".into()),
+            stages: Some(vec![BotGoalStage {
+                title: "Ship".into(),
+                acceptance: "Done".into(),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Pause room via idle_paused = Some(true) while room has zero active jobs.
+    let snap = rt.snapshot(&c.owner, 0).await.unwrap();
+    let mut paused = snap.rooms.into_iter().find(|r| r.id == room.id).unwrap();
+    paused.idle_paused = Some(true);
+    paused.idle_pause_reason = Some("Stagnation pause".into());
+    rt.save_room(&c, paused, false).await.unwrap();
+
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "room_action",
+            "text": "",
+            "room_action": {
+                "kind": "goal",
+                "op": "complete",
+                "summary": "Restarted and completed after resume_room",
+                "evidence": "Admin goal check scheduled by resume_room"
+            }
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Done", "verified": true, "verification": "ok"}
+    })));
+
+    // Clicking Resume in RoomPausedCard calls control(action="resume_room") -> must schedule Admin check!
+    rt.control(
+        &c,
+        BotControl {
+            task_id: format!("room:{}", room.id),
+            action: "resume_room".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    wait_until(|| {
+        let rt = rt.clone();
+        let key = c.owner.clone();
+        let rid = room.id.clone();
+        Box::pin(async move {
+            let snap = rt.snapshot(&key, 0).await.unwrap();
+            snap.rooms
+                .iter()
+                .find(|r| r.id == rid)
+                .and_then(|r| r.goal.as_ref())
+                .is_some_and(|g| g.status == BotGoalStatus::Complete)
+        })
+    })
+    .await;
+
+    runner.abort();
+}

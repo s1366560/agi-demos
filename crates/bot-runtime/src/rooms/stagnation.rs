@@ -46,6 +46,8 @@ pub(crate) struct RoomStagnation {
     pub trigger_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_claim_id: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub review_auth: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -54,6 +56,7 @@ pub(crate) struct RoomStagnation {
 
 pub(crate) struct StagnationReviewClaim {
     pub(crate) auth: Value,
+    claim_id: String,
     epoch: u64,
     streak: u32,
     room_name: String,
@@ -64,7 +67,7 @@ pub(crate) struct StagnationReviewClaim {
     trigger_request_id: Option<String>,
 }
 
-enum StagnationOutcome {
+pub(crate) enum StagnationOutcome {
     PauseRoom(String),
     Continue(String),
     Unavailable(String),
@@ -363,6 +366,7 @@ impl Account {
                 tracker.review_pending = false;
                 tracker.review_in_flight = false;
                 tracker.review_deadline = 0;
+                tracker.review_claim_id = None;
                 tracker.streak = 0;
             }
         };
@@ -388,8 +392,10 @@ impl Account {
         if expired_in_flight {
             tracker.review_epoch = tracker.review_epoch.saturating_add(1);
         }
+        let claim_id = id();
         tracker.review_pending = false;
         tracker.review_in_flight = true;
+        tracker.review_claim_id = Some(claim_id.clone());
         tracker.review_deadline = now_ms.saturating_add(STAGNATION_REVIEW_TIMEOUT_MS);
         let conv = format!("room:{room_id}");
         let active_jobs: Vec<Value> = self
@@ -408,6 +414,7 @@ impl Account {
             .collect();
         Some(StagnationReviewClaim {
             auth: tracker.review_auth.clone(),
+            claim_id,
             epoch: tracker.review_epoch,
             streak: tracker.streak,
             room_name: room.name,
@@ -419,7 +426,7 @@ impl Account {
         })
     }
 
-    fn apply_stagnation_verdict(
+    pub(crate) fn apply_stagnation_verdict(
         &mut self,
         room_id: &str,
         claim: &StagnationReviewClaim,
@@ -431,12 +438,16 @@ impl Account {
             self.push_usage(rec.clone());
         }
         let tracker = self.room_stagnation.get_mut(room_id)?;
-        if tracker.review_epoch != claim.epoch || !tracker.review_in_flight {
+        if tracker.review_epoch != claim.epoch
+            || !tracker.review_in_flight
+            || tracker.review_claim_id.as_deref() != Some(claim.claim_id.as_str())
+        {
             return None;
         }
         tracker.review_in_flight = false;
         tracker.review_pending = false;
         tracker.review_deadline = 0;
+        tracker.review_claim_id = None;
 
         let active_room = self
             .rooms
