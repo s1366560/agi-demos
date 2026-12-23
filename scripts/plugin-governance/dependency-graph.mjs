@@ -403,7 +403,8 @@ function resolveExternalLockSubgraph(
 function isVersionStrippableManifest(relPath) {
   return relPath.endsWith('/agistack-plugin.toml')
     || relPath.endsWith('/backend/Cargo.toml')
-    || relPath.endsWith('/ui/package.json');
+    || relPath.endsWith('/ui/package.json')
+    || relPath === 'crates/plugins/src/builtin_catalog.rs';
 }
 
 function stripSelfVersion(relPath, content) {
@@ -412,6 +413,17 @@ function stripSelfVersion(relPath, content) {
   }
   if (relPath.endsWith('/ui/package.json')) {
     return content.replace(/"version"\s*:\s*"[^"]*"/, '"version": "<SELF_VERSION>"');
+  }
+  if (relPath === 'crates/plugins/src/builtin_catalog.rs') {
+    return content
+      .replace(
+        /(CuratedPluginEntry\s*\{[\s\S]*?\bversion:\s*)"[^"]*"(\.into\(\))/g,
+        '$1"<CURATED_VERSION>"$2',
+      )
+      .replace(
+        /("schema_version"\s*:\s*"[^"]*"\s*,\s*"id"\s*:\s*"[^"]*"[\s\S]{0,200}?"version"\s*:\s*)"[^"]*"/g,
+        '$1"<CURATED_VERSION>"',
+      );
   }
   return content;
 }
@@ -570,10 +582,16 @@ export function resolvePluginGraph(repoRoot, inventory) {
       if (existsSync(path.join(root, rel))) depFiles.push(rel);
     }
 
+    const dependenciesHash = hashFileList(root, depFiles);
+    const dependenciesWithoutVersion = plugin.origin === 'curated'
+      ? hashFileList(root, depFiles, { stripVersion: true })
+      : dependenciesHash;
+
     const components = {
       own: hashFileList(root, ownFiles, { stripVersion: false }),
       ownWithoutVersion: hashFileList(root, ownFiles, { stripVersion: true }),
-      dependencies: hashFileList(root, depFiles),
+      dependencies: dependenciesHash,
+      dependenciesWithoutVersion,
       lockSubgraph: sha256Text(JSON.stringify(lockSubgraph)),
       uiLockSubgraph: sha256Text(JSON.stringify(uiLockSubgraph)),
       toolchain: sha256Text(JSON.stringify(inventory.toolchain)),
@@ -587,7 +605,7 @@ export function resolvePluginGraph(repoRoot, inventory) {
     }));
     const contentDigest = sha256Text(JSON.stringify({
       own: components.ownWithoutVersion,
-      dependencies: components.dependencies,
+      dependencies: components.dependenciesWithoutVersion,
       lockSubgraph: components.lockSubgraph,
       uiLockSubgraph: components.uiLockSubgraph,
       toolchain: components.toolchain,

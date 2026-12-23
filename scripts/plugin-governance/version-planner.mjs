@@ -24,6 +24,38 @@ function sha256(str) {
   return createHash('sha256').update(str).digest('hex');
 }
 
+export function computePlanSha256({ consumed_changesets = [], items = [], blockers = [] }) {
+  const canonicalPayload = {
+    schema_version: 1,
+    consumed_changesets: [...consumed_changesets].map((c) => ({
+      file: c.file,
+      id: c.id,
+      sha256: c.sha256,
+      summary: c.summary,
+    })),
+    items: [...items]
+      .sort((a, b) => a.plugin_id.localeCompare(b.plugin_id))
+      .map((item) => ({
+        plugin_id: item.plugin_id,
+        origin: item.origin,
+        action: item.action,
+        verdict: item.verdict,
+        from_version: item.from_version,
+        to_version: item.to_version,
+        bump_source: item.bump_source,
+        prerelease: item.prerelease,
+        content_digest: item.content_digest,
+        missing_variants: item.missing_variants ?? [],
+      })),
+    blockers: [...blockers].map((b) => ({
+      code: b.code,
+      plugin_id: b.plugin_id,
+      message: b.message,
+    })),
+  };
+  return sha256(JSON.stringify(canonicalPayload));
+}
+
 function resolveAggregatedBump(pluginChanges) {
   const active = pluginChanges.filter((c) => c.bump !== 'none');
   const graduates = active.filter((c) => c.bump === 'graduate');
@@ -321,24 +353,11 @@ export function buildReleasePlan({
   }));
 
   // Content-addressed hash excludes sourceSha and timestamps (AGENTS.md L12 compliant)
-  const canonicalPayload = {
-    schema_version: 1,
+  const planSha256 = computePlanSha256({
     consumed_changesets: consumedChangesets,
-    items: items.map((item) => ({
-      plugin_id: item.plugin_id,
-      origin: item.origin,
-      action: item.action,
-      verdict: item.verdict,
-      from_version: item.from_version,
-      to_version: item.to_version,
-      bump_source: item.bump_source,
-      prerelease: item.prerelease,
-      content_digest: item.content_digest,
-      missing_variants: item.missing_variants,
-    })),
-    blockers: blockers.map((b) => ({ code: b.code, plugin_id: b.plugin_id, message: b.message })),
-  };
-  const planSha256 = sha256(JSON.stringify(canonicalPayload));
+    items,
+    blockers,
+  });
   const publishCount = items.filter((i) => i.action === 'publish').length;
   const reuseCount = items.filter((i) => i.action === 'reuse').length;
   const pendingCount = items.filter((i) => i.action === 'pending_matrix_verify').length;

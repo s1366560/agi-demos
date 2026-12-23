@@ -3,7 +3,7 @@
 //   inventory | deps | snapshot-baseline | precheck | plan
 // Requires zero signing keys and performs zero repository or market mutations.
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDigestlessBaseline, buildSnapshotBaseline, loadBaseline } from './baseline.mjs';
@@ -11,7 +11,11 @@ import { loadChangesets } from './changesets.mjs';
 import { detectChanges } from './change-detector.mjs';
 import { affectedPluginsForFiles, resolvePluginGraph } from './dependency-graph.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
+import { createMockMarketAdapter } from './mock-market.mjs';
+import { verifyReleasePlan } from './plan-validator.mjs';
+import { PUBLISH_STATE, runPublishStateMachine } from './publish-state-machine.mjs';
 import { parseToml } from './toml.mjs';
+import { applyReleasePlanTransaction } from './tx-sync.mjs';
 import { buildReleasePlan, formatPlanMarkdown } from './version-planner.mjs';
 
 const USAGE = `Usage: node scripts/plugin-governance/cli.mjs <command> [options]
@@ -20,7 +24,10 @@ const USAGE = `Usage: node scripts/plugin-governance/cli.mjs <command> [options]
   snapshot-baseline [--root <dir>]
   precheck          [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--format json|markdown] [--strict-no-manual-bump]
   plan              [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--source-sha <sha>] [--format json|markdown]
-  (precheck/plan auto-load market/release-state.json if present; otherwise require --baseline, --base-ref, or --changed-files)`;
+  apply-plan        [--root <dir>] --plan <file> [--dry-run] [--write]
+  verify-plan       [--root <dir>] [--plan <file>] [--baseline <file>] [--allow-resume]
+  publish-dry-run   [--root <dir>] [--plan <file>] [--baseline <file>]
+  (precheck/plan/verify-plan/publish-dry-run auto-load market/release-state.json if present; never touch live credentials or GitHub)`;
 
 function parseFlags(args) {
   const opts = {};
@@ -209,6 +216,70 @@ function runPlanMode(root, opts, mode) {
   return plan.status === 'BLOCKED' ? 1 : 0;
 }
 
+function loadRequiredBaseline(root, opts, inv, command) {
+  const defaultStatePath = path.join(root, 'market/release-state.json');
+  if (opts.baseline) {
+    return loadBaseline(path.resolve(root, String(opts.baseline)), {
+      trustedKeyIds: inv.trustedPublisherKeyIds,
+    });
+  }
+  if (existsSync(defaultStatePath)) {
+    return loadBaseline(defaultStatePath, {
+      trustedKeyIds: inv.trustedPublisherKeyIds,
+    });
+  }
+  throw new Error(`Command '${command}' requires --baseline <file> or an existing market/release-state.json`);
+}
+
+function runApplyPlan(root, opts) {
+  if (!opts.plan || typeof opts.plan !== 'string') {
+    throw new Error("Command 'apply-plan' requires --plan <file>");
+  }
+  const inv = loadWorkspaceInventory(root);
+  const planDoc = JSON.parse(readFileSync(path.resolve(root, opts.plan), 'utf8'));
+  const dryRun = opts.write !== true;
+  const result = applyReleasePlanTransaction({
+    repoRoot: root,
+    plan: planDoc,
+    inventory: inv,
+    dryRun,
+  });
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  return 0;
+}
+
+function runVerifyPlan(root, opts) {
+  const inv = loadWorkspaceInventory(root);
+  const baseline = loadRequiredBaseline(root, opts, inv, 'verify-plan');
+  const planPath = typeof opts.plan === 'string' ? opts.plan : 'market/release-plan.json';
+  const result = verifyReleasePlan({
+    repoRoot: root,
+    planPath,
+    liveBaseline: baseline,
+    allowAlreadyPublishedSameVersion: opts['allow-resume'] === true,
+  });
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  return result.valid ? 0 : 1;
+}
+
+function runPublishDryRun(root, opts) {
+  const inv = loadWorkspaceInventory(root);
+  const baseline = loadRequiredBaseline(root, opts, inv, 'publish-dry-run');
+  const planPath = typeof opts.plan === 'string' ? opts.plan : 'market/release-plan.json';
+  const adapter = createMockMarketAdapter({
+    initialBaseline: baseline,
+    trustedKeyId: inv.trustedPublisherKeyIds[0] ?? null,
+    dryRun: true,
+  });
+  const receipt = runPublishStateMachine({
+    repoRoot: root,
+    planPath,
+    adapter,
+  });
+  process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
+  return receipt.state === PUBLISH_STATE.COMPLETED ? 0 : 1;
+}
+
 export function runCli(argv) {
   const [command, ...rest] = argv;
   if (!command || command === '--help' || command === '-h') {
@@ -232,6 +303,12 @@ export function runCli(argv) {
       return runPlanMode(root, opts, 'pr-precheck');
     case 'plan':
       return runPlanMode(root, opts, 'plan');
+    case 'apply-plan':
+      return runApplyPlan(root, opts);
+    case 'verify-plan':
+      return runVerifyPlan(root, opts);
+    case 'publish-dry-run':
+      return runPublishDryRun(root, opts);
     default:
       throw new Error(`Unknown command '${command}'.\n${USAGE}`);
   }
