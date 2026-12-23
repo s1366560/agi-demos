@@ -155,10 +155,17 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
     if (!plugin) throw new Error(`Plan references unknown workspace plugin '${item.plugin_id}'`);
 
     if (plugin.origin === 'curated') {
-      if (item.action !== 'publish') continue;
       const catalogRel = 'crates/plugins/src/builtin_catalog.rs';
-      const updated = updateCuratedCatalogVersion(readCurrent(catalogRel), plugin.id, item.to_version, catalogRel);
-      writes.set(catalogRel, updated);
+      const versionOk = (plugin.exportedVersions ?? [plugin.version]).includes(item.to_version);
+      const parityOk = (plugin.versionParityErrors?.length ?? 0) === 0;
+      if (item.action === 'publish' || !versionOk || !parityOk) {
+        const targetVer = item.action === 'publish' || !versionOk ? item.to_version : plugin.version;
+        const prevCatalog = readCurrent(catalogRel);
+        const updated = updateCuratedCatalogVersion(prevCatalog, plugin.id, targetVer, catalogRel);
+        if (item.action === 'publish' || updated !== prevCatalog) {
+          writes.set(catalogRel, updated);
+        }
+      }
       continue;
     }
 

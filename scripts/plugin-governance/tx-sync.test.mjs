@@ -412,3 +412,57 @@ test('applyReleasePlanTransaction synchronizes version-only drifted reused offic
   assert.equal(verified.valid, true, `Expected VALID after synchronizing reused official plugin, got: ${JSON.stringify(verified.issues)}`);
   assert.equal(verified.status, 'VALID');
 });
+
+test('applyReleasePlanTransaction reconciles version-only drifted reused curated plugins in builtin_catalog.rs', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6' });
+  const catalogRel = 'crates/plugins/src/builtin_catalog.rs';
+  const baseCatalog = [
+    'fn json_tools_plugin() -> CuratedPluginEntry {',
+    '    let manifest_json = json!({',
+    '        "schema_version": "2.0",',
+    '        "id": "agistack-plugin-json-tools",',
+    '        "name": "JSON Tools",',
+    '        "version": "2.0.0",',
+    '    });',
+    '    CuratedPluginEntry {',
+    '        id: "agistack-plugin-json-tools".into(),',
+    '        name: "JSON Tools".into(),',
+    '        version: "2.0.0".into(),',
+    '        kind: PluginRuntimeKind::WasmJs,',
+    '        engine_range: "^0.2.0".into(),',
+    '        manifest_json,',
+    '    }',
+    '}',
+  ].join('\n');
+  fx.write(catalogRel, baseCatalog);
+  const baseline = fx.buildBaseline();
+
+  // Manual version-only edit on curated entry + manifest_json (2.0.0 -> 2.0.2) while payload is unchanged
+  fx.write(catalogRel, baseCatalog.replaceAll('2.0.0', '2.0.2'));
+
+  // Unrelated bot patch
+  fx.write('plugins/agistack.bot/backend/src/lib.rs', 'pub fn run_bot() -> u32 { 81 }\n');
+  fx.writeChangeset('bot-patch-curated-drift.json', {
+    schema_version: 1,
+    id: 'bot-patch-curated-drift',
+    summary: 'Bot patch alongside curated version-only edit',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'patch' }],
+  });
+
+  const { inventory, plan } = planWorkspace(fx.root, baseline);
+  assert.equal(plan.status, 'READY');
+  const curatedItem = plan.items.find((i) => i.plugin_id === 'agistack-plugin-json-tools');
+  assert.equal(curatedItem.action, 'reuse');
+  assert.equal(curatedItem.to_version, '2.0.1');
+
+  const applied = applyReleasePlanTransaction({ repoRoot: fx.root, plan, inventory });
+  assert.ok(applied.planned_writes.includes(catalogRel));
+
+  const catalogAfter = readFileSync(path.join(fx.root, catalogRel), 'utf8');
+  assert.match(catalogAfter, /version:\s*"2\.0\.1"\.into\(\)/);
+  assert.match(catalogAfter, /"version":\s*"2\.0\.1"/);
+
+  const verified = verifyReleasePlan({ repoRoot: fx.root, liveBaseline: baseline });
+  assert.equal(verified.valid, true, `Expected VALID after reconciling reused curated plugin, got: ${JSON.stringify(verified.issues)}`);
+  assert.equal(verified.status, 'VALID');
+});
