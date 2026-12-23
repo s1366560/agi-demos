@@ -161,7 +161,7 @@ async fn desktop_upgrade_accepts_only_the_original_polling_bot_contracts() {
             .is_none_or(|path| !v0_4_0_routes.contains(&path))
     });
     for version in [
-        "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5", "0.3.6",
+        "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5", "0.3.6", "0.3.7",
     ] {
         bot_v0_3.version = version.into();
         kernel.preflight_guest_service(&bot_v0_3).unwrap();
@@ -169,8 +169,40 @@ async fn desktop_upgrade_accepts_only_the_original_polling_bot_contracts() {
         invalid.permissions.required.push("sandbox:exec".into());
         assert!(kernel.preflight_guest_service(&invalid).is_err());
     }
-    bot_v0_3.version = "0.3.7".into();
-    assert!(kernel.preflight_guest_service(&bot_v0_3).is_err());
+    let mut mutated_0_3_7 = bot_v0_3.clone();
+    mutated_0_3_7.version = "0.3.7".into();
+    let bootstrap_route = agistack_bot::manifest()
+        .routes
+        .into_iter()
+        .find(|route| route.path == "/bootstrap")
+        .unwrap();
+    mutated_0_3_7.routes.push(bootstrap_route);
+    mutated_0_3_7
+        .permissions
+        .required
+        .push("route:register:/bootstrap".into());
+    assert!(kernel.preflight_guest_service(&mutated_0_3_7).is_err());
+    for unknown in ["0.3.8", "0.3.9"] {
+        bot_v0_3.version = unknown.into();
+        assert!(kernel.preflight_guest_service(&bot_v0_3).is_err());
+    }
+
+    // 0.2.4 is the signed non-parallel V2 release: same 29 routes and V2 events as 0.3.x, parallel = false.
+    let mut bot_v0_2_4 = bot_v0_3.clone();
+    bot_v0_2_4.version = "0.2.4".into();
+    bot_v0_2_4.runtime.parallel = false;
+    kernel.preflight_guest_service(&bot_v0_2_4).unwrap();
+    let mut invalid_v0_2_4 = bot_v0_2_4.clone();
+    invalid_v0_2_4.runtime.parallel = true;
+    assert!(kernel.preflight_guest_service(&invalid_v0_2_4).is_err());
+    invalid_v0_2_4 = bot_v0_2_4.clone();
+    invalid_v0_2_4
+        .permissions
+        .required
+        .push("sandbox:exec".into());
+    assert!(kernel.preflight_guest_service(&invalid_v0_2_4).is_err());
+    bot_v0_2_4.version = "0.2.5".into();
+    assert!(kernel.preflight_guest_service(&bot_v0_2_4).is_err());
 
     let mut bot = bot_v0_3;
     bot.routes.retain(|route| route.path != "/stream");
