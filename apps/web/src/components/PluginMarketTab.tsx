@@ -244,9 +244,13 @@ export function PluginMarketTab({
             resStatus === 'upgrade_required' ||
             resStatus === 'update_requires_upgrade' ||
             resStatus === 'unsupported_or_unknown';
-          const installableTarget = !local && resolution?.latest_installable_version
-            ? `${item.id}@${resolution.latest_installable_version}`
-            : item.install_spec;
+          const selectedInstallable = item.versions?.find(
+            (v) => v.version === resolution?.latest_installable_version,
+          );
+          const installableTarget =
+            !local && resolution?.latest_installable_version && selectedInstallable?.download_url
+              ? `${item.id}@${resolution.latest_installable_version}`
+              : item.install_spec;
           const desktopUpdater = typeof window !== 'undefined' ? window.agistackDesktop?.updater : undefined;
           const olderLocal = local && item.installed && !item.update_available && item.version !== item.installed_version;
           const { name, description } = catalogText(item, locale, t);
@@ -476,7 +480,10 @@ export function PluginMarketTab({
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {detailVersions.map((ver) => {
-                  const vis = ver.visibility;
+                  const marketItem = (market?.items ?? []).find((m) => m.id === detail.id);
+                  const vis =
+                    ver.visibility ??
+                    marketItem?.versions?.find((v) => v.version === ver.version)?.visibility;
                   const verBlocked =
                     vis?.state === 'requires_upgrade' || vis?.state === 'unsupported_or_unknown';
                   const verMin = vis?.min_client_version ?? vis?.min_host_version;
@@ -519,7 +526,11 @@ export function PluginMarketTab({
                       data-testid={`market-version-action-${ver.version}`}
                       disabled={busyId !== null || (local && !ver.install_spec) || verBlocked}
                       onClick={() => {
-                        const spec = local ? ver.install_spec : `${detail.id}@${ver.version}`;
+                        const spec = local
+                          ? ver.install_spec
+                          : ver.download_url
+                            ? `${detail.id}@${ver.version}`
+                            : detail.id;
                         if (spec) void handleInspect(spec, detail.installed ? 'update' : 'install');
                       }}
                     >

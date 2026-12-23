@@ -334,3 +334,50 @@ it('disables unsupported plugins and excludes client-upgrade-blocked rows from U
     expect.objectContaining({ plugin_id: 'agistack.rightbar', latest_version: '0.3.5' }),
   ]);
 });
+
+it('preserves unversioned install_spec for bundled curated plugins without download URLs', () => {
+  const curated: MarketPluginSummaryDto = {
+    ...baseItem,
+    id: 'agistack-plugin-json-tools',
+    name: 'JSON Tools',
+    version: '2.0.0',
+    index_id: 'agistack-official',
+    install_spec: 'agistack-plugin-json-tools',
+    versions: [
+      {
+        version: '2.0.0',
+        prerelease: false,
+        engine_range: '^0.2.0',
+        published_at: '2026-12-23T08:00:00Z',
+        download_url: null,
+        visibility: { state: 'installable', hard_blocked: false },
+      },
+    ],
+    resolution: {
+      status: 'installable',
+      latest_installable_version: '2.0.0',
+    },
+  };
+  const onInspect = vi.fn();
+  render(
+    <PluginMarketTab
+      market={{ items: [curated], categories: ['tools'], total: 1, page: 1, page_size: 24, warnings: [] }}
+      packs={[]}
+      query=""
+      category="all"
+      sort="relevance"
+      loading={false}
+      profile="desktop"
+      onQueryChange={vi.fn()}
+      onCategoryChange={vi.fn()}
+      onSortChange={vi.fn()}
+      onSearch={vi.fn()}
+      onInspect={onInspect}
+      onInstall={vi.fn()}
+      onUpdate={vi.fn()}
+    />,
+  );
+  const card = screen.getByTestId('market-card-agistack-plugin-json-tools');
+  fireEvent.click(within(card).getByTestId('market-install-agistack-plugin-json-tools'));
+  expect(onInspect).toHaveBeenCalledWith('agistack-plugin-json-tools');
+});
