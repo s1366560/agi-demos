@@ -17,6 +17,7 @@ import {
   verifyMacOsArtifacts,
   verifyWindowsArtifacts,
 } from './desktop-verify-os-signature.mjs';
+import { matchesWindowsPublisherNames, parseDn } from './lib/rfc2253-dn.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = path.join(__dirname, 'desktop-verify-os-signature.mjs');
@@ -387,4 +388,413 @@ test('verifyLinuxArtifacts and CLI verify subcommand work end-to-end and write m
   });
   assert.equal(missingLinuxPluginHost.ok, false);
   assert.ok(missingLinuxPluginHost.errors.some((e) => /agistack-plugin-host/.test(e)));
+});
+
+const HOST_ADHOC_CODESIGN_DVV = [
+  'Executable=/tmp/AGI Stack.app/Contents/Resources/agistack-host',
+  'Identifier=agistack-host',
+  'Format=Mach-O thin (arm64)',
+  'CodeDirectory v=20400 size=320 flags=0x2(adhoc) hashes=7+2 location=embedded',
+  'Signature=adhoc',
+  'TeamIdentifier=not set',
+  'Timestamp=none',
+].join('\n');
+
+const HOST_DEVID_CODESIGN_DVV = [
+  'Executable=/tmp/AGI Stack.app/Contents/Resources/agistack-host',
+  'Identifier=agistack-host',
+  'Format=Mach-O thin (arm64)',
+  'CodeDirectory v=20500 size=420 flags=0x10000(runtime) hashes=9+2 location=embedded',
+  'Authority=Developer ID Application: AGI Stack Inc. (ABCDE12345)',
+  'Authority=Developer ID Certification Authority',
+  'Authority=Apple Root CA',
+  'Timestamp=Dec 22, 2026 at 10:00:00 AM',
+  'TeamIdentifier=ABCDE12345',
+].join('\n');
+
+const DMG_DEVID_CODESIGN_DVV = [
+  'Executable=/tmp/AGI-Stack-0.2.0-mac-arm64.dmg',
+  'Identifier=AGI-Stack-0.2.0-mac-arm64',
+  'Format=disk image',
+  'CodeDirectory v=20500 size=256 flags=0x0(none) hashes=4+1 location=embedded',
+  'Authority=Developer ID Application: AGI Stack Inc. (ABCDE12345)',
+  'Authority=Developer ID Certification Authority',
+  'Authority=Apple Root CA',
+  'Timestamp=Dec 22, 2026 at 10:05:00 AM',
+  'TeamIdentifier=ABCDE12345',
+].join('\n');
+
+test('blocker constants reference Developer ID API key and unsigned Windows mode cleanly', () => {
+  const macText = MACOS_OS_SIGNING_BLOCKERS.join('\n');
+  assert.match(macText, /Developer ID/);
+  assert.match(macText, /APPLE_API_KEY_B64/);
+  assert.doesNotMatch(macText, /\bAPPLE_ID\b/);
+  assert.doesNotMatch(macText, /APPLE_APP_SPECIFIC_PASSWORD/);
+  assert.doesNotMatch(macText, /APPLE_TEAM_ID/);
+
+  const winText = WINDOWS_OS_SIGNING_BLOCKERS.join('\n');
+  assert.match(winText, /Windows Authenticode/i);
+  assert.match(winText, /DESKTOP_WINDOWS_PUBLISHER_NAME/);
+  assert.doesNotMatch(winText, /Azure/i);
+  assert.doesNotMatch(winText, /WIN_CSC_CERT_B64/);
+  assert.doesNotMatch(winText, /WIN_CSC_KEY_PASSWORD/);
+});
+
+test('parseDn and matchesWindowsPublisherNames match RFC 2253 DNs and exact CNs strictly', () => {
+  const subject = 'CN="Acme, Inc.", O="Acme, Inc.", L=Seattle, S=Washington, C=US';
+  const parsed = parseDn(subject);
+  assert.equal(parsed.get('CN'), 'Acme, Inc.');
+  assert.equal(parsed.get('O'), 'Acme, Inc.');
+  assert.equal(parsed.get('L'), 'Seattle');
+  assert.equal(parsed.get('S'), 'Washington');
+  assert.equal(parsed.get('C'), 'US');
+
+  assert.deepEqual(matchesWindowsPublisherNames(subject, ['CN="Acme, Inc.", O="Acme, Inc.", C=US']), {
+    matched: true,
+    matchedEntry: 'CN="Acme, Inc.", O="Acme, Inc.", C=US',
+    subjectCn: 'Acme, Inc.',
+  });
+  assert.deepEqual(matchesWindowsPublisherNames(subject, ['Acme, Inc.']), {
+    matched: true,
+    matchedEntry: 'Acme, Inc.',
+    subjectCn: 'Acme, Inc.',
+  });
+  assert.deepEqual(matchesWindowsPublisherNames(subject, ['Acme']), {
+    matched: false,
+    matchedEntry: null,
+    subjectCn: 'Acme, Inc.',
+  });
+
+  // Separator edge cases and unquoted whitespace trimming.
+  const multiSep = parseDn('CN = Example Org ; O = "A, B" + OU = Dev , C = US ');
+  assert.equal(multiSep.get('CN'), 'Example Org');
+  assert.equal(multiSep.get('O'), 'A, B');
+  assert.equal(multiSep.get('OU'), 'Dev');
+  assert.equal(multiSep.get('C'), 'US');
+
+  // Escaped quotes outside quotes and UTF-8 hex escapes (e.g. u-umlaut \C3\BC).
+  const escaped = parseDn('CN=M\\C3\\BCller \\"GmbH\\", O=M\\C3\\BCller, C=DE');
+  assert.equal(escaped.get('CN'), 'M\u00fcller "GmbH"');
+  assert.equal(escaped.get('O'), 'M\u00fcller');
+  assert.equal(escaped.get('C'), 'DE');
+  assert.equal(matchesWindowsPublisherNames('CN=M\\C3\\BCller \\"GmbH\\", C=DE', ['CN=M\u00fcller \\"GmbH\\", C=DE']).matched, true);
+
+  // Single-byte invalid UTF-8 fallback (Latin-1 \FC -> u-umlaut).
+  assert.equal(parseDn('CN=M\\FCller').get('CN'), 'M\u00fcller');
+
+  // Multi-publisher rotation list matches second entry.
+  assert.deepEqual(
+    matchesWindowsPublisherNames(subject, ['CN=Old Corp, O=Old Corp, C=US', 'CN=Acme, Inc., O=Acme, Inc., C=US']),
+    { matched: false, matchedEntry: null, subjectCn: 'Acme, Inc.' },
+  );
+  assert.deepEqual(
+    matchesWindowsPublisherNames(subject, ['CN=Old Corp, O=Old Corp, C=US', 'CN="Acme, Inc.", O="Acme, Inc.", C=US']),
+    {
+      matched: true,
+      matchedEntry: 'CN="Acme, Inc.", O="Acme, Inc.", C=US',
+      subjectCn: 'Acme, Inc.',
+    },
+  );
+});
+
+test('verifyWindowsArtifacts checks elevate-exe, timestamp, required publisher pin, and RFC 2253 multi-publisher matching', (t) => {
+  const work = makeTempDir(t);
+  const exePath = path.join(work, 'AGI Stack.exe');
+  const hostPath = path.join(work, 'agistack-host.exe');
+  const elevatePath = path.join(work, 'elevate.exe');
+  const installerPath = path.join(work, 'AGI-Stack-Setup-0.2.0-x64.exe');
+  for (const p of [exePath, hostPath, elevatePath, installerPath]) fs.writeFileSync(p, Buffer.from('MZ\x90\x00fakepe'));
+
+  const validSubject = 'CN="Acme, Inc.", O="Acme, Inc.", L=Seattle, S=Washington, C=US';
+  const signedCalls = [];
+  const signedExec = (payload) => (cmd, args) => {
+    signedCalls.push({ cmd, args });
+    return { status: 0, stdout: JSON.stringify(payload), stderr: '' };
+  };
+
+  const multiPass = verifyWindowsArtifacts({
+    exePath,
+    hostPath,
+    elevatePath,
+    installerPath,
+    osSigned: true,
+    requireOsTrust: true,
+    windowsPublisherName: 'CN=Old Corp, O=Old Corp, C=US|CN="Acme, Inc.", O="Acme, Inc.", C=US',
+    execFn: signedExec({
+      Status: 'Valid',
+      StatusMessage: 'Signature verified.',
+      Subject: validSubject,
+      Thumbprint: 'ABCD',
+      TimestampSubject: 'CN=Microsoft Public RSA Time Stamping Authority',
+    }),
+  });
+  assert.equal(multiPass.ok, true, `unexpected errors: ${multiPass.errors.join('; ')}`);
+  assert.equal(signedCalls.length, 4);
+  for (const call of signedCalls) {
+    assert.equal(call.cmd, 'powershell.exe');
+    const cmdIdx = call.args.indexOf('-Command');
+    assert.ok(cmdIdx >= 0 && call.args[cmdIdx + 1]?.startsWith('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;'));
+  }
+  assert.deepEqual(
+    multiPass.artifactIntegrity.files.map((f) => f.label),
+    ['desktop-exe', 'host-exe', 'elevate-exe', 'nsis-installer'],
+  );
+  assert.equal(multiPass.osSecurityPolicy.ready, true);
+
+  // Fails closed when TimestampSubject is missing/empty on osSigned=true.
+  const noTimestamp = verifyWindowsArtifacts({
+    exePath,
+    elevatePath,
+    osSigned: true,
+    requireOsTrust: true,
+    windowsPublisherName: 'Acme, Inc.',
+    execFn: signedExec({
+      Status: 'Valid',
+      StatusMessage: 'Signature verified.',
+      Subject: validSubject,
+      Thumbprint: 'ABCD',
+      TimestampSubject: '',
+    }),
+  });
+  assert.equal(noTimestamp.ok, false);
+  assert.equal(noTimestamp.osSecurityPolicy.ready, false);
+  assert.ok(noTimestamp.errors.some((e) => /timestamp/i.test(e)));
+
+  // Fails closed when windowsPublisherName is empty on osSigned=true.
+  const noPublisher = verifyWindowsArtifacts({
+    exePath,
+    osSigned: true,
+    requireOsTrust: true,
+    windowsPublisherName: '   ',
+    execFn: signedExec({
+      Status: 'Valid',
+      StatusMessage: 'Signature verified.',
+      Subject: validSubject,
+      Thumbprint: 'ABCD',
+      TimestampSubject: 'CN=Microsoft Public RSA Time Stamping Authority',
+    }),
+  });
+  assert.equal(noPublisher.ok, false);
+  assert.equal(noPublisher.osSecurityPolicy.ready, false);
+  assert.ok(noPublisher.errors.some((e) => /DESKTOP_WINDOWS_PUBLISHER_NAME|publisher/i.test(e)));
+
+  // Partial substring MUST NOT match full CN.
+  const partialMismatch = verifyWindowsArtifacts({
+    exePath,
+    osSigned: true,
+    requireOsTrust: true,
+    windowsPublisherName: 'Acme',
+    execFn: signedExec({
+      Status: 'Valid',
+      StatusMessage: 'Signature verified.',
+      Subject: validSubject,
+      Thumbprint: 'ABCD',
+      TimestampSubject: 'CN=Microsoft Public RSA Time Stamping Authority',
+    }),
+  });
+  assert.equal(partialMismatch.ok, false);
+  assert.ok(partialMismatch.errors.some((e) => /publisher/i.test(e)));
+
+  // CLI accepts --elevate-path and repeatable --win-publisher on unsigned integrity check.
+  const cliOut = execFileSync(
+    process.execPath,
+    [
+      CLI_PATH,
+      'verify',
+      '--platform',
+      'win32',
+      '--exe-path',
+      exePath,
+      '--host-path',
+      hostPath,
+      '--elevate-path',
+      elevatePath,
+      '--installer-path',
+      installerPath,
+      '--win-publisher',
+      'CN=Old Corp, O=Old Corp, C=US',
+      '--win-publisher',
+      'CN="Acme, Inc.", O="Acme, Inc.", C=US',
+      '--os-signed',
+      'false',
+    ],
+    { encoding: 'utf8' },
+  );
+  const cliParsed = JSON.parse(cliOut);
+  assert.equal(cliParsed.ok, true);
+  assert.deepEqual(
+    cliParsed.artifactIntegrity.files.map((f) => f.label),
+    ['desktop-exe', 'host-exe', 'elevate-exe', 'nsis-installer'],
+  );
+});
+
+test('verifyMacOsArtifacts enforces embedded agistack-host -dvv and full DMG timestamp/stapler/spctl checks', (t) => {
+  const work = makeTempDir(t);
+  const appPath = createFakeMacApp(work);
+  const zipPath = path.join(work, 'AGI-Stack-0.2.0-mac-arm64.zip');
+  const dmgPath = path.join(work, 'AGI-Stack-0.2.0-mac-arm64.dmg');
+  fs.writeFileSync(zipPath, Buffer.from('PK\x03\x04fakezip'));
+  fs.writeFileSync(dmgPath, Buffer.from('signeddmg'));
+
+  const makeExec = ({
+    appDvv = DEVID_CODESIGN_DVV,
+    hostDvv = HOST_DEVID_CODESIGN_DVV,
+    pluginHostDvv = hostDvv,
+    dmgDvv = DMG_DEVID_CODESIGN_DVV,
+    appSpctlOk = true,
+    appStaplerOk = true,
+    dmgSpctlOk = true,
+    dmgStaplerOk = true,
+  } = {}) => {
+    const spctlDmgCalls = [];
+    const execFn = (cmd, args) => {
+      const target = args[args.length - 1];
+      if (cmd === 'ditto') {
+        createFakeMacApp(args[3], { withCodeResources: true, withHost: true, withPluginHost: true });
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (cmd === 'codesign' && args.includes('-dvv')) {
+        if (target.endsWith('agistack-plugin-host')) return { status: 0, stdout: '', stderr: pluginHostDvv };
+        if (target.endsWith('agistack-host')) return { status: 0, stdout: '', stderr: hostDvv };
+        if (target.endsWith('.dmg')) return { status: 0, stdout: '', stderr: dmgDvv };
+        return { status: 0, stdout: '', stderr: appDvv };
+      }
+      if (cmd === 'codesign' && args.includes('--verify')) {
+        return { status: 0, stdout: '', stderr: 'valid on disk' };
+      }
+      if (cmd === 'spctl') {
+        if (target.endsWith('.dmg')) {
+          spctlDmgCalls.push(args);
+          return dmgSpctlOk
+            ? { status: 0, stdout: '', stderr: `${target}: accepted\nsource=Notarized Developer ID` }
+            : { status: 3, stdout: '', stderr: `${target}: rejected\nsource=Unnotarized Developer ID` };
+        }
+        return appSpctlOk
+          ? { status: 0, stdout: '', stderr: `${target}: accepted\nsource=Notarized Developer ID` }
+          : { status: 3, stdout: '', stderr: `${target}: rejected\nsource=Unnotarized Developer ID` };
+      }
+      if (cmd === 'xcrun') {
+        const ok = target.endsWith('.dmg') ? dmgStaplerOk : appStaplerOk;
+        return ok
+          ? { status: 0, stdout: 'The validate action worked!', stderr: '' }
+          : { status: 65, stdout: '', stderr: 'does not have a ticket stapled' };
+      }
+      throw new Error(`unexpected cmd: ${cmd} ${args.join(' ')}`);
+    };
+    return { execFn, spctlDmgCalls };
+  };
+
+  // Full signed happy path covering .app, embedded agistack-host, extracted .zip, and .dmg.
+  const happy = makeExec();
+  const pass = verifyMacOsArtifacts({ appPath, zipPath, dmgPath, osSigned: true, requireOsTrust: true, execFn: happy.execFn });
+  assert.equal(pass.ok, true, `unexpected errors: ${pass.errors.join('; ')}`);
+  assert.equal(pass.osSecurityPolicy.ready, true);
+  assert.equal(pass.osSecurityPolicy.gatekeeperAccepted, true);
+  assert.equal(pass.osSecurityPolicy.notarizedStapled, true);
+  assert.equal(pass.osSecurityPolicy.dmgGatekeeperAccepted, true);
+  assert.equal(pass.osSecurityPolicy.dmgNotarizedStapled, true);
+  assert.equal(pass.artifactIntegrity.targets[0].hostCodesign.hasHardenedRuntime, true);
+  assert.equal(pass.artifactIntegrity.targets[0].pluginHostCodesign.hasHardenedRuntime, true);
+  assert.equal(pass.artifactIntegrity.targets[1].hostCodesign.hasHardenedRuntime, true);
+  assert.equal(pass.artifactIntegrity.targets[1].pluginHostCodesign.hasHardenedRuntime, true);
+  assert.equal(happy.spctlDmgCalls.length, 1);
+  assert.deepEqual(happy.spctlDmgCalls[0], [
+    '--assess',
+    '--type',
+    'open',
+    '--context',
+    'context:primary-signature',
+    '--verbose=4',
+    path.resolve(dmgPath),
+  ]);
+  const summary = formatMarkdownSummary(pass, 'arm64');
+  assert.match(summary, /DMG.*Gatekeeper|spctl --assess --type open/i);
+  assert.match(summary, /DMG.*Notarization|DMG.*stapler/i);
+
+  // Embedded agistack-host missing Hardened Runtime fails closed on osSigned=true.
+  const hostNoRuntime = verifyMacOsArtifacts({
+    appPath,
+    osSigned: true,
+    requireOsTrust: true,
+    execFn: makeExec({ hostDvv: HOST_DEVID_CODESIGN_DVV.replace('flags=0x10000(runtime)', 'flags=0x0(none)') }).execFn,
+  });
+  assert.equal(hostNoRuntime.ok, false);
+  assert.ok(hostNoRuntime.errors.some((e) => /agistack-host.*Hardened Runtime/i.test(e)));
+
+  // Embedded agistack-host missing Developer ID authority fails closed.
+  const hostWrongAuth = verifyMacOsArtifacts({
+    appPath,
+    osSigned: true,
+    requireOsTrust: true,
+    execFn: makeExec({ hostDvv: HOST_DEVID_CODESIGN_DVV.replace('Developer ID Application: AGI Stack Inc. (ABCDE12345)', 'Apple Development: Dev') }).execFn,
+  });
+  assert.equal(hostWrongAuth.ok, false);
+  assert.ok(hostWrongAuth.errors.some((e) => /agistack-host.*Developer ID Application/i.test(e)));
+
+  // Embedded agistack-host missing Timestamp fails closed.
+  const hostNoTs = verifyMacOsArtifacts({
+    appPath,
+    osSigned: true,
+    requireOsTrust: true,
+    execFn: makeExec({ hostDvv: HOST_DEVID_CODESIGN_DVV.replace(/Timestamp=.*\n/, 'Timestamp=none\n') }).execFn,
+  });
+  assert.equal(hostNoTs.ok, false);
+  assert.ok(hostNoTs.errors.some((e) => /agistack-host.*timestamp/i.test(e)));
+
+  // Embedded agistack-host must be ad-hoc when osSigned=false.
+  const hostAdhocCheck = verifyMacOsArtifacts({
+    appPath,
+    osSigned: false,
+    requireOsTrust: false,
+    execFn: makeExec({ appDvv: ADHOC_CODESIGN_DVV, hostDvv: HOST_DEVID_CODESIGN_DVV, appSpctlOk: false, appStaplerOk: false }).execFn,
+  });
+  assert.equal(hostAdhocCheck.ok, false);
+  assert.ok(hostAdhocCheck.errors.some((e) => /agistack-host.*ad-hoc/i.test(e)));
+
+  // Unsigned ad-hoc host passes cleanly.
+  const hostAdhocOk = verifyMacOsArtifacts({
+    appPath,
+    osSigned: false,
+    requireOsTrust: false,
+    execFn: makeExec({ appDvv: ADHOC_CODESIGN_DVV, hostDvv: HOST_ADHOC_CODESIGN_DVV, appSpctlOk: false, appStaplerOk: false }).execFn,
+  });
+  assert.equal(hostAdhocOk.ok, true, `unexpected errors: ${hostAdhocOk.errors.join('; ')}`);
+  assert.equal(hostAdhocOk.artifactIntegrity.targets[0].hostCodesign.signatureType, 'adhoc');
+
+  // DMG missing Timestamp fails closed.
+  const dmgNoTs = verifyMacOsArtifacts({
+    appPath,
+    dmgPath,
+    osSigned: true,
+    requireOsTrust: true,
+    execFn: makeExec({ dmgDvv: DMG_DEVID_CODESIGN_DVV.replace(/Timestamp=.*\n/, 'Timestamp=none\n') }).execFn,
+  });
+  assert.equal(dmgNoTs.ok, false);
+  assert.ok(dmgNoTs.errors.some((e) => /\.dmg.*timestamp/i.test(e)));
+
+  // DMG failing stapler validate fails closed.
+  const dmgNoStaple = verifyMacOsArtifacts({
+    appPath,
+    dmgPath,
+    osSigned: true,
+    requireOsTrust: true,
+    execFn: makeExec({ dmgStaplerOk: false }).execFn,
+  });
+  assert.equal(dmgNoStaple.ok, false);
+  assert.equal(dmgNoStaple.osSecurityPolicy.ready, false);
+  assert.equal(dmgNoStaple.osSecurityPolicy.dmgNotarizedStapled, false);
+  assert.ok(dmgNoStaple.errors.some((e) => /\.dmg.*stapler/i.test(e)));
+
+  // DMG failing spctl --assess --type open fails closed.
+  const dmgSpctlFail = verifyMacOsArtifacts({
+    appPath,
+    dmgPath,
+    osSigned: true,
+    requireOsTrust: true,
+    execFn: makeExec({ dmgSpctlOk: false }).execFn,
+  });
+  assert.equal(dmgSpctlFail.ok, false);
+  assert.equal(dmgSpctlFail.osSecurityPolicy.ready, false);
+  assert.equal(dmgSpctlFail.osSecurityPolicy.dmgGatekeeperAccepted, false);
+  assert.ok(dmgSpctlFail.errors.some((e) => /\.dmg.*Gatekeeper/i.test(e)));
 });

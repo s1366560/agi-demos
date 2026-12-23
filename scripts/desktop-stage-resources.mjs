@@ -10,6 +10,7 @@ const GLIBC_TOKEN_RE = /\bGLIBC_(\d+(?:\.\d+)+)\b/g;
 const VERSION_TUPLE_RE = /^\d+(?:\.\d+)+$/;
 const REPO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const YAML_KV_RE = /^([A-Za-z_][A-Za-z0-9_-]*):(?:\s(.*)|\s*)$/;
+const YAML_LIST_ITEM_RE = /^-(?:\s+(.*)|\s*)$/;
 const SINGLE_QUOTED_RE = /^'((?:[^']|'')*)'(?:\s*(?:#.*)?)?$/;
 const DOUBLE_QUOTED_RE = /^"((?:\\.|[^"\\])*)"(?:\s*(?:#.*)?)?$/;
 const SUPPORTED_TARGETS = new Set([
@@ -97,6 +98,22 @@ export function assertLinuxGlibcFloor(binaryPath, maxAllowed = MAX_LINUX_GLIBC, 
   return { maxVersion };
 }
 
+export function parseWindowsPublisherNames(raw) {
+  const items = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    if (typeof item !== 'string') continue;
+    for (const part of item.split(/\r?\n|\|/)) {
+      const trimmed = part.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
 export function buildElectronBuilderOverride({
   releaseRepo,
   platform,
@@ -121,14 +138,14 @@ export function buildElectronBuilderOverride({
     extends: './electron-builder.yml',
     publish,
   };
-  const trimmedPublisher = typeof windowsPublisherName === 'string' ? windowsPublisherName.trim() : '';
   if (osSigned === true && (platform === 'darwin' || platform === 'win32')) {
     override.forceCodeSigning = true;
   }
   if (platform === 'darwin') {
+    // Task 3 signs, notarizes, and staples macOS DMGs post-build for signed builds.
+    override.dmg = { sign: false };
     if (osSigned === true) {
       override.mac = { strictVerify: true };
-      override.dmg = { sign: true };
     } else {
       // Explicitly opt into ad-hoc signing when Apple Developer ID credentials are absent
       // so AGI Stack.app seals top-level Contents/_CodeSignature/CodeResources and nested
@@ -143,12 +160,20 @@ export function buildElectronBuilderOverride({
         notarize: false,
         strictVerify: true,
       };
-      override.dmg = { sign: false };
     }
   }
-  if (platform === 'win32' && osSigned === true && trimmedPublisher) {
+  if (platform === 'win32' && osSigned === true) {
+    const publishers = parseWindowsPublisherNames(windowsPublisherName);
+    if (publishers.length === 0) {
+      throw new Error('windowsPublisherName must be non-empty when osSigned is true on win32');
+    }
     // app-builder-lib@26.18.1 schema requires publisherName under win.signtoolOptions (rejects win.publisherName).
-    override.win = { signtoolOptions: { publisherName: [trimmedPublisher] } };
+    override.win = {
+      signtoolOptions: {
+        publisherName: publishers,
+        signingHashAlgorithms: ['sha256'],
+      },
+    };
   }
   if (platform === 'linux' && arch === 'x64') {
     // builder-util maps ${arch} to "x86_64" for Linux x64 AppImage; pin literal "x64" to match latest-linux.yml.
@@ -236,30 +261,56 @@ export function stageDesktopResources({
   };
 }
 
-function parseSimpleYamlScalars(yamlText) {
+function parseYamlScalar(rawVal, label) {
+  const s = rawVal.trim();
+  if (!s || s.startsWith('#')) return '';
+  if (s[0] === "'") {
+    const q = SINGLE_QUOTED_RE.exec(s);
+    if (!q) throw new Error(`Invalid single-quoted value for ${label} in app-update.yml`);
+    return q[1].replace(/''/g, "'");
+  }
+  if (s[0] === '"') {
+    const q = DOUBLE_QUOTED_RE.exec(s);
+    if (!q) throw new Error(`Invalid double-quoted value for ${label} in app-update.yml`);
+    return JSON.parse(`"${q[1]}"`);
+  }
+  return s.replace(/\s+#.*$/, '').trim();
+}
+
+function parseAppUpdateYaml(yamlText) {
   if (typeof yamlText !== 'string' || yamlText.includes('\0')) throw new Error('Malformed app-update.yml');
   const out = {};
+  let currentListKey = null;
   for (const rawLine of yamlText.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith('#') || trimmed === '---' || trimmed === '...') continue;
     const indent = rawLine.length - rawLine.trimStart().length;
-    if (indent > 0 || trimmed.startsWith('-')) continue;
+    if (indent > 0 || (currentListKey !== null && trimmed.startsWith('-'))) {
+      if (currentListKey !== null) {
+        const listMatch = YAML_LIST_ITEM_RE.exec(trimmed);
+        if (listMatch) {
+          const itemVal = parseYamlScalar(listMatch[1] ?? '', `${currentListKey}[]`);
+          if (!itemVal) throw new Error(`Malformed empty list item for ${currentListKey} in app-update.yml`);
+          if (!Array.isArray(out[currentListKey])) out[currentListKey] = [];
+          out[currentListKey].push(itemVal);
+          continue;
+        }
+      }
+      currentListKey = null;
+      continue;
+    }
+    if (trimmed.startsWith('-')) continue;
     const m = YAML_KV_RE.exec(trimmed);
     if (!m) throw new Error(`Malformed line in app-update.yml: ${trimmed}`);
     const [, key, rawVal = ''] = m;
     const s = rawVal.trim();
-    if (!s) continue;
-    if (s[0] === "'") {
-      const q = SINGLE_QUOTED_RE.exec(s);
-      if (!q) throw new Error(`Invalid single-quoted value for ${key} in app-update.yml`);
-      out[key] = q[1].replace(/''/g, "'");
-    } else if (s[0] === '"') {
-      const q = DOUBLE_QUOTED_RE.exec(s);
-      if (!q) throw new Error(`Invalid double-quoted value for ${key} in app-update.yml`);
-      out[key] = JSON.parse(`"${q[1]}"`);
-    } else {
-      out[key] = s.replace(/\s+#.*$/, '').trim();
+    if (!s || s.startsWith('#')) {
+      currentListKey = key;
+      delete out[key];
+      continue;
     }
+    currentListKey = null;
+    out[key] = parseYamlScalar(s, key);
   }
   return out;
 }
@@ -269,6 +320,8 @@ export function verifyPackagedMetadata({
   expectedRepo,
   expectedChannel,
   expectedOsSigned,
+  platform,
+  expectedWinPublishers,
 } = {}) {
   const { owner, repo, slug } = parseReleaseRepo(expectedRepo);
   if (expectedChannel !== 'latest' && expectedChannel !== 'latest-arm64') {
@@ -287,7 +340,7 @@ export function verifyPackagedMetadata({
     if (st.isSymbolicLink() || !st.isFile()) throw new Error(`Packaged ${label} must be a regular file`);
   }
 
-  const appUpdate = parseSimpleYamlScalars(fs.readFileSync(appUpdatePath, 'utf8'));
+  const appUpdate = parseAppUpdateYaml(fs.readFileSync(appUpdatePath, 'utf8'));
   const buildMeta = JSON.parse(fs.readFileSync(buildMetaPath, 'utf8'));
   const errors = [];
 
@@ -300,6 +353,23 @@ export function verifyPackagedMetadata({
     }
   } else if (appUpdate.channel !== undefined && appUpdate.channel !== 'latest') {
     errors.push(`app-update.yml channel expected undefined or 'latest', got '${appUpdate.channel}'`);
+  }
+
+  const expectedPublishers = parseWindowsPublisherNames(expectedWinPublishers);
+  const requiresWinPublishers =
+    (platform === 'win32' && expectedOsSigned === true) || expectedPublishers.length > 0;
+  if (requiresWinPublishers) {
+    if (expectedPublishers.length === 0) {
+      errors.push('expectedWinPublishers must be non-empty when verifying signed win32 metadata');
+    } else if (
+      !Array.isArray(appUpdate.publisherName) ||
+      appUpdate.publisherName.length !== expectedPublishers.length ||
+      appUpdate.publisherName.some((val, idx) => val !== expectedPublishers[idx])
+    ) {
+      errors.push(
+        `app-update.yml publisherName expected ${JSON.stringify(expectedPublishers)}, got ${JSON.stringify(appUpdate.publisherName)}`,
+      );
+    }
   }
 
   if (!buildMeta || typeof buildMeta !== 'object' || Array.isArray(buildMeta)) {
@@ -376,6 +446,8 @@ function runCli(argv) {
       expectedRepo: f['release-repo'],
       expectedChannel: f.channel,
       expectedOsSigned: parseBool(f['os-signed'], false),
+      platform: f.platform,
+      expectedWinPublishers: f['win-publisher'],
     });
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     return;

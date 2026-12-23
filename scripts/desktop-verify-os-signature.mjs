@@ -5,18 +5,23 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { parseWindowsPublisherNames } from './desktop-stage-resources.mjs';
+import { matchesWindowsPublisherNames } from './lib/rfc2253-dn.mjs';
+
 export const MANIFEST_TRUST_SCOPE_NOTE =
   'Update manifest Ed25519 verification (scripts/desktop-update-manifest.mjs verify) validates release metadata and SHA-512 hashes only; it does not establish macOS Gatekeeper/notarization or Windows Authenticode/SmartScreen OS trust.';
 
 export const MACOS_OS_SIGNING_BLOCKERS = Object.freeze([
   'Missing Apple Developer ID Application certificate secrets (APPLE_CERT_B64, APPLE_CERT_PASSWORD)',
-  'Missing Apple Notarization credentials (APPLE_API_KEY_B64 or APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER; or APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID)',
+  'Missing App Store Connect API Key notarization secrets (APPLE_API_KEY_B64 or PEM APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER)',
 ]);
 
 export const WINDOWS_OS_SIGNING_BLOCKERS = Object.freeze([
-  'Missing Windows Authenticode certificate secrets (WIN_CSC_CERT_B64, WIN_CSC_KEY_PASSWORD)',
-  'Recommended Windows publisher pin variable (DESKTOP_WINDOWS_PUBLISHER_NAME) for updater Authenticode subject verification',
+  'Windows Authenticode code signing is not configured (Windows installers ship unsigned with Ed25519 manifest and SHA-512 verification)',
+  'Windows publisher pin variable (DESKTOP_WINDOWS_PUBLISHER_NAME) is required only when Windows Authenticode signing is enabled',
 ]);
+
+const REPEATABLE_CLI_FLAGS = new Set(['win-publisher']);
 
 function defaultExec(cmd, args, options = {}) {
   const res = spawnSync(cmd, args, {
@@ -129,6 +134,35 @@ export function parseAuthenticodeJson(text) {
   };
 }
 
+function hasValidTimestamp(codesign) {
+  return Boolean(codesign?.timestamp && codesign.timestamp.toLowerCase() !== 'none');
+}
+
+function validateMacCodesignDetails(label, detailRes, codesign, { osSigned, requireHardenedRuntime }) {
+  const errors = [];
+  if (detailRes.status !== 0) {
+    errors.push(`${label} codesign -dvv failed: ${combinedOutput(detailRes) || `exit ${detailRes.status}`}`);
+    return errors;
+  }
+  if (osSigned) {
+    if (codesign.signatureType !== 'certificate') {
+      errors.push(`${label} expected Developer ID certificate signature when osSigned=true, got '${codesign.signatureType}'`);
+    }
+    if (!codesign.authorities.some((a) => a.startsWith('Developer ID Application:'))) {
+      errors.push(`${label} missing 'Developer ID Application:' authority (authorities=${JSON.stringify(codesign.authorities)})`);
+    }
+    if (requireHardenedRuntime && !codesign.hasHardenedRuntime) {
+      errors.push(`${label} missing Hardened Runtime flag when osSigned=true`);
+    }
+    if (!hasValidTimestamp(codesign)) {
+      errors.push(`${label} missing secure timestamp when osSigned=true`);
+    }
+  } else if (codesign.signatureType !== 'adhoc') {
+    errors.push(`${label} expected ad-hoc signature when osSigned=false, got '${codesign.signatureType}'`);
+  }
+  return errors;
+}
+
 function inspectMacAppBundle({ label, appPath, osSigned, requireOsTrust, execFn }) {
   const integrityErrors = [];
   const policyErrors = [];
@@ -144,6 +178,8 @@ function inspectMacAppBundle({ label, appPath, osSigned, requireOsTrust, execFn 
       hostBinarySigned: false,
       pluginHostBinarySigned: false,
       codesign: null,
+      hostCodesign: null,
+      pluginHostCodesign: null,
       gatekeeper: null,
       stapler: null,
       integrityErrors: [err.message],
@@ -168,44 +204,41 @@ function inspectMacAppBundle({ label, appPath, osSigned, requireOsTrust, execFn 
 
   const verifyEmbeddedBinary = (binaryName) => {
     const binPath = path.join(resolvedApp, 'Contents', 'Resources', binaryName);
+    let signed = false;
+    let details = null;
     try {
       assertRegularNonEmptyFile(binPath, `${label} embedded ${binaryName}`);
       const binVerify = execFn('codesign', ['--verify', '--strict', '--verbose=2', binPath]);
-      if (binVerify.status !== 0) {
+      signed = binVerify.status === 0;
+      if (!signed) {
         integrityErrors.push(
           `${label} embedded ${binaryName} codesign verify failed: ${combinedOutput(binVerify) || `exit ${binVerify.status}`}`,
         );
-        return false;
       }
-      return true;
+      const binDetailRes = execFn('codesign', ['-dvv', binPath]);
+      details = parseCodesignDetails(combinedOutput(binDetailRes));
+      integrityErrors.push(
+        ...validateMacCodesignDetails(`${label} embedded ${binaryName}`, binDetailRes, details, {
+          osSigned,
+          requireHardenedRuntime: true,
+        }),
+      );
     } catch (err) {
       integrityErrors.push(err.message);
-      return false;
     }
+    return { signed, details };
   };
-  const hostBinarySigned = verifyEmbeddedBinary('agistack-host');
-  const pluginHostBinarySigned = verifyEmbeddedBinary('agistack-plugin-host');
+  const { signed: hostBinarySigned, details: hostCodesign } = verifyEmbeddedBinary('agistack-host');
+  const { signed: pluginHostBinarySigned, details: pluginHostCodesign } = verifyEmbeddedBinary('agistack-plugin-host');
 
   const detailRes = execFn('codesign', ['-dvv', resolvedApp]);
   const codesign = parseCodesignDetails(combinedOutput(detailRes));
-  if (detailRes.status !== 0) {
-    integrityErrors.push(`${label} codesign -dvv failed: ${combinedOutput(detailRes) || `exit ${detailRes.status}`}`);
-  } else if (osSigned) {
-    if (codesign.signatureType !== 'certificate') {
-      integrityErrors.push(`${label} expected Developer ID certificate signature when osSigned=true, got '${codesign.signatureType}'`);
-    }
-    if (!codesign.authorities.some((a) => a.startsWith('Developer ID Application:'))) {
-      integrityErrors.push(`${label} missing 'Developer ID Application:' authority (authorities=${JSON.stringify(codesign.authorities)})`);
-    }
-    if (!codesign.hasHardenedRuntime) {
-      integrityErrors.push(`${label} missing Hardened Runtime flag when osSigned=true`);
-    }
-    if (!codesign.timestamp || codesign.timestamp.toLowerCase() === 'none') {
-      integrityErrors.push(`${label} missing secure timestamp when osSigned=true`);
-    }
-  } else if (codesign.signatureType !== 'adhoc') {
-    integrityErrors.push(`${label} expected ad-hoc signature when osSigned=false, got '${codesign.signatureType}'`);
-  }
+  integrityErrors.push(
+    ...validateMacCodesignDetails(label, detailRes, codesign, {
+      osSigned,
+      requireHardenedRuntime: true,
+    }),
+  );
 
   // Read-only OS security policy assessment (never bypasses Gatekeeper or strips quarantine).
   const gatekeeper = parseSpctlAssessment(execFn('spctl', ['--assess', '--type', 'execute', '--verbose=4', resolvedApp]));
@@ -229,6 +262,8 @@ function inspectMacAppBundle({ label, appPath, osSigned, requireOsTrust, execFn 
     hostBinarySigned,
     pluginHostBinarySigned,
     codesign,
+    hostCodesign,
+    pluginHostCodesign,
     gatekeeper,
     stapler,
     integrityErrors,
@@ -292,17 +327,49 @@ export function verifyMacOsArtifacts({
     const resolvedDmg = path.resolve(dmgPath);
     try {
       const st = assertRegularNonEmptyFile(resolvedDmg, 'macOS .dmg installer');
-      dmgReport = { path: resolvedDmg, size: st.size, codesignVerified: null, authorities: [] };
+      dmgReport = {
+        path: resolvedDmg,
+        size: st.size,
+        codesignVerified: null,
+        authorities: [],
+        timestamp: null,
+        codesign: null,
+        gatekeeper: null,
+        stapler: null,
+      };
       if (signed || mustTrust) {
         const dmgVerify = execFn('codesign', ['--verify', '--verbose=2', resolvedDmg]);
-        const dmgDetails = parseCodesignDetails(combinedOutput(execFn('codesign', ['-dvv', resolvedDmg])));
+        const dmgDetailRes = execFn('codesign', ['-dvv', resolvedDmg]);
+        const dmgDetails = parseCodesignDetails(combinedOutput(dmgDetailRes));
         dmgReport.codesignVerified = dmgVerify.status === 0;
+        dmgReport.codesign = dmgDetails;
         dmgReport.authorities = dmgDetails.authorities;
+        dmgReport.timestamp = dmgDetails.timestamp;
         if (dmgVerify.status !== 0) {
           integrityErrors.push(`macOS .dmg codesign --verify failed: ${combinedOutput(dmgVerify) || `exit ${dmgVerify.status}`}`);
         }
-        if (!dmgDetails.authorities.some((a) => a.startsWith('Developer ID Application:'))) {
-          policyErrors.push(`macOS .dmg missing 'Developer ID Application:' authority`);
+        if (dmgDetailRes.status !== 0) {
+          integrityErrors.push(`macOS .dmg codesign -dvv failed: ${combinedOutput(dmgDetailRes) || `exit ${dmgDetailRes.status}`}`);
+        } else {
+          if (!dmgDetails.authorities.some((a) => a.startsWith('Developer ID Application:'))) {
+            policyErrors.push(`macOS .dmg missing 'Developer ID Application:' authority`);
+          }
+          if (!hasValidTimestamp(dmgDetails)) {
+            policyErrors.push('macOS .dmg missing secure timestamp');
+          }
+        }
+        const dmgGatekeeper = parseSpctlAssessment(
+          execFn('spctl', ['--assess', '--type', 'open', '--context', 'context:primary-signature', '--verbose=4', resolvedDmg]),
+        );
+        const dmgStaplerRes = execFn('xcrun', ['stapler', 'validate', resolvedDmg]);
+        const dmgStapler = { validated: dmgStaplerRes.status === 0, exitCode: dmgStaplerRes.status, raw: combinedOutput(dmgStaplerRes) };
+        dmgReport.gatekeeper = dmgGatekeeper;
+        dmgReport.stapler = dmgStapler;
+        if (!dmgGatekeeper.accepted) {
+          policyErrors.push(`macOS .dmg failed Gatekeeper assessment (spctl --type open): ${dmgGatekeeper.raw || `exit ${dmgGatekeeper.exitCode}`}`);
+        }
+        if (!dmgStapler.validated) {
+          policyErrors.push(`macOS .dmg failed Apple notarization staple validation (xcrun stapler validate): ${dmgStapler.raw || `exit ${dmgStapler.exitCode}`}`);
         }
       }
     } catch (err) {
@@ -310,9 +377,17 @@ export function verifyMacOsArtifacts({
     }
   }
 
+  const hasDmg = Boolean(dmgPath);
   const allGatekeeperAccepted = targets.length > 0 && targets.every((t) => t.gatekeeper?.accepted === true);
   const allStapled = targets.length > 0 && targets.every((t) => t.stapler?.validated === true);
-  const policyReady = signed && allGatekeeperAccepted && allStapled && policyErrors.length === 0;
+  const dmgGatekeeperAccepted = hasDmg ? dmgReport?.gatekeeper?.accepted === true : null;
+  const dmgNotarizedStapled = hasDmg ? dmgReport?.stapler?.validated === true : null;
+  const policyReady =
+    signed &&
+    allGatekeeperAccepted &&
+    allStapled &&
+    (!hasDmg || (dmgGatekeeperAccepted === true && dmgNotarizedStapled === true)) &&
+    policyErrors.length === 0;
   if (mustTrust && !policyReady && policyErrors.length === 0) {
     policyErrors.push('macOS normal OS security policy acceptance (Gatekeeper + Notarization) is not satisfied');
   }
@@ -336,6 +411,8 @@ export function verifyMacOsArtifacts({
       ready: policyReady,
       gatekeeperAccepted: allGatekeeperAccepted,
       notarizedStapled: allStapled,
+      dmgGatekeeperAccepted,
+      dmgNotarizedStapled,
       blockers: policyReady ? [] : [...MACOS_OS_SIGNING_BLOCKERS],
     },
     errors,
@@ -357,6 +434,7 @@ export function verifyWindowsArtifacts({
   exePath,
   hostPath,
   pluginHostPath,
+  elevatePath,
   installerPath,
   osSigned = false,
   requireOsTrust = osSigned,
@@ -365,22 +443,27 @@ export function verifyWindowsArtifacts({
 } = {}) {
   const signed = osSigned === true;
   const mustTrust = requireOsTrust === true;
-  const expectedPublisher = typeof windowsPublisherName === 'string' ? windowsPublisherName.trim() : '';
+  const expectedPublishers = parseWindowsPublisherNames(windowsPublisherName);
   const specs = [
     ['desktop-exe', exePath],
     ['host-exe', hostPath],
     ['plugin-host-exe', pluginHostPath],
+    ['elevate-exe', elevatePath],
     ['nsis-installer', installerPath],
   ].filter(([, p]) => Boolean(p));
   if (specs.length === 0) {
     throw new Error(
-      'verifyWindowsArtifacts requires at least one of --exe-path, --host-path, --plugin-host-path, --installer-path',
+      'verifyWindowsArtifacts requires at least one of --exe-path, --host-path, --plugin-host-path, --elevate-path, --installer-path',
     );
   }
 
   const integrityErrors = [];
   const policyErrors = [];
   const files = [];
+
+  if ((signed || mustTrust) && expectedPublishers.length === 0) {
+    policyErrors.push('Windows publisher pin (DESKTOP_WINDOWS_PUBLISHER_NAME / --win-publisher) is required when verifying signed Windows artifacts');
+  }
 
   for (const [label, filePath] of specs) {
     const resolved = path.resolve(filePath);
@@ -390,8 +473,10 @@ export function verifyWindowsArtifacts({
       if (!isPe) integrityErrors.push(`${label} is not a valid PE binary (missing MZ header): ${resolved}`);
 
       let authenticode = null;
+      let publisherMatch = null;
       if (signed || mustTrust) {
         const psScript = [
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
           '$sig = Get-AuthenticodeSignature -LiteralPath $env:AGISTACK_VERIFY_PATH',
           '[pscustomobject]@{ Status = [string]$sig.Status; StatusMessage = [string]$sig.StatusMessage; Subject = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { "" }; Thumbprint = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Thumbprint } else { "" }; TimestampSubject = if ($sig.TimeStamperCertificate) { [string]$sig.TimeStamperCertificate.Subject } else { "" } } | ConvertTo-Json -Compress',
         ].join('; ');
@@ -405,14 +490,20 @@ export function verifyWindowsArtifacts({
           if (authenticode.status !== 'Valid') {
             policyErrors.push(`${label} Authenticode signature status is '${authenticode.status}' (${authenticode.statusMessage || 'not valid'})`);
           }
+          if (!authenticode.timestampSubject) {
+            policyErrors.push(`${label} Authenticode RFC 3161 timestamp is missing (TimeStamperCertificate Subject is empty)`);
+          }
           if (!authenticode.subject) {
             policyErrors.push(`${label} Authenticode SignerCertificate Subject is missing`);
-          } else if (expectedPublisher && !authenticode.subject.includes(expectedPublisher)) {
-            policyErrors.push(`${label} Authenticode subject '${authenticode.subject}' does not match publisher '${expectedPublisher}'`);
+          } else if (expectedPublishers.length > 0) {
+            publisherMatch = matchesWindowsPublisherNames(authenticode.subject, expectedPublishers);
+            if (!publisherMatch.matched) {
+              policyErrors.push(`${label} Authenticode subject '${authenticode.subject}' does not match publisher allowlist ${JSON.stringify(expectedPublishers)}`);
+            }
           }
         }
       }
-      files.push({ label, path: resolved, size: st.size, peHeaderValid: isPe, authenticode });
+      files.push({ label, path: resolved, size: st.size, peHeaderValid: isPe, authenticode, publisherMatch });
     } catch (err) {
       integrityErrors.push(err.message);
     }
@@ -519,6 +610,12 @@ export function formatMarkdownSummary(report, arch = '') {
   if (report.platform === 'darwin') {
     lines.push(`| macOS Gatekeeper (\`spctl --assess\`) | \`${report.osSecurityPolicy.gatekeeperAccepted}\` |`);
     lines.push(`| Apple Notarization (\`xcrun stapler validate\`) | \`${report.osSecurityPolicy.notarizedStapled}\` |`);
+    if (report.osSecurityPolicy.dmgGatekeeperAccepted !== null && report.osSecurityPolicy.dmgGatekeeperAccepted !== undefined) {
+      lines.push(`| macOS DMG Gatekeeper (\`spctl --assess --type open\`) | \`${report.osSecurityPolicy.dmgGatekeeperAccepted}\` |`);
+    }
+    if (report.osSecurityPolicy.dmgNotarizedStapled !== null && report.osSecurityPolicy.dmgNotarizedStapled !== undefined) {
+      lines.push(`| macOS DMG Notarization (\`xcrun stapler validate\`) | \`${report.osSecurityPolicy.dmgNotarizedStapled}\` |`);
+    }
   } else if (report.platform === 'win32') {
     lines.push(`| Windows Authenticode (\`Get-AuthenticodeSignature\`) | \`${report.osSecurityPolicy.authenticodeValid}\` |`);
   }
@@ -529,17 +626,27 @@ export function formatMarkdownSummary(report, arch = '') {
   return `${lines.join('\n')}\n`;
 }
 
+function setCliFlag(flags, key, value) {
+  if (!REPEATABLE_CLI_FLAGS.has(key)) {
+    flags[key] = value;
+    return;
+  }
+  if (flags[key] === undefined) flags[key] = [value];
+  else flags[key].push(value);
+}
+
 function parseCliFlags(args) {
   const flags = {};
   for (let i = 0; i < args.length; i += 1) {
     const tok = args[i];
     if (!tok.startsWith('--')) throw new Error(`Unexpected positional argument: ${tok}`);
-    if (tok.startsWith('--no-')) { flags[tok.slice(5)] = 'false'; continue; }
+    if (tok.startsWith('--no-')) { setCliFlag(flags, tok.slice(5), 'false'); continue; }
     const eq = tok.indexOf('=');
-    if (eq > 0) { flags[tok.slice(2, eq)] = tok.slice(eq + 1); continue; }
+    if (eq > 0) { setCliFlag(flags, tok.slice(2, eq), tok.slice(eq + 1)); continue; }
+    const key = tok.slice(2);
     const next = args[i + 1];
-    if (next !== undefined && !next.startsWith('--')) { flags[tok.slice(2)] = next; i += 1; }
-    else flags[tok.slice(2)] = 'true';
+    if (next !== undefined && !next.startsWith('--')) { setCliFlag(flags, key, next); i += 1; }
+    else setCliFlag(flags, key, 'true');
   }
   return flags;
 }
@@ -573,10 +680,11 @@ function runCli(argv) {
       exePath: f['exe-path'],
       hostPath: f['host-path'],
       pluginHostPath: f['plugin-host-path'],
+      elevatePath: f['elevate-path'],
       installerPath: f['installer-path'],
       osSigned,
       requireOsTrust,
-      windowsPublisherName: f['win-publisher'] || '',
+      windowsPublisherName: f['win-publisher'] ?? '',
     });
   } else if (platform === 'linux') {
     result = verifyLinuxArtifacts({
