@@ -242,13 +242,13 @@ export function buildReleasePlan({
       continue;
     }
 
-    // Schema version upgrade (e.g. 2.1 -> 2.2) requires at least a minor bump
-    if (
-      basePkg?.schema_version
-      && basePkg.schema_version !== plugin.schemaVersion
-      && agg.level === 'patch'
-    ) {
-      agg.level = 'minor';
+    // Schema version upgrade (e.g. 2.1 -> 2.2) requires at least a minor bump (including prerelease targets)
+    if (basePkg?.schema_version && basePkg.schema_version !== plugin.schemaVersion) {
+      if (agg.level === 'patch') {
+        agg.level = 'minor';
+      } else if (agg.level === 'prerelease' && agg.targetLevel === 'patch') {
+        agg.targetLevel = 'minor';
+      }
     }
 
     let toVersion;
