@@ -768,4 +768,26 @@ test('evaluateSigningCredentials enforces fail-closed Apple & Azure matrices and
     () => execFileSync(process.execPath, [CLI_PATH, 'check-signing-creds', '--azure-client-secret-present', 'true', '--azure-endpoint', 'http://bad.example'], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, AZURE_ARTIFACT_SIGNING_ENDPOINT: '', AZURE_ARTIFACT_SIGNING_ACCOUNT: '', AZURE_ARTIFACT_SIGNING_CERT_PROFILE: '', DESKTOP_WINDOWS_PUBLISHER_NAME: '' } }),
     (err) => err?.status === 1 && JSON.parse(String(err.stdout)).ok === false && /AZURE_TENANT_ID/.test(String(err.stderr)),
   );
+
+  // check-release-gates fails closed on partial env creds only for omitted --has-*-signing flags.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agistack-gate-env-'));
+  try {
+    const pkgPath = path.join(tmpDir, 'package.json'), keysPath = path.join(tmpDir, 'keys.json');
+    fs.writeFileSync(pkgPath, '{"version":"0.3.0"}');
+    fs.writeFileSync(keysPath, '{}');
+    const cleanEnv = { ...process.env, APPLE_CERT_B64: '', APPLE_CERT_PASSWORD: '', APPLE_API_KEY_B64: '', APPLE_API_KEY: '', APPLE_API_KEY_ID: '', APPLE_API_ISSUER: '', AZURE_TENANT_ID: '', AZURE_CLIENT_ID: '', AZURE_CLIENT_SECRET: '', AZURE_SUBSCRIPTION_ID: '', AZURE_ARTIFACT_SIGNING_ENDPOINT: '', AZURE_ARTIFACT_SIGNING_ACCOUNT: '', AZURE_ARTIFACT_SIGNING_CERT_PROFILE: '', DESKTOP_WINDOWS_PUBLISHER_NAME: '' };
+    const baseArgs = [CLI_PATH, 'check-release-gates', '--tag', 'desktop-v0.3.0', '--package-json', pkgPath, '--trusted-keys', keysPath, '--dry-run', 'true', '--require-os-signing', 'false'];
+    assert.throws(
+      () => execFileSync(process.execPath, baseArgs, { encoding: 'utf8', stdio: 'pipe', env: { ...cleanEnv, APPLE_CERT_B64: 'x' } }),
+      (err) => err?.status === 1 && JSON.parse(String(err.stdout)).ok === false && /APPLE_CERT_PASSWORD/.test(String(err.stderr)),
+    );
+    assert.throws(
+      () => execFileSync(process.execPath, [...baseArgs, '--has-apple-signing', 'false'], { encoding: 'utf8', stdio: 'pipe', env: { ...cleanEnv, APPLE_CERT_B64: 'x', AZURE_CLIENT_SECRET: 's' } }),
+      (err) => err?.status === 1 && /AZURE_TENANT_ID/.test(String(err.stderr)) && !/APPLE_CERT_PASSWORD/.test(String(err.stderr)),
+    );
+    const explicitOk = execFileSync(process.execPath, [...baseArgs, '--has-apple-signing', 'false', '--has-windows-signing', 'false'], { encoding: 'utf8', env: { ...cleanEnv, APPLE_CERT_B64: 'x', AZURE_CLIENT_SECRET: 's' } });
+    assert.equal(JSON.parse(explicitOk).ok, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

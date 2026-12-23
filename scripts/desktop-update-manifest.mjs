@@ -486,23 +486,29 @@ function runCli(argv) {
     const packageVersion = f['package-version'] ?? JSON.parse(fs.readFileSync(f['package-json'] || 'apps/desktop/package.json', 'utf8')).version;
     const trustedKeys = JSON.parse(fs.readFileSync(f['trusted-keys'] || 'apps/desktop/update-trusted-keys.json', 'utf8'));
     const signingKeyPkcs8B64 = f['signing-key-file'] ? fs.readFileSync(f['signing-key-file']).toString('base64') : process.env[f['signing-key-env'] || 'DESKTOP_UPDATE_SIGNING_KEY_B64'] || '';
-    const envCreds = (f['has-apple-signing'] === undefined || f['has-windows-signing'] === undefined)
+    const needAppleEnv = f['has-apple-signing'] === undefined;
+    const needWinEnv = f['has-windows-signing'] === undefined;
+    const envCreds = (needAppleEnv || needWinEnv)
       ? evaluateSigningCredentials({
-        appleCertPresent: Boolean(process.env.APPLE_CERT_B64?.trim()),
-        appleCertPasswordPresent: Boolean(process.env.APPLE_CERT_PASSWORD?.trim()),
-        appleApiKeyB64Present: Boolean(process.env.APPLE_API_KEY_B64?.trim()),
-        appleApiKeyRawPresent: Boolean(process.env.APPLE_API_KEY?.trim()),
-        appleApiKeyRawIsPem: Boolean(process.env.APPLE_API_KEY?.includes('-----BEGIN')),
-        appleApiKeyIdPresent: Boolean(process.env.APPLE_API_KEY_ID?.trim()),
-        appleApiIssuerPresent: Boolean(process.env.APPLE_API_ISSUER?.trim()),
-        azureTenantIdPresent: Boolean(process.env.AZURE_TENANT_ID?.trim()),
-        azureClientIdPresent: Boolean(process.env.AZURE_CLIENT_ID?.trim()),
-        azureClientSecretPresent: Boolean(process.env.AZURE_CLIENT_SECRET?.trim()),
-        azureSubscriptionIdPresent: Boolean(process.env.AZURE_SUBSCRIPTION_ID?.trim()),
-        azureEndpoint: process.env.AZURE_ARTIFACT_SIGNING_ENDPOINT ?? '',
-        azureAccount: process.env.AZURE_ARTIFACT_SIGNING_ACCOUNT ?? '',
-        azureCertProfile: process.env.AZURE_ARTIFACT_SIGNING_CERT_PROFILE ?? '',
-        windowsPublisherName: process.env.DESKTOP_WINDOWS_PUBLISHER_NAME ?? '',
+        ...(needAppleEnv ? {
+          appleCertPresent: Boolean(process.env.APPLE_CERT_B64?.trim()),
+          appleCertPasswordPresent: Boolean(process.env.APPLE_CERT_PASSWORD?.trim()),
+          appleApiKeyB64Present: Boolean(process.env.APPLE_API_KEY_B64?.trim()),
+          appleApiKeyRawPresent: Boolean(process.env.APPLE_API_KEY?.trim()),
+          appleApiKeyRawIsPem: Boolean(process.env.APPLE_API_KEY?.includes('-----BEGIN')),
+          appleApiKeyIdPresent: Boolean(process.env.APPLE_API_KEY_ID?.trim()),
+          appleApiIssuerPresent: Boolean(process.env.APPLE_API_ISSUER?.trim()),
+        } : {}),
+        ...(needWinEnv ? {
+          azureTenantIdPresent: Boolean(process.env.AZURE_TENANT_ID?.trim()),
+          azureClientIdPresent: Boolean(process.env.AZURE_CLIENT_ID?.trim()),
+          azureClientSecretPresent: Boolean(process.env.AZURE_CLIENT_SECRET?.trim()),
+          azureSubscriptionIdPresent: Boolean(process.env.AZURE_SUBSCRIPTION_ID?.trim()),
+          azureEndpoint: process.env.AZURE_ARTIFACT_SIGNING_ENDPOINT ?? '',
+          azureAccount: process.env.AZURE_ARTIFACT_SIGNING_ACCOUNT ?? '',
+          azureCertProfile: process.env.AZURE_ARTIFACT_SIGNING_CERT_PROFILE ?? '',
+          windowsPublisherName: process.env.DESKTOP_WINDOWS_PUBLISHER_NAME ?? '',
+        } : {}),
       })
       : null;
     const res = evaluateReleaseGates({
@@ -513,6 +519,10 @@ function runCli(argv) {
       requireOsSigning: parseBool(f['require-os-signing'], false), trustedKeys, signingKeyPkcs8B64,
       hasReleaseToken: parseBool(f['has-release-token'], Boolean(process.env.DESKTOP_RELEASE_REPO_TOKEN?.trim())),
     });
+    if (envCreds && envCreds.errors.length > 0) {
+      res.errors.unshift(...envCreds.errors);
+      res.ok = res.errors.length === 0;
+    }
     writeJson(res);
     if (!res.ok) { for (const err of res.errors) process.stderr.write(`ERROR: ${err}\n`); process.exitCode = 1; }
   } else fail(`Unknown subcommand '${cmd ?? ''}'. Expected: keygen | merge-mac | sign | verify | check-signing-creds | check-release-gates`);
