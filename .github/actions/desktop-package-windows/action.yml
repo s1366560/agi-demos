@@ -349,17 +349,18 @@ runs:
         if-no-files-found: error
         retention-days: 3
 
-    - name: Clean up temporary Azure Artifact Signing files and session
+    - name: Clean up temporary Azure Artifact Signing files
       if: always()
       shell: bash
-      env:
-        OS_SIGNED: ${{ inputs.os_signed }}
-        AZURE_AUTH_MODE: ${{ inputs.azure_auth_mode }}
       run: |
         rm -f "$RUNNER_TEMP/azure-signing-metadata.json" "$RUNNER_TEMP/mas-client.nupkg"
         rm -rf "$RUNNER_TEMP/artifact-signing-client"
-        if [[ "$OS_SIGNED" == "true" && "$AZURE_AUTH_MODE" == "oidc" ]]; then
-          if command -v az >/dev/null 2>&1; then
-            az logout || true
-          fi
-        fi
+
+    - name: Log out of Azure CLI OIDC session
+      if: always() && inputs.os_signed == 'true' && inputs.azure_auth_mode == 'oidc'
+      shell: pwsh
+      run: |
+        if (Get-Command az -ErrorAction SilentlyContinue) {
+          az logout 2>$null | Out-Null
+          $global:LASTEXITCODE = 0
+        }

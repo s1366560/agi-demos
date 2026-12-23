@@ -535,7 +535,12 @@ jobs:
             cp "apps/desktop/release/latest-mac.yml" "$OUT_DIR/latest-mac-${ARCH}.yml"
           elif [[ "$PLATFORM" == "linux" ]]; then
             cp "apps/desktop/release/AGI-Stack-${VERSION}-linux-${ARCH}.AppImage" "$OUT_DIR/"
-            [[ "$ARCH" == "arm64" ]] && cp "apps/desktop/release/latest-linux-arm64.yml" "$OUT_DIR/" || cp "apps/desktop/release/latest-linux.yml" "$OUT_DIR/"
+            if [[ "$ARCH" == "arm64" ]]; then
+              LINUX_MANIFEST="latest-linux-arm64.yml"
+            else
+              LINUX_MANIFEST="latest-linux.yml"
+            fi
+            cp "apps/desktop/release/$LINUX_MANIFEST" "$OUT_DIR/"
           fi
           ls -la "$OUT_DIR"
 
