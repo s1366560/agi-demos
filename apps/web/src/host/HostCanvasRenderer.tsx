@@ -90,7 +90,9 @@ export function HostCanvasRenderer({
     return (
       <div className="workspace-body">
         <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-          {t('shell.noActiveView')}
+          {assembly.host_access?.can_inspect_plugins
+            ? t('shell.noActiveView')
+            : t('shell.noActiveViewMember')}
         </div>
       </div>
     );

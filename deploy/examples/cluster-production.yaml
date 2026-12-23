@@ -37,7 +37,7 @@ spec:
         name: agistack-prod-auth
         key: bootstrapAdminPassword
       tenantId: default
-      role: admin
+      role: superadmin
     corsOrigins:
       - https://agistack.example.com
 

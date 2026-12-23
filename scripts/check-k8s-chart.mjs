@@ -532,6 +532,15 @@ function checkExamples(repoRoot, failures) {
               failures.push(`${label}: AgiStackCluster missing required field '${field.slice(0, -1)}'`);
             }
           }
+          const bootstrapBlock = doc.match(/^[ \t]+bootstrapAdmin:\s*\n((?:[ \t]+.*\n?)*)/m)?.[1];
+          if (bootstrapBlock) {
+            const roleMatch = bootstrapBlock.match(/^[ \t]+role:\s*['"]?([^\s'"#]+)['"]?/m);
+            if (roleMatch && roleMatch[1].toLowerCase() !== 'superadmin') {
+              failures.push(
+                `${label}: bootstrapAdmin.role must be 'superadmin' (or omitted to use host default), got '${roleMatch[1]}'`,
+              );
+            }
+          }
         } else if (kind === 'AgiStackBackup') {
           if (!/\bclusterRef:\s*\S+/.test(doc)) {
             failures.push(`${label}: AgiStackBackup missing required spec.clusterRef`);
