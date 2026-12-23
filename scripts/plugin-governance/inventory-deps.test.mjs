@@ -262,6 +262,29 @@ test('input_digest ignores non-packaged tests and unrelated Cargo.lock entries, 
   const edge2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
   assert.notEqual(edge2.contentDigest, edge1.contentDigest);
   assert.notEqual(edge2.inputDigest, edge1.inputDigest);
+
+  // Git-sourced Cargo dependency updating only its source commit revision (no checksum) MUST change contentDigest
+  const gitDepLock = (rev) => [
+    'version = 4',
+    '[[package]]',
+    'name = "agistack-alpha"',
+    'version = "0.3.0"',
+    'dependencies = ["agistack-plugin-sdk"]',
+    '[[package]]',
+    'name = "agistack-plugin-sdk"',
+    'version = "0.2.0"',
+    'dependencies = ["serde"]',
+    '[[package]]',
+    'name = "serde"',
+    'version = "1.0.200"',
+    `source = "git+https://github.com/serde-rs/serde#${rev}"`,
+  ].join('\n');
+  write('Cargo.lock', gitDepLock('1'.repeat(40)));
+  const gitNode1 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  write('Cargo.lock', gitDepLock('2'.repeat(40)));
+  const gitNode2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  assert.notEqual(gitNode2.contentDigest, gitNode1.contentDigest);
+  assert.notEqual(gitNode2.inputDigest, gitNode1.inputDigest);
 });
 
 test('uiLockSubgraph captures resolved non-external pnpm UI dependencies and detects pnpm-lock.yaml changes in digests', (t) => {
