@@ -154,9 +154,9 @@ impl HostKernel {
         )
     }
 
-    /// Authoritative preflight verifying profile restrictions, explicit
-    /// `compatibility.service_contracts` requirements, and guest service
-    /// authorization surface compatibility.
+    /// Authoritative preflight verifying profile restrictions, required host
+    /// capabilities, explicit `compatibility.service_contracts` requirements,
+    /// and guest service authorization surface compatibility.
     pub fn preflight_guest_service_with_contracts(
         &self,
         manifest: &PluginManifestV2,
@@ -171,6 +171,20 @@ impl HostKernel {
                 contracts.profiles.join(", ")
             )));
         }
+        if !contracts.required_capabilities.is_empty() {
+            let available = self
+                .host_capabilities
+                .read()
+                .map_err(|_| RuntimeError::Other("host capabilities lock poisoned".into()))?;
+            for req_cap in &contracts.required_capabilities {
+                if !available.contains(req_cap) {
+                    return Err(RuntimeError::Other(format!(
+                        "plugin '{}' requires unsupported host capability '{req_cap}'",
+                        manifest.id
+                    )));
+                }
+            }
+        }
         for (req_service, req_range) in &contracts.service_contracts {
             let binding = self
                 .services
@@ -182,8 +196,7 @@ impl HostKernel {
                         "unavailable guest service: {req_service} (requires '{req_range}')"
                     ))
                 })?;
-            let factory = LazyLock::force(&binding.factory);
-            let specs = factory.supported_service_contracts(profile);
+            let specs = effective_service_contracts(req_service, &binding, profile);
             let satisfied = specs.iter().any(|spec| {
                 spec.service == *req_service
                     && crate::contract_version_satisfies(&spec.contract_version, req_range)
@@ -217,21 +230,10 @@ impl HostKernel {
             .collect();
         let mut out = BTreeMap::new();
         for (name, binding) in bindings {
-            let factory = LazyLock::force(&binding.factory);
-            let declared = factory.supported_service_contracts(profile);
-            let summaries = if declared.is_empty() {
-                vec![crate::ServiceContractSpec::from_manifest(
-                    name.clone(),
-                    binding.contract.version.clone(),
-                    binding.contract.clone(),
-                )
-                .summary()]
-            } else {
-                declared
-                    .iter()
-                    .map(crate::ServiceContractSpec::summary)
-                    .collect()
-            };
+            let summaries = effective_service_contracts(&name, &binding, profile)
+                .iter()
+                .map(crate::ServiceContractSpec::summary)
+                .collect();
             out.insert(name, summaries);
         }
         out
@@ -247,12 +249,15 @@ impl HostKernel {
         os_arch: impl Into<String>,
         capabilities: Vec<String>,
     ) -> crate::HostCapabilitiesSnapshot {
+        let mut merged: std::collections::BTreeSet<String> =
+            self.host_capabilities().into_iter().collect();
+        merged.extend(capabilities);
         crate::HostCapabilitiesSnapshot::new(
             host_version,
             host_api,
             self.context().label(),
             os_arch,
-            capabilities,
+            merged.into_iter().collect(),
             self.service_contract_summaries(),
         )
     }
@@ -376,8 +381,7 @@ impl HostKernel {
             }
             let factory = LazyLock::force(&binding.factory);
             if factory.guest_contract() == binding.contract
-                && factory
-                    .supported_service_contracts(profile)
+                && effective_service_contracts(name, &binding, profile)
                     .iter()
                     .any(|spec| {
                         spec.service == name
@@ -464,28 +468,36 @@ fn earlier_release(version: &str, current: &str) -> bool {
     matches!((number(version), number(current)), (Some(v), Some(c)) if v < c)
 }
 
+fn effective_service_contracts(
+    name: &str,
+    binding: &ServiceBinding,
+    profile: &str,
+) -> Vec<crate::ServiceContractSpec> {
+    let factory = LazyLock::force(&binding.factory);
+    let declared = factory.supported_service_contracts(profile);
+    if declared.is_empty() {
+        vec![crate::ServiceContractSpec::from_manifest(
+            name.to_owned(),
+            binding.contract.version.clone(),
+            binding.contract.clone(),
+        )]
+    } else {
+        declared
+    }
+}
+
 fn matches_contract(manifest: &PluginManifestV2, expected: &PluginManifestV2) -> bool {
-    // Bind the authorization contract, including route roles and tool risk.
-    // UI, localized descriptions, version and profile defaults may change.
+    // Bind the canonical authorization contract (routes, backend permissions,
+    // events, tools, host tools, MCP servers, dependencies, provides, settings
+    // schema/secrets/scope) while ignoring cosmetic UI/description/version copy.
     manifest.runtime.kind == crate::PluginRuntimeKind::WasmModule
         && (!manifest.runtime.parallel || expected.runtime.parallel)
         && manifest.id == expected.id
-        && manifest.routes == expected.routes
         && (manifest
             .permissions
             .same_backend_permissions(&expected.permissions)
             || first_ui_transition(manifest, expected))
-        && manifest.events == expected.events
-        && manifest.runtime.tools == expected.runtime.tools
-        && manifest.runtime.allowed_host_tools == expected.runtime.allowed_host_tools
-        && manifest.runtime.mcp_servers == expected.runtime.mcp_servers
-        && manifest.dependencies == expected.dependencies
-        && manifest.provides == expected.provides
-        && manifest.multi_instance == expected.multi_instance
-        && manifest.settings.schema == expected.settings.schema
-        && manifest.settings.effective_secret_fields()
-            == expected.settings.effective_secret_fields()
-        && manifest.settings.scope == expected.settings.scope
+        && crate::host_capabilities::canonical_non_permission_surface_eq(manifest, expected)
 }
 
 impl ScopedHostApi {

@@ -253,17 +253,8 @@ impl HostCapabilitiesSnapshot {
     }
 }
 
-/// Compute the deterministic `sha256:<64-hex>` canonical authorization contract
-/// fingerprint for a plugin manifest.
-///
-/// Covers all security- and protocol-bearing fields (`id`, `runtime`, `routes`,
-/// backend `permissions`, `events`, `tools`, `allowed_host_tools`,
-/// `mcp_servers`, `dependencies`, `provides`, `multi_instance`, `settings`
-/// schema/secrets/scope/patch_fields) while excluding purely cosmetic metadata
-/// (`version`, `name`, `description`, `ui`, `assets`, `settings.defaults`,
-/// human descriptions, and optional `ui:notify`).
-pub fn authorization_contract_fingerprint(manifest: &PluginManifestV2) -> String {
-    let routes: Vec<Value> = manifest
+fn canonical_routes(manifest: &PluginManifestV2) -> Vec<Value> {
+    manifest
         .routes
         .iter()
         .map(|r| {
@@ -277,8 +268,111 @@ pub fn authorization_contract_fingerprint(manifest: &PluginManifestV2) -> String
                 "response_schema": r.response_schema,
             })
         })
-        .collect();
+        .collect()
+}
 
+fn canonical_events(manifest: &PluginManifestV2) -> Value {
+    let publishes: Vec<Value> = manifest
+        .events
+        .publishes
+        .iter()
+        .map(|e| {
+            json!({
+                "client_visible": e.client_visible,
+                "mode": e.mode,
+                "payload_schema": e.payload_schema,
+                "topic": e.topic,
+            })
+        })
+        .collect();
+    let subscribes: Vec<Value> = manifest
+        .events
+        .subscribes
+        .iter()
+        .map(|e| json!({ "topic": e.topic }))
+        .collect();
+    let handles: Vec<Value> = manifest
+        .events
+        .handles
+        .iter()
+        .map(|e| {
+            json!({
+                "input_schema": e.input_schema,
+                "output_schema": e.output_schema,
+                "topic": e.topic,
+            })
+        })
+        .collect();
+    let intercepts: Vec<Value> = manifest
+        .events
+        .intercepts
+        .iter()
+        .map(|e| {
+            json!({
+                "priority": e.priority,
+                "short_circuit": e.short_circuit,
+                "topic": e.topic,
+            })
+        })
+        .collect();
+    json!({
+        "handles": handles,
+        "intercepts": intercepts,
+        "metadata_only_topics": manifest.events.metadata_only_topics,
+        "publishes": publishes,
+        "subscribes": subscribes,
+    })
+}
+
+fn canonical_tools(manifest: &PluginManifestV2) -> Vec<Value> {
+    manifest
+        .runtime
+        .tools
+        .iter()
+        .map(|t| {
+            json!({
+                "elevated": t.elevated,
+                "input_schema": t.input_schema,
+                "mutating": t.mutating,
+                "name": t.name,
+                "read_only": t.read_only,
+            })
+        })
+        .collect()
+}
+
+/// Compare two manifests on their canonical non-descriptive authorization
+/// surface (routes, events, tools, host tools, MCP servers, dependencies,
+/// provides, multi_instance, and settings schema/secrets/scope).
+pub(crate) fn canonical_non_permission_surface_eq(
+    manifest: &PluginManifestV2,
+    expected: &PluginManifestV2,
+) -> bool {
+    canonical_routes(manifest) == canonical_routes(expected)
+        && canonical_events(manifest) == canonical_events(expected)
+        && canonical_tools(manifest) == canonical_tools(expected)
+        && manifest.runtime.allowed_host_tools == expected.runtime.allowed_host_tools
+        && manifest.runtime.mcp_servers == expected.runtime.mcp_servers
+        && manifest.dependencies == expected.dependencies
+        && manifest.provides == expected.provides
+        && manifest.multi_instance == expected.multi_instance
+        && manifest.settings.schema == expected.settings.schema
+        && manifest.settings.patch_fields == expected.settings.patch_fields
+        && manifest.settings.effective_secret_fields()
+            == expected.settings.effective_secret_fields()
+        && manifest.settings.scope == expected.settings.scope
+}
+
+/// Compute the deterministic `sha256:<64-hex>` canonical authorization contract
+/// fingerprint for a plugin manifest.
+///
+/// Covers all security- and protocol-bearing fields (`id`, `runtime`, `routes`,
+/// backend `permissions`, `events`, `tools`, `allowed_host_tools`,
+/// `mcp_servers`, `dependencies`, `provides`, `multi_instance`, `settings`
+/// schema/secrets/scope/patch_fields) while excluding purely cosmetic metadata
+/// (`version`, `name`, `description`, `ui`, `assets`, `settings.defaults`,
+/// human descriptions, and optional `ui:notify`).
+pub fn authorization_contract_fingerprint(manifest: &PluginManifestV2) -> String {
     let optional_backend: Vec<&str> = manifest
         .permissions
         .optional
@@ -299,78 +393,10 @@ pub fn authorization_contract_fingerprint(manifest: &PluginManifestV2) -> String
         })
         .collect();
 
-    let publishes: Vec<Value> = manifest
-        .events
-        .publishes
-        .iter()
-        .map(|e| {
-            json!({
-                "client_visible": e.client_visible,
-                "mode": e.mode,
-                "payload_schema": e.payload_schema,
-                "topic": e.topic,
-            })
-        })
-        .collect();
-
-    let subscribes: Vec<Value> = manifest
-        .events
-        .subscribes
-        .iter()
-        .map(|e| json!({ "topic": e.topic }))
-        .collect();
-
-    let handles: Vec<Value> = manifest
-        .events
-        .handles
-        .iter()
-        .map(|e| {
-            json!({
-                "input_schema": e.input_schema,
-                "output_schema": e.output_schema,
-                "topic": e.topic,
-            })
-        })
-        .collect();
-
-    let intercepts: Vec<Value> = manifest
-        .events
-        .intercepts
-        .iter()
-        .map(|e| {
-            json!({
-                "priority": e.priority,
-                "short_circuit": e.short_circuit,
-                "topic": e.topic,
-            })
-        })
-        .collect();
-
-    let tools: Vec<Value> = manifest
-        .runtime
-        .tools
-        .iter()
-        .map(|t| {
-            json!({
-                "elevated": t.elevated,
-                "input_schema": t.input_schema,
-                "mutating": t.mutating,
-                "name": t.name,
-                "read_only": t.read_only,
-            })
-        })
-        .collect();
-
     let envelope = json!({
         "allowed_host_tools": manifest.runtime.allowed_host_tools,
         "dependencies": manifest.dependencies,
-        "events": {
-            "handles": handles,
-            "intercepts": intercepts,
-            "metadata_only_topics": manifest.events.metadata_only_topics,
-            "publishes": publishes,
-            "subscribes": subscribes,
-        },
+        "events": canonical_events(manifest),
         "fingerprint_version": 1,
         "id": manifest.id,
         "mcp_servers": manifest.runtime.mcp_servers,
@@ -381,7 +407,7 @@ pub fn authorization_contract_fingerprint(manifest: &PluginManifestV2) -> String
             "required": manifest.permissions.required,
         },
         "provides": manifest.provides,
-        "routes": routes,
+        "routes": canonical_routes(manifest),
         "runtime": {
             "activation": manifest.runtime.activation,
             "execution": manifest.runtime.execution,
@@ -394,7 +420,7 @@ pub fn authorization_contract_fingerprint(manifest: &PluginManifestV2) -> String
             "scope": manifest.settings.scope,
             "secret_fields": manifest.settings.effective_secret_fields(),
         },
-        "tools": tools,
+        "tools": canonical_tools(manifest),
     });
 
     let canonical = canonical_json(&envelope);
