@@ -1,0 +1,419 @@
+/* Multi-scope MemoryModal, read-only SideChatPane, and /new-part context divider styles.
+ * All colors strictly derive from design tokens and color-mix(). */
+
+.bt-mem-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.bt-mem-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.bt-mem-hint {
+  font-size: 12px;
+  color: var(--bt-ink-2);
+}
+
+.bt-mem-budget {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--bt-radius-card);
+  border: 1px solid var(--bt-hairline);
+  background: var(--bt-surface);
+}
+
+.bt-mem-budget-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--bt-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.bt-mem-budget-track {
+  position: relative;
+  height: 6px;
+  border-radius: var(--bt-radius-pill);
+  background: var(--bt-hover);
+  overflow: hidden;
+}
+
+.bt-mem-budget-fill {
+  height: 100%;
+  border-radius: var(--bt-radius-pill);
+  background: var(--bt-accent);
+  transition: width var(--bt-dur-slide) var(--bt-ease-slide), background-color var(--bt-dur-fast) ease;
+}
+
+.bt-mem-budget-fill[data-level='warn'] {
+  background: var(--bt-star);
+}
+
+.bt-mem-budget-fill[data-level='danger'] {
+  background: var(--bt-danger);
+}
+
+.bt-mem-add {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--bt-radius-card);
+  border: 1px solid var(--bt-line);
+  background: var(--bt-surface);
+}
+
+.bt-mem-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bt-mem-add-row .text-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bt-mem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bt-mem-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--bt-radius-card);
+  border: 1px solid var(--bt-hairline);
+  background: var(--bt-card);
+  min-width: 0;
+}
+
+.bt-mem-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bt-mem-item-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--bt-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.bt-mem-topic {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--bt-radius-chip);
+  background: var(--bt-accent-soft);
+  color: var(--bt-ink);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.bt-mem-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--bt-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.bt-mem-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bt-mem-journal-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bt-mem-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bt-mem-diff-line {
+  padding: 6px 8px;
+  border-radius: var(--bt-radius-item);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bt-mem-diff-line[data-kind='before'] {
+  background: var(--bt-danger-soft);
+  color: var(--bt-ink-2);
+}
+
+.bt-mem-diff-line[data-kind='after'] {
+  background: var(--bt-green-soft);
+  color: var(--bt-ink);
+}
+
+.bt-mem-diff-tag {
+  font-size: 11px;
+  font-weight: 600;
+  margin-inline-end: 6px;
+  color: var(--bt-ink-2);
+}
+
+.bt-mem-op[data-op='add'] {
+  background: var(--bt-green-soft);
+  color: var(--bt-ink);
+}
+
+.bt-mem-op[data-op='edit'] {
+  background: var(--bt-accent-soft);
+  color: var(--bt-ink);
+}
+
+.bt-mem-op[data-op='delete'] {
+  background: var(--bt-danger-soft);
+  color: var(--bt-danger-text);
+}
+
+.bt-mem-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--bt-radius-input);
+  border: 1px solid color-mix(in srgb, var(--bt-danger) 35%, transparent);
+  background: var(--bt-danger-soft);
+  color: var(--bt-danger-text);
+  font-size: 12.5px;
+}
+
+.bt-mem-undo-armed {
+  border-color: color-mix(in srgb, var(--bt-danger) 45%, transparent);
+  background: var(--bt-danger-soft);
+  color: var(--bt-danger-text);
+}
+
+/* Read-only Side Chat Pane inside DetailsDrawer */
+.bt-side-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 100%;
+  min-width: 0;
+}
+
+.bt-side-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--bt-radius-row);
+  border: 1px solid var(--bt-line);
+  background: var(--bt-surface);
+  color: var(--bt-ink-2);
+  font-size: 12px;
+  line-height: 1.45;
+  flex-shrink: 0;
+}
+
+.bt-side-banner svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--bt-ink-3);
+}
+
+.bt-side-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.bt-side-threads {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.bt-side-threads::-webkit-scrollbar {
+  display: none;
+}
+
+.bt-side-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 160px;
+  padding: 4px 8px;
+  border-radius: var(--bt-radius-pill);
+  border: 1px solid var(--bt-hairline);
+  background: var(--bt-surface);
+  color: var(--bt-ink-2);
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.bt-side-chip[data-active='true'] {
+  border-color: var(--bt-accent);
+  background: var(--bt-accent-soft);
+  color: var(--bt-ink);
+  font-weight: 500;
+}
+
+.bt-side-chip-select {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.bt-side-chip-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--bt-radius-pill);
+  color: var(--bt-ink-3);
+  flex-shrink: 0;
+}
+
+.bt-side-chip-del:hover {
+  background: var(--bt-hover);
+  color: var(--bt-danger-text);
+}
+
+.bt-side-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 120px;
+  min-width: 0;
+}
+
+.bt-side-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bt-side-q {
+  align-self: flex-end;
+  max-width: 92%;
+  padding: 7px 11px;
+  border-radius: var(--bt-radius-card);
+  background: var(--bt-user);
+  color: var(--bt-user-ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.bt-side-a {
+  padding: 8px 10px;
+  border-radius: var(--bt-radius-card);
+  border: 1px solid var(--bt-hairline);
+  background: var(--bt-surface);
+  color: var(--bt-ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.bt-side-thinking {
+  font-size: 12px;
+  color: var(--bt-ink-3);
+  padding: 4px 2px;
+}
+
+.bt-side-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--bt-radius-card);
+  border: 1px solid var(--bt-line);
+  background: var(--bt-input-bg);
+  flex-shrink: 0;
+}
+
+.bt-side-composer:focus-within {
+  border-color: var(--bt-line-2);
+}
+
+.bt-side-composer textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  resize: none;
+  border: 0;
+  background: transparent;
+  color: var(--bt-ink);
+  font-family: var(--bt-font);
+  font-size: 12.5px;
+  line-height: 1.45;
+  outline: none;
+  max-height: 120px;
+}
+
+.bt-side-composer textarea::placeholder {
+  color: var(--bt-ink-3);
+}
+
+/* Subtle /new-part context divider in conversation transcript */
+.bt-part-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0 18px;
+  color: var(--bt-ink-3);
+  font-size: 11.5px;
+  letter-spacing: 0.01em;
+}
+
+.bt-part-divider::before,
+.bt-part-divider::after {
+  content: '';
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--bt-hairline);
+}

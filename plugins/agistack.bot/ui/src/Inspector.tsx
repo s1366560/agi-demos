@@ -35,6 +35,7 @@ export type InspectorMode = 'activity' | 'tasks' | 'library';
 
 interface Props {
   center?: boolean;
+  embedded?: boolean;
   sdk: PluginUiSdk;
   conversation: string;
   client: BotClient;
@@ -143,7 +144,7 @@ function Activity({ messages, bots, task, page }: ActivityProps) {
   </>;
 }
 
-export function Inspector({ center, sdk, conversation, client, exchange, data, bot, room, members, tasks, messages, control, mode, change, edit, close,
+export function Inspector({ center, embedded, sdk, conversation, client, exchange, data, bot, room, members, tasks, messages, control, mode, change, edit, close,
   detail, setDetail, reply, settings, groups, jumpToMessage }: Props) {
   const { bt, t } = useBotI18n();
   const task = tasks.find(item => item.task_id === detail);
@@ -183,7 +184,7 @@ export function Inspector({ center, sdk, conversation, client, exchange, data, b
     return byParent;
   }, [tasks]);
   return <>
-    {!center && <div className="bot-row bot-inspector-head">
+    {!center && !embedded && <div className="bot-row bot-inspector-head">
       <Avatar bot={bot} group={!!room} />
       <div className="bot-identity">
         <strong className="bot-cut">{room?.name ?? bot?.name}</strong>
@@ -193,15 +194,15 @@ export function Inspector({ center, sdk, conversation, client, exchange, data, b
       <button className="btn ghost sm" onClick={edit}><Settings size={14} />{bt('bot.inspector.manage')}</button>
       <button className="btn ghost icon-only" aria-label={t('common.close')} onClick={close}><X size={16} /></button>
     </div>}
-    {room && <div className="bot-row bot-members">
+    {!embedded && room && <div className="bot-row bot-members">
       {members.map(member => <span className="pill" key={member.id}>{member.name}</span>)}
     </div>}
-    <div className="bot-tabs bot-row">
+    {!embedded && <div className="bot-tabs bot-row">
       {(['activity', 'tasks', 'library'] as const).filter(tab => !center || tab !== 'library').map(tab =>
         <button ref={tab === mode ? currentTab : undefined} aria-pressed={tab === mode} key={tab} onClick={() => change(tab)}>
           {labels[tab]}{tab === 'tasks' && active.length > 0 && <span className="count-badge">{active.length}</span>}
         </button>)}
-    </div>
+    </div>}
     <div className="bot-inspector-content" key={selected ?? mode}>
       {task ? <div className="bot-stack">
         <div className="bot-row">

@@ -204,6 +204,7 @@ async fn retry_inherits_the_private_receipt_and_its_revocation() {
             version: receipt.version,
             action: BotMemoryAction::Delete,
             text: None,
+            ..Default::default()
         },
     )
     .await

@@ -86,6 +86,16 @@ impl Runtime {
                 account.approvals.remove(&b.id).unwrap_or_default(),
             )
         };
+        let is_private = b.private.or_else(|| old.as_ref().and_then(|v| v.private)) == Some(true);
+        if is_private {
+            if b.autonomous == Some(true)
+                || (b.autonomous.is_none()
+                    && old.as_ref().is_some_and(|v| v.autonomous == Some(true)))
+            {
+                return Err("Private Bot cannot run in autonomous mode".into());
+            }
+            b.autonomous = Some(false);
+        }
         // Unversioned clients editing an existing definition must not change its mode.
         // Explicit v1 tool lists and the trusted define_bound API remain custom policies.
         let implicit = supplied.is_none()
@@ -207,6 +217,7 @@ impl Account {
                     .unwrap_or_default(),
             );
         }
+        self.apply_room_policy(&mut job);
         job
     }
 }
@@ -236,6 +247,9 @@ impl Job {
     /// An expanded policy cannot grant an existing job new powers, or consume
     /// its pending approval. Its original snapshot still gates the tool call.
     pub(super) fn grants_still_valid(&self, live: &BotDefinition) -> bool {
+        if (self.config.private == Some(true)) != (live.private == Some(true)) {
+            return false;
+        }
         if self.once_workspace {
             return self.once_valid(live);
         }
@@ -331,6 +345,28 @@ mod tests {
             .insert("write".into(), "new".into());
         write(&mut acct, &mut job, "new");
         assert_eq!(job.task.state, BotState::WaitingApproval);
+    }
+
+    #[test]
+    fn toggling_private_invalidates_in_flight_job_grants() {
+        let (mut acct, job) = snapshot();
+        assert!(job.grants_still_valid(&acct.bots["lead"]));
+
+        // Explicitly setting private = Some(false) keeps public jobs valid.
+        acct.bots.get_mut("lead").unwrap().private = Some(false);
+        assert!(job.grants_still_valid(&acct.bots["lead"]));
+
+        // Toggling private = Some(true) invalidates in-flight public jobs.
+        acct.bots.get_mut("lead").unwrap().private = Some(true);
+        assert!(!job.grants_still_valid(&acct.bots["lead"]));
+
+        // Toggling private = Some(false) invalidates in-flight private jobs too.
+        let mut priv_cfg = acct.bots["lead"].clone();
+        priv_cfg.private = Some(true);
+        let priv_job = acct.new_job(priv_cfg, Value::Null, "bot:lead".into(), "secret".into());
+        assert!(priv_job.grants_still_valid(&acct.bots["lead"]));
+        acct.bots.get_mut("lead").unwrap().private = Some(false);
+        assert!(!priv_job.grants_still_valid(&acct.bots["lead"]));
     }
 }
 

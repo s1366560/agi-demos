@@ -72,6 +72,23 @@ pub(super) fn offer_summary(j: &Job, tool: &mut Value) {
 }
 
 impl Account {
+    pub(super) fn history_cutoff(&self, bot_id: &str, conversation_id: &str) -> i64 {
+        let part_cutoff = if let Some(room_id) = conversation_id.strip_prefix("room:") {
+            self.rooms
+                .get(room_id)
+                .and_then(|r| r.part_cutoffs.as_ref())
+                .and_then(|cutoffs| cutoffs.get(bot_id))
+                .copied()
+                .unwrap_or(0)
+        } else {
+            self.bots
+                .get(bot_id)
+                .and_then(|b| b.part_cutoff)
+                .unwrap_or(0)
+        };
+        self.memory_cutoff(bot_id).max(part_cutoff)
+    }
+
     pub(super) fn save_summary(&mut self, j: &mut Job, decision: &Value) {
         let Some(text) = decision["task_summary"].as_str().map(str::trim) else {
             return;
@@ -86,7 +103,7 @@ impl Account {
                 && e.task_id == j.task.task_id
                 && e.conversation_id == j.task.conversation_id
                 && e.seq == j.seq
-                && j.history_before > self.memory_cutoff(&j.config.id)
+                && j.history_before > self.history_cutoff(&j.config.id, &j.task.conversation_id)
                 && !text.is_empty()
                 && text.chars().count() <= 384
                 && e.payload.text.contains(text)
@@ -147,14 +164,24 @@ impl Window<'_> {
         }
         let j = self.job;
         let peer = &j.task.target;
+        let is_room = j.task.conversation_id.starts_with("room:");
+        let participants_match = if is_room {
+            event.from != "system"
+                && (event.from == "user"
+                    || event.to == "user"
+                    || event.room_mode == Some(BotRoomMessageKind::Visible))
+                && j.context.origin.as_deref() != Some(event.message_id.as_str())
+        } else {
+            event.parent_task_id.is_none()
+                && event.root_task_id == event.task_id
+                && event.delegation_id.is_none()
+                && ((event.from == "user" && &event.to == peer)
+                    || (event.to == "user" && &event.from == peer))
+        };
         Ok((event.conversation_id == j.task.conversation_id
             && event.task_id != j.task.task_id
-            && event.parent_task_id.is_none()
-            && event.root_task_id == event.task_id
-            && event.delegation_id.is_none()
             && event.in_chat()
-            && ((event.from == "user" && &event.to == peer)
-                || (event.to == "user" && &event.from == peer))
+            && participants_match
             && !event.payload.text.is_empty()
             && (j.history_before != 0 || event.created_at <= j.task.created_at))
             .then_some(event))
@@ -201,14 +228,14 @@ impl Runtime {
             || j.task.routine_id.is_some()
             || j.task.target != bot(&j.config.id)
             || a.active(&j.config.id).is_err()
-            || !private(j) && room.is_none_or(|r| r.archived || r.host_id != j.config.id)
+            || !private(j) && room.is_none_or(|r| r.archived || !r.members.contains(&j.config.id))
         {
             return Ok(vec![]);
         }
         let view = Window {
             key,
             job: j,
-            cutoff: a.memory_cutoff(&j.config.id),
+            cutoff: a.history_cutoff(&j.config.id, &j.task.conversation_id),
             before: if j.history_before > 0 {
                 j.history_before
             } else {
@@ -369,5 +396,108 @@ mod preview_tests {
         assert!(excerpt.chars().count() <= 768);
         assert_eq!(preview["truncated"], true);
         assert_eq!(original(&e, true)["text"], content);
+    }
+
+    #[test]
+    fn room_history_includes_visible_post_to_group_replies_and_excludes_system_and_calls() {
+        let def = BotDefinition {
+            id: "a".into(),
+            name: "A".into(),
+            ..Default::default()
+        };
+        let mut job = Job::new(def, Value::Null, "room:eng".into(), "next".into());
+        job.history_before = 100;
+        let owner = Owner {
+            tenant: "t".into(),
+            user: "u".into(),
+        };
+        let window = Window {
+            key: &owner,
+            job: &job,
+            cutoff: 0,
+            before: 100,
+        };
+        let make_row = |from: &str,
+                        to: &str,
+                        visible: Option<bool>,
+                        room_mode: Option<BotRoomMessageKind>,
+                        seq: i64| {
+            let env = BotEnvelope {
+                version: VERSION.into(),
+                message_id: format!("m-{seq}"),
+                kind: BotKind::Result,
+                from: from.into(),
+                to: to.into(),
+                conversation_id: "room:eng".into(),
+                request_id: "req".into(),
+                task_id: format!("t-{seq}"),
+                root_task_id: "root".into(),
+                parent_task_id: Some("parent".into()),
+                payload: BotPayload {
+                    text: "checked build".into(),
+                    ..Default::default()
+                },
+                visible,
+                audience: Some(BotAudience::User),
+                room_mode,
+                seq,
+                created_at: 10,
+                ..Default::default()
+            };
+            JournalEntry {
+                category: "event".into(),
+                seq,
+                channel: "room:eng".into(),
+                item: env.task_id.clone(),
+                body: serde_json::to_string(&env).unwrap(),
+            }
+        };
+
+        // Visible post_to_group(request, report_back: true) reply from bot:b to bot:a MUST be kept.
+        let kept = window
+            .event(&make_row(
+                "bot:b",
+                "bot:a",
+                Some(true),
+                Some(BotRoomMessageKind::Visible),
+                10,
+            ))
+            .unwrap();
+        assert!(
+            kept.is_some(),
+            "visible bot-to-bot room reply must be included"
+        );
+
+        // System messages, internal Call events, and hidden [PASS] events MUST stay excluded.
+        assert!(window
+            .event(&make_row(
+                "system",
+                "user",
+                Some(true),
+                Some(BotRoomMessageKind::Visible),
+                11,
+            ))
+            .unwrap()
+            .is_none());
+        assert!(window
+            .event(&make_row(
+                "bot:a",
+                "bot:b",
+                Some(true),
+                Some(BotRoomMessageKind::Call),
+                12,
+            ))
+            .unwrap()
+            .is_none());
+        assert!(window
+            .event(&make_row(
+                "bot:b",
+                "bot:a",
+                Some(false),
+                Some(BotRoomMessageKind::Visible),
+                13,
+            ))
+            .unwrap()
+            .is_none());
     }
 }

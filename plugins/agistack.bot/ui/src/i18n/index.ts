@@ -2,19 +2,28 @@ import { useCallback } from 'react';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import type { BotKind } from '@agistack/bot-contracts/generated/BotKind';
 import type { BotState } from '@agistack/bot-contracts/generated/BotState';
+import { consoleEn, consoleZh } from './console';
 import { coreEn, coreZh } from './core';
+import { detailsEn, detailsZh } from './details';
 import { editorsEn, editorsZh } from './editors';
+import { memorySideEn, memorySideZh } from './memorySide';
 import { panelsEn, panelsZh } from './panels';
 
 export const en = {
+  ...consoleEn,
   ...coreEn,
+  ...detailsEn,
   ...editorsEn,
+  ...memorySideEn,
   ...panelsEn,
 } as const;
 
 export const zhCN: Record<keyof typeof en, string> = {
+  ...consoleZh,
   ...coreZh,
+  ...detailsZh,
   ...editorsZh,
+  ...memorySideZh,
   ...panelsZh,
 };
 

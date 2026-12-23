@@ -249,7 +249,6 @@ async fn group_snapshot_verification_and_permission_revocation() {
             &c,
             BotMessage {
                 conversation_id: format!("room:{}", room.id),
-                mentions: Some(vec![b.id.clone()]),
                 ..msg(&a, "team")
             },
         )

@@ -133,6 +133,7 @@ export function useReadCursor(
 export interface Location {
   messageId?: string;
   taskId?: string;
+  seq?: number;
 }
 
 interface Bookmark {
@@ -223,7 +224,11 @@ export function useReadingPosition(
       return;
     }
     const row = Array.from(el.querySelectorAll<HTMLElement>('[data-message-id]')).find(node =>
-      target.messageId ? node.dataset.messageId === target.messageId : node.dataset.botTask === target.taskId);
+      target.messageId
+        ? node.dataset.messageId === target.messageId
+        : target.seq != null
+          ? node.dataset.botSeq === String(target.seq)
+          : node.dataset.botTask === target.taskId);
     if (!row) {
       if (!pending.current || timeline.loading || timeline.error) return;
       if (timeline.more) {

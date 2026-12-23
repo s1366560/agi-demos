@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.bot"
 name = "Bot"
-version = "0.3.6"
+version = "0.4.0"
 description = "Manage Bot conversations, delegate tasks and follow their progress and approvals."
 category = "productivity"
 keywords = ["bot", "assistant", "chat", "delegation"]
@@ -71,6 +71,8 @@ required = [
     "route:register:/acp/messages",
     "route:register:/memories",
     "route:register:/memories/control",
+    "route:register:/memories/journal",
+    "route:register:/memories/undo",
     "route:register:/operations/{id}",
     "route:register:/runs",
     "route:register:/routines",
@@ -91,8 +93,20 @@ required = [
     "route:register:/capabilities",
     "route:register:/bots",
     "route:register:/rooms",
+    "route:register:/rooms/stop",
+    "route:register:/rooms/todos",
+    "route:register:/rooms/tasks",
+    "route:register:/rooms/goal",
     "route:register:/messages",
     "route:register:/control",
+    "route:register:/bootstrap",
+    "route:register:/sections",
+    "route:register:/privacy/release",
+    "route:register:/search",
+    "route:register:/side",
+    "route:register:/side/{id}",
+    "route:register:/usage",
+    "route:register:/bots/batch-model",
 ]
 optional = ["ui:notify"]
 
@@ -184,6 +198,22 @@ path = "/memories/control"
 auth = "required"
 permission = "agistack.bot:use"
 description = "Bot /memories/control"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/memories/journal"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /memories/journal"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/memories/undo"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /memories/undo"
 
 [[routes]]
 response_mode = "unary"
@@ -348,6 +378,38 @@ description = "Bot /rooms"
 [[routes]]
 response_mode = "unary"
 method = "POST"
+path = "/rooms/stop"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /rooms/stop"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/rooms/todos"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /rooms/todos"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/rooms/tasks"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /rooms/tasks"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/rooms/goal"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /rooms/goal"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
 path = "/messages"
 auth = "required"
 permission = "agistack.bot:use"
@@ -360,6 +422,78 @@ path = "/control"
 auth = "required"
 permission = "agistack.bot:use"
 description = "Bot /control"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/bootstrap"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /bootstrap"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/sections"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /sections"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/privacy/release"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /privacy/release"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/search"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /search"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/side"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /side list"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/side"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /side ask"
+
+[[routes]]
+response_mode = "unary"
+method = "DELETE"
+path = "/side/{id}"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /side/{id} delete"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/usage"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /usage"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/bots/batch-model"
+auth = "required"
+permission = "agistack.bot:use"
+description = "Bot /bots/batch-model"
 
 [settings]
 scope = "tenant"
