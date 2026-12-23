@@ -433,3 +433,30 @@ test('forced verification on unchanged inputs honors explicit immutability_viola
   assert.ok(plan.blockers.some((b) => b.code === VERDICT.BLOCK_IMMUTABILITY_VIOLATION && b.plugin_id === 'agistack.agent-runtime'));
   assert.equal(plan.items.find((i) => i.plugin_id === 'agistack.agent-runtime').verdict, VERDICT.BLOCK_IMMUTABILITY_VIOLATION);
 });
+
+test('digestless DSH baseline with payloadProbe and no changedFilesImpact invokes probe before choosing reuse', (t) => {
+  const fx = createSyntheticWorkspace(t);
+  const inv0 = loadWorkspaceInventory(fx.root);
+  const digestless = buildDigestlessBaseline(inv0);
+  let probeCalls = 0;
+
+  const { plan } = runPlan(fx.root, digestless, {
+    payloadProbe: (plugin, node, base) => {
+      probeCalls += 1;
+      return {
+        status: 'ok',
+        verifiedVariants: node.targetVariants,
+        changedVariants: plugin.id === 'agistack.agent-runtime' ? ['portable'] : [],
+        checksumsSha256: plugin.id === 'agistack.agent-runtime' ? 'a'.repeat(64) : base.checksums_sha256,
+        signerKeyId: TRUSTED_KEY_ID,
+      };
+    },
+  });
+
+  assert.equal(probeCalls, inv0.allPlugins.length);
+  assert.equal(plan.status, 'READY');
+  const agent = plan.items.find((i) => i.plugin_id === 'agistack.agent-runtime');
+  assert.equal(agent.verdict, VERDICT.PLAN_TRANSITIVE_PATCH);
+  assert.equal(agent.to_version, '0.3.14');
+  assert.equal(plan.items.find((i) => i.plugin_id === 'agistack.bot').action, 'reuse');
+});
