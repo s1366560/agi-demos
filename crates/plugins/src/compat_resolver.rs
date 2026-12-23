@@ -416,11 +416,7 @@ fn evaluate_version_entry(
     }
 
     let host_os = host.os_arch.split('-').next().unwrap_or(&host.os_arch);
-    let platforms = if contracts.platforms.is_empty() {
-        &item.platforms
-    } else {
-        &contracts.platforms
-    };
+    let platforms = &contracts.platforms;
     if !platforms.is_empty()
         && !platforms.iter().any(|p| {
             let norm = p.trim().to_ascii_lowercase();

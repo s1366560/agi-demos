@@ -563,3 +563,52 @@ fn undeclared_legacy_service_contracts_enforce_host_legacy_version_allowlist() {
     assert_eq!(res_explicit.status, MarketResolutionStatus::Installable);
     assert_eq!(vis_explicit[0].state, VersionVisibilityState::Installable);
 }
+
+#[test]
+fn explicit_version_contracts_with_empty_platforms_stay_unrestricted_despite_latest_platform_filter(
+) {
+    let linux_host = HostCapabilitiesSnapshot::new(
+        "0.3.0",
+        "0.2.0",
+        "cloud",
+        "linux-x86_64",
+        vec!["execution:process".into()],
+        BTreeMap::new(),
+    );
+    let v2_win_only = version_entry(
+        "2.0.0",
+        MarketVersionContracts {
+            platforms: vec!["windows".into()],
+            ..Default::default()
+        },
+    );
+    let v1_unrestricted = version_entry("1.0.0", MarketVersionContracts::default());
+    let mut v09_legacy_without_contracts =
+        version_entry("0.9.0", MarketVersionContracts::default());
+    v09_legacy_without_contracts.contracts = None;
+
+    let mut item = empty_summary(
+        "acme.multi-platform",
+        "2.0.0",
+        vec![v2_win_only, v1_unrestricted, v09_legacy_without_contracts],
+    );
+    item.platforms = vec!["windows".into()];
+
+    let (res, per_version) = resolve_market_item(&item, &linux_host, &[], "stable");
+    assert_eq!(
+        per_version[0].state,
+        VersionVisibilityState::UnsupportedOrUnknown
+    );
+    assert_eq!(
+        per_version[1].state,
+        VersionVisibilityState::Installable,
+        "explicit empty platforms must remain unrestricted even when latest summary is windows-only"
+    );
+    assert_eq!(
+        per_version[2].state,
+        VersionVisibilityState::UnsupportedOrUnknown,
+        "legacy entry without explicit contracts still inherits item.platforms"
+    );
+    assert_eq!(res.status, MarketResolutionStatus::Installable);
+    assert_eq!(res.latest_installable_version.as_deref(), Some("1.0.0"));
+}

@@ -62,6 +62,7 @@ pub fn parse_dsh_v1_index(
             .map(str::to_string)
             .unwrap_or_else(|| sanitize_plugin_id(name));
 
+        let summary_platforms = extract_string_array(p.get("platforms"));
         let mut versions: Vec<MarketVersionEntry> = Vec::new();
         if let Some(arr) = p.get("versions").and_then(Value::as_array) {
             for (v_idx, v) in arr.iter().enumerate() {
@@ -95,7 +96,7 @@ pub fn parse_dsh_v1_index(
                     .get("prerelease")
                     .and_then(Value::as_bool)
                     .unwrap_or_else(|| ver.contains('-'));
-                let contracts = parse_version_contracts(vo, idx, v_idx)?;
+                let contracts = parse_version_contracts(vo, &summary_platforms, idx, v_idx)?;
                 versions.push(MarketVersionEntry {
                     install_spec: None,
                     signer_key_id: vo
@@ -188,7 +189,7 @@ pub fn parse_dsh_v1_index(
             keywords: extract_string_array(p.get("keywords")),
             index_id: index_id.to_string(),
             engine_range,
-            platforms: extract_string_array(p.get("platforms")),
+            platforms: summary_platforms,
             stars: p.get("stars").and_then(Value::as_u64).unwrap_or(0),
             forks: p.get("forks").and_then(Value::as_u64).unwrap_or(0),
             homepage: p
@@ -228,6 +229,7 @@ pub fn parse_dsh_v1_index(
 
 fn parse_version_contracts(
     vo: &serde_json::Map<String, Value>,
+    summary_platforms: &[String],
     pkg_idx: usize,
     ver_idx: usize,
 ) -> Result<Option<crate::compat_resolver::MarketVersionContracts>, String> {
@@ -263,7 +265,10 @@ fn parse_version_contracts(
             }
             contracts
         }
-        None => crate::compat_resolver::MarketVersionContracts::default(),
+        None => crate::compat_resolver::MarketVersionContracts {
+            platforms: summary_platforms.to_vec(),
+            ..Default::default()
+        },
     };
 
     if let Some(raw_hints) = raw_hints {
