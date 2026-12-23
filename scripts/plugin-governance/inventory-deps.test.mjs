@@ -443,3 +443,97 @@ test('uiLockSubgraph captures resolved non-external pnpm UI dependencies and det
   assert.notEqual(swap2.contentDigest, swap1.contentDigest);
   assert.notEqual(swap2.inputDigest, swap1.inputDigest);
 });
+
+test('resolvePluginGraph unifies Cargo features across dependency paths before traversal', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gov-cargo-unify-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (rel, content) => {
+    const full = path.join(dir, rel);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  };
+
+  write('rust-toolchain.toml', '[toolchain]\nchannel = "1.100.1"\n');
+  write('.node-version', '26.15.1\n');
+  write('market/trusted-publishers.json', JSON.stringify({
+    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: { public_key_ed25519: 'AAAA', label: 'Test' },
+  }));
+  write('Cargo.toml', [
+    '[workspace]',
+    'members = ["crates/path-left", "crates/path-right", "crates/shared", "crates/leaf", "crates/extra", "plugins/agistack.alpha/backend"]',
+    '[workspace.package]',
+    'version = "0.2.0"',
+  ].join('\n'));
+  write('crates/extra/Cargo.toml', '[package]\nname = "extra"\nversion = "0.2.0"\n');
+  write('crates/extra/src/lib.rs', 'pub fn extra() -> u32 { 1 }\n');
+  write('crates/leaf/Cargo.toml', [
+    '[package]',
+    'name = "leaf"',
+    'version = "0.2.0"',
+    '[features]',
+    'y = ["dep:extra"]',
+    '[dependencies]',
+    'extra = { path = "../extra", optional = true }',
+  ].join('\n'));
+  write('crates/leaf/src/lib.rs', 'pub fn leaf() {}\n');
+  write('crates/shared/Cargo.toml', [
+    '[package]',
+    'name = "shared"',
+    'version = "0.2.0"',
+    '[features]',
+    'left = ["dep:leaf"]',
+    'right = ["leaf?/y"]',
+    '[dependencies]',
+    'leaf = { path = "../leaf", optional = true }',
+  ].join('\n'));
+  write('crates/shared/src/lib.rs', 'pub fn shared() {}\n');
+  write('crates/path-left/Cargo.toml', [
+    '[package]',
+    'name = "path-left"',
+    'version = "0.2.0"',
+    '[dependencies]',
+    'shared = { path = "../shared", features = ["left"] }',
+  ].join('\n'));
+  write('crates/path-left/src/lib.rs', 'pub fn left() {}\n');
+  write('crates/path-right/Cargo.toml', [
+    '[package]',
+    'name = "path-right"',
+    'version = "0.2.0"',
+    '[dependencies]',
+    'shared = { path = "../shared", features = ["right"] }',
+  ].join('\n'));
+  write('crates/path-right/src/lib.rs', 'pub fn right() {}\n');
+  write('plugins/agistack.alpha/agistack-plugin.toml', [
+    'schema_version = "2.1"',
+    'id = "agistack.alpha"',
+    'name = "Alpha"',
+    'version = "0.3.0"',
+    '[compatibility]',
+    'host_api = "^0.2.0"',
+    '[runtime]',
+    'kind = "wasm_module"',
+    'entry = "backend/plugin.wasm"',
+  ].join('\n'));
+  write('plugins/agistack.alpha/backend/Cargo.toml', [
+    '[package]',
+    'name = "agistack-alpha"',
+    'version = "0.3.0"',
+    '[dependencies]',
+    'path-left = { path = "../../../crates/path-left" }',
+    'path-right = { path = "../../../crates/path-right" }',
+  ].join('\n'));
+  write('plugins/agistack.alpha/backend/src/lib.rs', 'pub fn run() -> u32 { 1 }\n');
+
+  const graph1 = resolvePluginGraph(dir, loadWorkspaceInventory(dir));
+  const node1 = graph1.nodes.get('agistack.alpha');
+  assert.ok(
+    node1.workspaceCrateDirs.includes('crates/extra'),
+    `Expected unified features to include crates/extra, got: ${JSON.stringify(node1.workspaceCrateDirs)}`,
+  );
+  assert.equal(affectedPluginsForFiles(graph1, ['crates/extra/src/lib.rs']).has('agistack.alpha'), true);
+
+  write('crates/extra/src/lib.rs', 'pub fn extra() -> u32 { 2 }\n');
+  const node2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  assert.notEqual(node2.contentDigest, node1.contentDigest);
+  assert.notEqual(node2.inputDigest, node1.inputDigest);
+});

@@ -116,79 +116,138 @@ function loadWorkspaceCrates(repoRoot, workspaceMembers) {
 }
 
 function resolveCargoClosure(repoRoot, crates, startDir, { defaultFeatures, initialFeatures = [] }) {
-  const visitedStates = new Set();
-  const wsDirs = new Set();
+  const crateStates = new Map();
   const externalRoots = new Set();
 
-  function visit(crateDir, useDefaults, extraFeatures) {
+  function activateCrate(crateDir, useDefaults, extraFeatures) {
     const crate = crates.byDir.get(crateDir);
-    if (!crate) return;
+    if (!crate) return false;
+    let mutated = false;
+    let state = crateStates.get(crateDir);
+    if (!state) {
+      state = {
+        useDefaults: false,
+        pending: [],
+        processedTokens: new Set(),
+        activeFeats: new Set(),
+        activeOptionalDeps: new Set(),
+        depExtraFeats: new Map(),
+      };
+      crateStates.set(crateDir, state);
+      mutated = true;
+    }
     const featsTable = crate.toml.features ?? {};
-    const activeFeats = new Set();
-    const activeOptionalDeps = new Set();
-    const depExtraFeats = new Map();
-
-    const addDepFeat = (depKey, featName) => {
-      if (!depExtraFeats.has(depKey)) depExtraFeats.set(depKey, new Set());
-      depExtraFeats.get(depKey).add(featName);
-    };
-
-    const queue = [...extraFeatures];
-    if (useDefaults && Array.isArray(featsTable.default)) queue.push(...featsTable.default);
-
-    const allDeps = { ...(crate.toml.dependencies ?? {}), ...(crate.toml['build-dependencies'] ?? {}) };
-    while (queue.length > 0) {
-      const item = queue.pop();
-      if (typeof item !== 'string' || !item) continue;
-      if (item.startsWith('dep:')) {
-        activeOptionalDeps.add(item.slice(4));
-        continue;
-      }
-      const slash = item.indexOf('/');
-      if (slash > 0) {
-        const rawDep = item.slice(0, slash);
-        const feat = item.slice(slash + 1);
-        const weak = rawDep.endsWith('?');
-        const depKey = weak ? rawDep.slice(0, -1) : rawDep;
-        if (!weak && allDeps[depKey]?.optional === true) activeOptionalDeps.add(depKey);
-        addDepFeat(depKey, feat);
-        continue;
-      }
-      if (activeFeats.has(item)) continue;
-      activeFeats.add(item);
-      if (Array.isArray(featsTable[item])) {
-        queue.push(...featsTable[item]);
-      } else if (allDeps[item]?.optional === true) {
-        activeOptionalDeps.add(item);
+    if (useDefaults && !state.useDefaults) {
+      state.useDefaults = true;
+      if (Array.isArray(featsTable.default)) {
+        for (const item of featsTable.default) {
+          if (typeof item === 'string' && item && !state.processedTokens.has(item)) {
+            state.pending.push(item);
+            mutated = true;
+          }
+        }
       }
     }
+    for (const item of extraFeatures) {
+      if (typeof item === 'string' && item && !state.processedTokens.has(item)) {
+        state.pending.push(item);
+        mutated = true;
+      }
+    }
+    return mutated;
+  }
 
-    const stateKey = `${crateDir}|${useDefaults ? 1 : 0}|${[...activeFeats].sort().join(',')}|${[...activeOptionalDeps].sort().join(',')}`;
-    if (visitedStates.has(stateKey)) return;
-    visitedStates.add(stateKey);
-    if (crateDir !== startDir) wsDirs.add(crateDir);
+  const addDepFeat = (state, depKey, featName) => {
+    let feats = state.depExtraFeats.get(depKey);
+    if (!feats) {
+      feats = new Set();
+      state.depExtraFeats.set(depKey, feats);
+    }
+    if (feats.has(featName)) return false;
+    feats.add(featName);
+    return true;
+  };
 
-    for (const [depKey, spec] of Object.entries(allDeps)) {
-      const isObj = spec && typeof spec === 'object';
-      if (isObj && spec.optional === true && !activeOptionalDeps.has(depKey)) continue;
-      const pkgName = (isObj && typeof spec.package === 'string') ? spec.package : depKey;
-      if (isObj && typeof spec.path === 'string') {
-        const resolved = toPosix(path.relative(repoRoot, path.resolve(repoRoot, crateDir, spec.path)));
-        const childDefaults = spec['default-features'] !== false;
-        const childFeats = [
-          ...(Array.isArray(spec.features) ? spec.features : []),
-          ...(depExtraFeats.get(depKey) ?? []),
-        ];
-        visit(resolved, childDefaults, childFeats);
-      } else {
-        externalRoots.add(pkgName);
+  let changed = activateCrate(startDir, defaultFeatures, initialFeatures);
+  while (changed) {
+    changed = false;
+    for (const [crateDir, state] of [...crateStates.entries()]) {
+      const crate = crates.byDir.get(crateDir);
+      if (!crate) continue;
+      const featsTable = crate.toml.features ?? {};
+      const allDeps = { ...(crate.toml.dependencies ?? {}), ...(crate.toml['build-dependencies'] ?? {}) };
+
+      while (state.pending.length > 0) {
+        const item = state.pending.pop();
+        if (typeof item !== 'string' || !item || state.processedTokens.has(item)) continue;
+        state.processedTokens.add(item);
+
+        if (item.startsWith('dep:')) {
+          const depKey = item.slice(4);
+          if (!state.activeOptionalDeps.has(depKey)) {
+            state.activeOptionalDeps.add(depKey);
+            changed = true;
+          }
+          continue;
+        }
+        const slash = item.indexOf('/');
+        if (slash > 0) {
+          const rawDep = item.slice(0, slash);
+          const feat = item.slice(slash + 1);
+          const weak = rawDep.endsWith('?');
+          const depKey = weak ? rawDep.slice(0, -1) : rawDep;
+          if (!weak) {
+            if (Array.isArray(featsTable[depKey]) && !state.processedTokens.has(depKey)) {
+              state.pending.push(depKey);
+              changed = true;
+            }
+            if (allDeps[depKey]?.optional === true && !state.activeOptionalDeps.has(depKey)) {
+              state.activeOptionalDeps.add(depKey);
+              changed = true;
+            }
+          }
+          if (addDepFeat(state, depKey, feat)) changed = true;
+          continue;
+        }
+        if (!state.activeFeats.has(item)) {
+          state.activeFeats.add(item);
+          changed = true;
+        }
+        if (Array.isArray(featsTable[item])) {
+          for (const sub of featsTable[item]) {
+            if (typeof sub === 'string' && sub && !state.processedTokens.has(sub)) {
+              state.pending.push(sub);
+              changed = true;
+            }
+          }
+        } else if (allDeps[item]?.optional === true && !state.activeOptionalDeps.has(item)) {
+          state.activeOptionalDeps.add(item);
+          changed = true;
+        }
+      }
+
+      for (const [depKey, spec] of Object.entries(allDeps)) {
+        const isObj = spec && typeof spec === 'object';
+        if (isObj && spec.optional === true && !state.activeOptionalDeps.has(depKey)) continue;
+        const pkgName = (isObj && typeof spec.package === 'string') ? spec.package : depKey;
+        if (isObj && typeof spec.path === 'string') {
+          const resolved = toPosix(path.relative(repoRoot, path.resolve(repoRoot, crateDir, spec.path)));
+          const childDefaults = spec['default-features'] !== false;
+          const childFeats = [
+            ...(Array.isArray(spec.features) ? spec.features : []),
+            ...(state.depExtraFeats.get(depKey) ?? []),
+          ];
+          if (activateCrate(resolved, childDefaults, childFeats)) changed = true;
+        } else {
+          externalRoots.add(pkgName);
+        }
       }
     }
   }
 
-  visit(startDir, defaultFeatures, initialFeatures);
+  const wsDirs = [...crateStates.keys()].filter((dir) => dir !== startDir);
   return {
-    workspaceCrateDirs: [...wsDirs].sort(),
+    workspaceCrateDirs: wsDirs.sort(),
     externalRoots: [...externalRoots].sort(),
   };
 }
