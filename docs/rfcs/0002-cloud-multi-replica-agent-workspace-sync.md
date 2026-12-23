@@ -1,11 +1,17 @@
-# RFC 0002: AGI Stack Cloud / Kubernetes 多副本 Agent 工作区持续使用与故障恢复
+# RFC 0002: AGI Stack Cloud / Kubernetes 多副本 Agent 工作区持续使用与故障恢复（CubeSandbox 原生持久化方案）
 
-- **状态**: Draft（方案已推荐，**提交评审中；在评审批准前不开展工作区产品代码实施**）
+- **状态**: **Accepted**（`v1.0` 架构路线已由用户正式批准：废弃原 `v0.1`/`v0.2` W2 自研 S3 分块同步引擎路线，全面切换为 **CubeSandbox Provider-Native 持久化工作区**；按阶段拆分为独立可逆 PR 推进，每阶段须经 CI 与评审合并后再进入下一阶段）
 - **仓库路径**: `docs/rfcs/0002-cloud-multi-replica-agent-workspace-sync.md`
-- **关联配套 RFC**: [`0001-cloud-multi-replica-plugin-persistence-and-sync.md`](./0001-cloud-multi-replica-plugin-persistence-and-sync.md)（多副本插件持久化与同步，**严格独立协议，不混为一谈**）
-- **代码审计基线**: `origin/main` @ `7a118201b8b6f554894d3fa0f458b261c9a4a46a`（`#257` 已合入，基于 `fcc923de0` `#255` 与 `#249`/`#251`）
-- **适用范围**: `agistack-host --profile cloud`（PostgreSQL + S3/MinIO 多副本模式 + `agistack.cloud-sandbox` CubeSandbox / DinD）中的 **Cloud-managed Agent 工作区**；严格保护 Desktop 本地工作区（`agistack.dev-workspace`）与 PC Connector（`agistack.cloud-edge`）外部目录不被隐式同步或越权触达。
-- **明确非目标**: 不扩大 Kubernetes Operator RBAC 或容器 Linux 特权（保持 `runAsNonRoot: true`、`cap_drop: ["ALL"]`、`allowPrivilegeEscalation: false`）；不将宿主机私有目录、桌面外部目录、PC Connector 本地目录或明文凭据同步到云端；不把 Agent 工作区同步与插件期望态同步合并为同一个协议；不在本 RFC 评审通过前落地产品代码或修改真实集群。
+- **关联配套 RFC**: [`0001-cloud-multi-replica-plugin-persistence-and-sync.md`](./0001-cloud-multi-replica-plugin-persistence-and-sync.md)（多副本插件持久化与同步，**严格独立协议、独立演进，不混为一谈**）
+- **代码审计基线**: `origin/main` @ `53cf498eaeced6e9c093d05d05e3c0365b102e00`（已含 `#258` `d8d94a803d`、`#259` `afe40ffb5f`、`#256` `53cf498eae`）
+- **上游参考基线（已逐一核对源码/文档，严禁将 `master` 文档等同于已安装能力）**: `TencentCloud/CubeSandbox` `master` @ `0313a2b9c4af`（最新 Release `v0.9.1`，`2026-12-23`）：
+  - [Using Volumes (`docs/guide/volume.md`)](https://github.com/TencentCloud/CubeSandbox/blob/master/docs/guide/volume.md)
+  - [Cubestor Cross-Node Storage (`docs/architecture/cubestor-storage.md`)](https://github.com/TencentCloud/CubeSandbox/blob/master/docs/architecture/cubestor-storage.md)
+  - [Snapshot, Rollback & Clone (`docs/guide/snapshot-rollback-clone.md`)](https://github.com/TencentCloud/CubeSandbox/blob/master/docs/guide/snapshot-rollback-clone.md)
+  - [JuiceFS Volume Plugin (`examples/volume/juicefs`)](https://github.com/TencentCloud/CubeSandbox/tree/master/examples/volume/juicefs)
+  - 辅助核对：`docs/guide/cross-node-snapshot/requirements.md`、`docs/guide/authentication.md`、`docs/guide/volume-plugin.md`、`sdk/go/{volume,snapshot,models,sandbox}.go`
+- **适用范围**: `agistack-host --profile cloud`（PostgreSQL + S3/MinIO 多副本模式，默认以 **CubeSandbox** 为持久化工作区运行环境；`DinD` 仅保留为显式本地开发/单机配置，严禁自动降级并误报持久化）。严格保护 Desktop 本地工作区（`agistack.dev-workspace`）与 PC Connector（`agistack.cloud-edge`）外部目录不被隐式迁移或同步。
+- **明确非目标**: 不在 AGI Stack 内重复实现分块/扫描/水化/本地缓存/S3 Blob GC 的自研文件同步引擎；不扩大 Kubernetes Operator RBAC 或容器 Linux 特权（保持 `runAsNonRoot: true`、`cap_drop: ["ALL"]`、`allowPrivilegeEscalation: false`）；不自动降级到 DinD 并假称持久化；不隐式迁移 Desktop/PC Connector 目录或处理明文凭据；不与插件同步（RFC 0001）混用协议或抢占 SaaS 迁移槽位 `0014`/`0015`。
 
 ---
 
@@ -13,401 +19,370 @@
 
 | 版本 | 日期 | 基线 / 来源 | 修订摘要 |
 | :--- | :--- | :--- | :--- |
-| `v0.1` | 2026-12-23 | `origin/main` @ `7a118201b8b6f554894d3fa0f458b261c9a4a46a` | 首次提出 Cloud/K8s 多副本 Agent 工作区持续使用与故障恢复方案（策略 W2，Draft 待评审）。 |
-| `v0.2`（评审加固） | 2026-12-23 | PR `#258` Codex Review (`6473081035`, comments `5027581593` & `5027581598`) | 修复两项 P2 数据持久化一致性不变量，并保持 `Draft (Pending Review)` 状态：(1) **对象键作用域与引用计数作用域 1:1 对齐**——将 S3 对象键与 PG `workspace_blobs`/`workspace_manifests`/`workspace_blob_refs` 统一按 `(tenant_id, project_id)` + `storage_generation` 隔离，彻底消除跨项目/跨租户 GC 误删与跨租户去重侧信道；(2) **GC 与并发写入重用的墓碑/代次围栏**——引入四态 `gc_state IN ('staging','active','deleting','deleted')`、单调 `storage_generation`、活跃态复合外键（`ON DELETE RESTRICT ON UPDATE RESTRICT`）与 `workspace_s3_gc_queue` 出箱，禁止发布者复用 `deleting`/`deleted` 分块或清单的 S3 `412`，重传必须分配新代次 `.g<gen+1>` 并物理上传后才允许提交引用，彻底消除删行后并发复用及延迟 `DeleteObject` 导致的数据丢失。 |
+| `v0.1`（已替代） | 2026-12-23 | `origin/main` @ `7a118201b8` | 初版 Draft，提出策略 W2（AGI Stack 自研 S3 16 MiB 分块 + 扫描 + 水化 + 本地 LRU 缓存 + S3 GC 同步引擎）。 |
+| `v0.2`（已替代） | 2026-12-23 | PR `#258` Codex Review (`5027581593` / `5027581598`) | 对原 W2 Draft 补充作用域隔离与墓碑/代次围栏不变量，保持 `Draft (Pending Review)`。 |
+| `v1.0`（**Accepted — 架构切换**） | 2026-12-23 | 用户正式批准；`origin/main` @ `53cf498eae`；CubeSandbox `master` @ `0313a2b9` / `v0.9.1` | **正式替代原 W2 自研同步路线**，改为 **CubeSandbox Provider-Native 持久化工作区**：(1) 逐项核对上游 CubeSandbox 文档/SDK 与当前 AGI Stack 仓库实装能力缺口，严禁将 `master` 文档等同于已部署能力；(2) 普通 Agent 工作区优先评估持久 Volume + `juicefs` 驱动；(3) 严格分离 **VM 快照** 与 **外置 Volume** 的版本/备份/回滚语义，明确未确认远端持久化完成前不得报「已保存」；(4) 如实披露上游 Volume 级版本恢复与 `juicefs` 直读缺口，仅引入必要存储原生能力，不预造并行同步链路；(5) 复用 `sandbox-provider` 与 PG 设计最小业务权威状态、单写者围栏（含防旧沙箱残存双写围栏）与资源生命周期，锁定 Cloud 持久模式默认 CubeSandbox、严禁自动降级 DinD；(6) 明确与 RFC 0001 独立边界、分阶段 PR 文件/依赖矩阵及实测/Mock/Mac 未验证验收分类。 |
 
 ---
 
-## 1. 背景与现状代码审计证据
+## 1. 架构切换背景与策略重评（为何替代原 W2）
 
-在 Cloud / Kubernetes 多副本模式下，AGI Stack 已经通过 PostgreSQL + S3 实现了**会话对话历史、投影检查点、持久收件箱、会话写租约围栏、加密密钥、附件与 Spill**的跨副本连续性（`apps/host/src/storage_wiring.rs:249-360`）。但对当前代码逐层审计发现：**Agent 工作区文件与执行环境仍是完全短暂且单 Pod 隔离的**，一旦跨副本轮询、Pod 重启、HPA 扩缩容或沙箱空闲回收发生，Agent 在工作区产生的文件会立即不可见或永久丢失。
+原 `v0.1`/`v0.2` 提出的策略 W2 在 AGI Stack Host 内自建了一整套类 Git/对象存储的「分块切分 -> 扫描守卫 -> S3 条件上传 -> 树清单 -> 本地安全 LRU 缓存 -> 沙箱水化 -> 三阶段 S3 GC」文件同步引擎。结合项目已深度集成 `TencentCloud/CubeSandbox` 作为 Cloud 默认 MicroVM 沙箱底座的现状，重新评估后发现：
 
-### 1.1 当前工作区与执行路径逐层盘点
+1. **避免重复造轮子与高维护成本**：CubeSandbox 原生已提供 CSI 风格的 Control Plane / Data Plane 持久 Volume 架构（`CubeAPI` + `CubeMaster` 引用计数 + `Cubelet` 节点级挂载 + `virtiofs` 进 MicroVM）以及 `juicefs`（全 POSIX + 对象存储数据 + 分布式元数据引擎）和 `cubestor`（本地 XFS 热路径 + 后台增量同步共享 JuiceFS 基线）两大原生持久层，直接解决跨 Pod、跨节点、沙箱销毁重建后的工作区持续使用问题。
+2. **彻底消除水化/扫描窗口与工具延迟**：使用 CubeSandbox 持久 Volume（`juicefs`）后，MicroVM 挂载即见工作区文件，无需每次跨 Pod 切换都整树拉取分块水化或回合结束全目录扫描上传，也无需在 Host Pod `emptyDir` 维护额外的 Blob LRU 缓存和自研 S3 Blob GC。
+3. **更清晰的控制面与数据面职责边界**：
+   - **CubeSandbox（数据面）**：负责 MicroVM 运行、持久 Volume 挂载/卸载、`juicefs`/`cubestor` 远端持久化与原生 VM 快照/暂停/恢复/回滚；
+   - **AGI Stack Host + PostgreSQL（业务权威控制面）**：只管最小业务权威状态——工作区身份、租户/项目绑定、访问鉴权、任务/持久化状态机、单写者围栏租约、分离的版本引用与资源生命周期；
+   - **SaaS 门户 / Operator（治理与基础设施）**：管理配额、全局状态观测、集群声明式配置与备份恢复编排。
 
-| 层级 / 组件 | 现状行为与关键实现 | 多副本 / 故障下的实际后果 | 代码证据 |
-| :--- | :--- | :--- | :--- |
-| **K8s Pod `--workspace` 与 `--data-dir`** | `agistack-operator` 为每个 Host Pod 挂载独立 `emptyDir: {}` 到 `/var/lib/agistack/workspace`（`--workspace`）与 `/var/lib/agistack/data`（`--data-dir`）；DinD 模式下额外挂载第三块 `emptyDir` 到 `/var/lib/docker`。CRD `StorageSpec` 无任何工作区持久化配置 | Pod 重启/驱逐即彻底清空；2+ 副本间 `--workspace` 内容完全割裂 | `apps/operator/src/builders/mod.rs:51-57`, `apps/operator/src/builders/deployment.rs:170-217, 540-575`, `apps/operator/src/crd/cluster.rs:220-237` |
-| **Cloud Sandbox 租约（CubeSandbox / DinD）** | `SessionSandboxManager::leases`（`RwLock<HashMap<(tenant_id, session_id), SessionSandboxLease>>`）、`CubeSandboxProvider::instances`（含 `envdAccessToken`）与 `DockerCloudSandboxProvider::instances`/`volumes`（命名卷 `agistack-sbx-ws-<uuid12>`）**全部纯内存驻留于单 Pod RAM**；插件卸载/Pod 关闭时 `on_dispose_async` 调用 `destroy_all_sandboxes()` 主动销毁全部活跃沙箱 | Turn 1 命中 Pod A 创建 `sbx-A` 写入 `/workspace/app.py`；Turn 2 命中 Pod B 时 `leases` 为空，新建空白 `sbx-B`，Turn 1 文件完全消失且 `sbx-A` 变孤儿；滚动发布或 Pod 优雅退出直接销毁工作区 | `crates/sandbox-provider/src/session_manager.rs:41-49`, `crates/sandbox-provider/src/cubesandbox.rs:39-40, 178-183, 463-471`, `crates/sandbox-provider/src/docker_provider.rs:106-112, 181-193`, `plugins/agistack.cloud-sandbox/backend/src/plugin.rs:265-270` |
-| **文件工具分叉（甚至单 Pod 内已存在割裂）** | `agistack.tools-workspace` 在 `remote_fs_enabled` 时仅将 `read`/`write`/`edit`/`list`/`glob`/`grep` 路由至 `sandbox_fs`（无 `FsVersion` CAS、无 `FileCommitObserver`、Docker `ListDir` 忽略 `recursive`），而 `patch`、`worktree`、`agistack.skills-rules`、`agistack.lsp`、`agistack.deliverables` (`/changes`, `/revert`) 仍直读 Host Pod 本地 `--workspace` (`emptyDir`) | 即便在单 Pod 上，Agent 用 `write` 写进沙箱 `/workspace` 的文件对 `patch`/`worktree`/`skills-rules`/`lsp`/`deliverables` 不可见；跨 Pod 后更彻底丢失 | `plugins/agistack.tools-workspace/backend/src/plugin.rs:321-334`, `plugins/agistack.tools-workspace/backend/src/plugin/scoped_sandbox_fs.rs:13-291`, `crates/sandbox-provider/src/docker_provider.rs:668-696`, `plugins/agistack.skills-rules/backend/src/plugin.rs:334-340`, `plugins/agistack.deliverables/backend/src/review.rs:68-211` |
-| **POSIX 与工具语义依赖** | `LocalFileSystemAdapter` 依赖 `O_NOFOLLOW`、`FsVersion (dev, ino, size, mtime + SHA-256)`、`create_new` + `sync_all` + 原子 `rename`；`FileCommitObserver` 强校验 `ino != 0` 与 `ctime/mtime`（在 `remote_fs_enabled` 时被关闭）；`LspHost` 持有打开目录 fd 并校验 `(dev, ino)` 一致；`worktree` 要求真实 `.git` 与 `HARDENED_GIT_ARGS` | 任何破坏 POSIX 原子重命名、inode 稳定性或 `git`/编译链随机读写的虚拟文件系统方案都会破坏现有工具与恢复核实协议 | `crates/tools-builtin/src/path_guard.rs:24-169`, `crates/tools-builtin/src/local_fs.rs:117-215`, `crates/tools-builtin/src/file_commit.rs:34-108`, `crates/lsp/src/client.rs:175-228`, `crates/tools-builtin/src/exec_tools.rs:265-347` |
-| **工作区身份模型现状** | `session_headers` 仅存 `workspace_root TEXT` 与 Desktop 专属 `workspace_binding JSONB`（`0006`）；`crates/workspace-policy/src/dispatch.rs:89-96` 与 `agent-runtime/workspace.rs:23` 在 Cloud 下显式拒绝 `SessionWorkspaceBinding`；`projects` 表已定义（`0001:57-65`）但运行时仅用进程级静态字符串 `AGISTACK_PG_PROJECT_ID`（默认 `"default"`） | Cloud 模式目前缺乏一等公民 `workspace_id` / 版本实体与跨会话工作区归属边界 | `crates/storage-pg/migrations/0001_initial_schema.sql:57-65, 93-111`, `crates/storage-pg/migrations/0006_session_workspace_binding.sql`, `crates/workspace-policy/src/dispatch.rs:89-96`, `crates/workspace-policy/src/dev_workspace_auth.rs:74-88` |
-| **桌面工作区与 PC Connector 边界** | `agistack.dev-workspace` 仅在 `desktop`/`test` 激活（Cloud 下显式拒绝启动）；`agistack.cloud-edge`（PC Connector）通过反向 WS 隧道将任务/工具派发至用户 PC 本机，采用降权 `device_tunnel` 主体（`member`/`viewer` + 窄权限白名单），文件严格留在用户 PC 本地 | 明确了「外部桌面/PC 目录」与「云端托管工作区」天然分离的架构基线，同步方案不得越界触碰 PC 本地目录 | `plugins/agistack.dev-workspace/backend/src/desktop.rs:63-70`, `plugins/agistack.cloud-edge/backend/src/binding_store.rs:176-223`, `plugins/agistack.cloud-edge/backend/src/tunnel_client.rs:130-149, 384-439` |
-| **已有可复用 PG / S3 基础设施** | (1) `session_headers` 分布式写租约围栏（`lease_owner`/`lease_epoch`/`lease_expires_at_ms` + 独立 `lease_pool` + PG `clock_timestamp()` + `TurnLeaseGuard`）；(2) `durable_inbox_wal`（`0011`）与 `session_documents`/`bindings`（`0007`/`0008`）；(3) S3 `attachments/<sha256>`（16 MiB）、`PreparedSpillObjects`（`If-None-Match: *`）、`S3ObjectStore::{put_file_bounded, get_to_file_bounded}`（16 MiB 分片流式传输）；(4) `AgiStackBackup` 备份整个 PG + `spec.storage.s3.keyPrefix` 下全量 S3 对象（单对象上限 512 MiB） | 现有 PG 租约围栏、S3 不可变分片传输与 Operator PG+S3 备份管线均可直接作为工作区持久化的稳固底座 | `crates/storage-pg/src/session_store_leases.rs:116-240`, `crates/harness/src/runtime/lease_fence.rs:23-183`, `crates/storage-s3/src/file_transfer.rs:1-300`, `crates/storage-s3/src/prepared_spill_objects.rs:102-141`, `apps/operator/src/backup_exec/mod.rs:351-442` |
+### 1.1 修订后的核心决策对比
 
----
-
-## 2. 数据边界四分类清单（严防越界与隐私泄露）
-
-必须先在架构层画清 4 类数据的硬边界，再设计任何同步协议：
-
-| 类别 | 典型内容与现存代码锚点 | 同步与持久化规则 |
+| 维度 | 原 W2（已废弃：AGI Stack 自研 S3 分块同步） | **新方案 W-Native（已批准：CubeSandbox 原生持久化）** |
 | :--- | :--- | :--- |
-| **A. Cloud-managed Workspace（云端托管工作区 — 必须持久与跨副本同步）** | Agent 在云端工作区中创建/修改的源码、文档、配置、测试脚本、报告、数据样本、工作区级受控 `.git` 仓库元数据（受大小与白名单约束）、云端工作区级技能与规则（`.agistack/skills`, `.agistack/rules`, `AGENTS.md`）以及版本提交元数据与交付产物引用 | **纳入本 RFC 多副本持久化与同步**：按 `(tenant_id, project_id, workspace_id)` 隔离，经版本提交进入共享持久层，支持跨 Pod 交替执行、故障续跑、显式冲突解决与 `AgiStackBackup`/`AgiStackRestore` |
-| **B. Desktop / PC 外部目录（严禁隐式同步上云）** | Desktop `agistack.dev-workspace` 挂载的用户本机多目录、`../.agistack-worktrees` 隔离工作树、PC Connector（`agistack.cloud-edge`）在 `DeviceHello.workspaces` 中通告的本机目录 | **用户设备主权数据，严禁隐式上传或镜像至 Cloud S3/PG/PVC**：仅允许在本机 Desktop 执行，或经用户显式授权通过 `agistack.cloud-edge` 反向隧道以 `device_tunnel` 降权身份在 PC 本地就地执行；若未来需要「手动上传文件/导入压缩包至某云端工作区」，必须作为显式用户上传动作并经过单独审核与配额校验 |
-| **C. 临时执行缓存与构建中间物（显式排除出同步集合）** | 依赖与构建目录（延续 `crates/tools-builtin/src/fs_tools.rs:20` `SKIP_DIRS`：`.venv/`, `node_modules/`, `target/`, `__pycache__/`, `.next/`, `dist/`, `build/`, `.gradle/`, `.cargo/registry`）、LSP 索引缓存、`/tmp` tmpfs、原子写入临时文件 `.agistack-tmp-*`、QuickJS `.qjsc` 字节码缓存、Wasmtime `code_cache`、`models_dev_catalog.json`、DinD `/var/lib/docker` 镜像层 | **不跨副本同步、不入库、不进备份**：高频抖动且体积巨大，跨架构不可移植；允许在沙箱本地或按需重建（未来若需加速大型编译，可单独设计非权威、可丢弃的只读编译缓存层，不混入工作区版本树） |
-| **D. 严格禁止同步的数据（Fail-Closed 拦截）** | Host 私有与系统目录（`BLOCKED_SYSTEM_ROOTS`：`/etc`, `/proc`, `/sys`, `/dev`, `/root`, `/run` 等；`BLOCKED_HOME_SUBDIRS`：`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.docker`, `~/.config/gcloud`）、`data_dir/credential-vault/`、`.agistack-data.lock`、`agistack.db`/`identity.db`、`profiles/<profile>/` 插件解压目录、逃逸工作区根的符号链接（`SYMLINK_ESCAPE_DENIED`）、非普通文件（FIFO/Socket/设备节点）、明文凭据与敏感密钥文件（`envdAccessToken`、JWT、API Key、`PGPASSFILE`、默认阻断 `.env` / `.env.*` / `*.pem` / `*.key` / `id_rsa*` 等，除非显式声明的脱敏模板如 `.env.example`） | **提交扫描期硬拒绝或强制忽略**：扫描器在构造快照前强制使用 `O_NOFOLLOW` + 规范路径 containment 校验 + 敏感文件守卫，任何越界链接、特殊文件或明文宿主机凭据严禁写入 S3 或 PG |
+| **数据面实现** | Host 自建扫描器、16 MiB 分块、清单、LRU 缓存、水化器、S3 Blob GC | **零自研同步引擎**：直接复用 CubeSandbox 持久 Volume（优先 `juicefs`）与原生 `virtiofs` 挂载 |
+| **跨 Pod 切换成本** | 每次换 Pod 需拉取缺失分块并水化整树 | **秒级挂载/复连**：同一 `volumeID` 由目标节点 Cubelet 复用或挂载，数据零搬运 |
+| **POSIX / `git` / `SQLite` 语义** | 水化后本地 POSIX，但提交前未落远端且受扫描规则约束 | `juicefs` 原生提供全 POSIX（实测 `git init+commit` 1.4s、`SQLite` 可用、目录列举 39ms），凭据留在宿主机不进沙箱 |
+| **VM 快照 vs 工作区文件** | 全部绑定到自研 S3 树清单 | **语义显式解耦**：VM 快照管内存+rootfs，外置 Volume 独立持久化（不随 VM 回滚），避免误导用户 |
+| **DinD 角色** | 允许与 CubeSandbox 混合降级 | **Cloud 持久模式锁定 CubeSandbox 默认且 Fail-Closed**；DinD 仅保留为显式本地开发/单机模式，绝不自动降级并误报持久化 |
+| **权限与安全面** | 无 Operator RBAC 扩张，但需处理 Host 侧缓存与跨租户去重风险 | **同样零 Operator RBAC 扩张、零容器特权扩张**；Host 作为 CubeAPI 唯一受控代理，补齐 CubeSandbox 自身缺失的多租户属主隔离 |
 
 ---
 
-## 3. 多策略方案对比与决策矩阵
+## 2. 上游 CubeSandbox 能力与当前 AGI Stack 代码实装差距核对
 
-### 3.1 候选方案概述
+> **硬原则（防文档幻觉）**：上游 `TencentCloud/CubeSandbox` `master` 文档代表上游最新演进能力，**绝不等同于目标集群已安装版本，更不等同于当前 AGI Stack 代码已接入能力**。每一项能力都必须在接入时声明最低 CubeSandbox 平台版本并在启动/探测阶段 Fail-Closed 校验。
 
-- **策略 W1：每工作区持久卷（Per-Workspace PV/PVC）**
-  - 子模式 W1a（RWO PVC + 节点亲和/StatefulSet）：每个工作区分配独立 `ReadWriteOnce` PVC，Pod 必须调度到同节点/同 AZ 才能挂载；无法被远端 CubeSandbox MicroVM 直接挂载，且 Operator 必须新增 PVC/PV 管理 RBAC 并面临每集群数千 PVC 的附着数上限瓶颈。
-  - 子模式 W1b（RWX 共享文件卷：NFS / EFS / CephFS / Azure Files）：多 Pod 同时挂载同一 RWX 卷并通过子目录隔离各工作区；仍无法原生直挂给外部 CubeSandbox MicroVM，在 Kind/裸金属集群缺乏开箱即用高性能 RWX StorageClass，高并发 `git`/锁/inode 语义脆弱，且无法与 PG 做时间点一致备份。
-- **策略 W2（推荐，提交评审）：对象存储不可变内容寻址快照（S3/MinIO 分块 Blob + 树清单 Manifest）+ PostgreSQL 权威元数据、版本账本与单写者租约围栏 + 沙箱/本地真实 POSIX 工作树按需水化（Hydrate -> Execute on Real POSIX -> Atomic Commit）**
-  - **权威状态**：PostgreSQL 保存工作区身份、访问控制、单写者围栏租约（`lease_owner`/`lease_epoch`/`clock_timestamp()`）、提交历史（`workspace_revisions`）、显式冲突分支与强引用账本；S3/MinIO 在 `[<key_prefix>/]workspaces/v1/` 下保存不可变、内容寻址、16 MiB 分块的文件字节（`If-None-Match: *`）与规范树清单（`manifest_sha256`）。
-  - **执行期 POSIX 水化**：当某 Pod 为会话/任务获取工作区写租约时，将目标已提交版本 `R` 水化到**隔离的真实 POSIX 执行目录**（优先是该会话专属的 CubeSandbox MicroVM `/workspace` 或 DinD 沙箱 `/workspace`，并统一将 `agistack.tools-workspace` 全工具集含 `patch`/`worktree`/`skills-rules`/`deliverables` 收敛至同一工作区视图），执行期间 100% 享受本地零网络延迟的原生 POSIX 语义；在回合完成、安全工具批边界、用户显式保存或优雅排空（`SIGTERM`）时，仅增量扫描并提交变更分块至 S3，随后在 PG 中以 `lease_epoch` + `expected_base_revision` CAS 提交 `R + 1`。
-  - **热沙箱可选复用（仅作可丢弃加速缓存）**：对于支持持久句柄的 CubeSandbox，可在加密金库（`plugin_encrypted_secrets`）+ PG 缓存 `(sandbox_id, hydrated_revision)`；若下一轮命中 Pod B 时该沙箱仍健康且版本匹配，可直接复连省去水化开销；若沙箱死亡、Pod 崩溃或处于 DinD 模式，Pod B 透明重建沙箱并从 PG+S3 精准水化到最后已提交版本 `R`，零权威状态损失。
-- **策略 W3：托管 Git / 外部仓库后端（Per-Workspace Git Remote）**
-  - 每个云端工作区映射到一个内部或外部托管 Git 仓库（Gitea/GitLab/GitHub/bare repo），通过 `git fetch`/`commit`/`push` 实现跨副本同步。
-  - 虽天然具备代码 diff/branch/merge 语义，但强依赖额外 Git 服务或外部用户凭据，对大文件/二进制交付物/非代码 Agent 工作区不友好，未 push 的中断中间态难以和 `session_events` 原子协同，且完全游离于 `AgiStackBackup`/`AgiStackRestore` 体系之外。更适合作为 W2 之上的**可选用户显式 Git 远端导入/导出集成**，而非核心持久化底座。
-- **策略 W4（评估后否决）：基于 FUSE 的实时对象存储挂载（s3fs / mountpoint-s3）**
-  - 需容器特权（`/dev/fuse` + `SYS_ADMIN`），直接违背当前 `allowPrivilegeEscalation: false` + `cap_drop: ["ALL"]` 安全基线；且无法满足 `O_NOFOLLOW` 原子重命名、稳定 `(dev, ino)`、`FileCommitObserver`、`LspHost` fd 钉住与 `git` 索引锁语义。
+### 2.1 上游官方能力与版本门槛核对（`master` @ `0313a2b9` / Release `v0.9.1`）
 
-### 3.2 八维决策矩阵
+| 能力域 | 上游 REST 端点 / 驱动契约 | 最低 CubeSandbox 平台版本 | 上游关键行为与约束（已核对文档与 Go SDK 源码） |
+| :--- | :--- | :--- | :--- |
+| **基础持久 Volume CRUD 与建箱挂载** | `POST /volumes`、`GET /volumes`、`GET /volumes/{id}`、`DELETE /volumes/{id}`、`POST /sandboxes`（请求体 `volumeMounts: [{name, path, readOnly}]`） | **>= 0.6.0**（CubeAPI + CubeMaster + Cubelet 全部升级） | `name`/`volumeID` 匹配 `^[a-zA-Z0-9_-]{1,128}$`；`GET /volumes` 不返回 `token`；`DELETE /volumes/{id}` 在任意沙箱挂载中（`refcount != 0`）返回 **`409`** 拒绝删除；读写/只读是**每次挂载属性（per-attachment）**，非全局只读快照；同沙箱不可重复挂载同一 Volume。 |
+| **动态每卷参数绑定 `private_data`** | `POST /v2/volumes`（可选 `private_data <= 1024B` UTF-8 BMP） | **>= 0.8.0**（CubeAPI + 全部 CubeMaster + Cubelet；绝不回退 `/volumes`） | 主要用于 `s3` 插件按卷指定 `bucket`/`prefix`/`cred_ref`（严禁传明文密钥）；**实查 `examples/volume/juicefs/cube-volume-juicefs.sh:377`：`juicefs` 驱动忽略 `--private-data`，目录严格按 `volumes/<volume_id>/` 派生**。 |
+| **运行中沙箱热挂载 Volume** | `POST /sandboxes/{id}/volumes`（`{volumeID, path, readOnly}`） | **>= 0.9.0**（需 `HotplugVirtioFs` 支持） | 仅支持运行中沙箱（暂停态返回 `409`）；幂等重发同参数成功、不同路径/模式返回 `409`；**无运行期卸载（No Detach）**——一旦热挂载直到沙箱销毁才解挂，且会导致既有 VM 快照回滚失败（`409 snapshot_rollback_volume_mounts_changed`）。 |
+| **无沙箱直读 Volume 内容** | `POST /volumes/{id}/content-url` | **>= 0.9.0** + 插件实现 `Presign` Hook | 返回 15 分钟只读预签名 URL（单 Key 或单前缀列表）。**实查 `cube-volume-juicefs.sh:386`：`juicefs` 插件仅实现 `create`/`destroy`/`attach`/`detach`，未实现 `presign`**，调用返回 `500`/`501`；目前仅 `s3` 插件内置支持。 |
+| **JuiceFS Volume 驱动（`driver="juicefs"`）** | 控制面 `mkdir`/`juicefs rmr`（Helm 用独立非特权 controller Pod）；数据面 `juicefs mount --subdir volumes/<id>`、`juicefs umount --flush` | 同基础 Volume（>= 0.6.0），`--flush` 需 `juicefs >= 1.4.0`；已内置于上游 one-click 与 Helm | 全 POSIX（`git`、`SQLite`、文件锁、目录列举）；每卷以 `--subdir` 隔离，沙箱看不到根目录也无对象存储凭据；默认**关闭文件时同步上传对象存储**；若配 `MOUNT_OPTS='--writeback'` 虽提升小文件写 5x，但数据滞留节点 `CACHE_DIR` 直到异步上传或卸载 `--flush`（节点缓存盘丢失会丢数据）；删除进 JuiceFS Trash（`--trash-days` 默认 1 天）。 |
+| **S3 Volume 驱动（`driver="s3"`）** | 内置默认插件（静态 Go + `s3fs`） | >= 0.6.0（动态 `cred_ref` >= 0.8.0，`Presign` >= 0.9.0） | 适合一次写入/多次读取的数据集、交付物与多租户自定义桶；**不适合普通代码 Agent 工作区**（实测 `SQLite` 写入直接失败，`git init+commit` 12.4s vs `juicefs` 1.4s，200 小文件 31.6s vs `juicefs` 6.6s）。 |
+| **VM 快照 / 回滚 / 克隆 / Fork** | `POST /sandboxes/{id}/snapshots`（`name`, `ttlSeconds`, `mode: full\|fs-only`）、`GET /snapshots`、`DELETE /snapshots/{id}`、`POST /sandboxes/{id}/rollback`、`POST /sandboxes/{id}/fork` | >= 0.2.0（`ttlSeconds`/`fs-only`/`remoteStatus` 需对应新版本 CubeAPI/CubeMaster/Shim） | **跨节点 Resume / FromSnap 必须使用共享 VM 后端 `--backend cubestor` 或 `--backend jfs`**（`xfs` 仅限源节点；`CubeS3lvol`/`backend=s3` 已在上游 `v1.0.0` 移除）且满足 CPU/内核兼容及 **`remoteStatus == "ready"` / `pauseRemoteStatus == "ready"`**。 |
+| **多租户鉴权边界** | `CUBE_API_KEY`（单密钥）或 `AUTH_CALLBACK_URL`（透传头认证） | 全版本 | **关键安全边界（已核对 `docs/guide/authentication.md`）**：CubeSandbox Volume **无内置 owner 字段**；`AUTH_CALLBACK_URL` **只转发 HTTP 头不转发 JSON 请求体**，无法校验 `POST /sandboxes` 的 `volumeMounts`、`POST /v2/volumes` 的 `private_data`，也无法按租户过滤 `GET /volumes`。上游文档明确建议由业务后端代理并网络隔离 CubeMaster/CubeAPI。 |
 
-| 评估维度 | W1a: 每工作区 RWO PVC | W1b: 共享 RWX PVC (NFS/EFS) | W2（推荐）: S3 CAS 快照 + PG 权威元数据/租约 + 本地/沙箱 POSIX 水化 | W3: 外部/自建 Git 仓库后端 | W4: FUSE 实时挂载 S3 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **1. 持久性（Durability）** | 中-高（受单 AZ/卷生命周期绑定） | 高（依赖外部 NFS/EFS SLA） | **极高**：S3 不可变分块（`If-None-Match: *`）+ PG 事务版本账本，无覆盖写损坏 | 中-高（依赖额外 Git 服务器高可用与备份） | 低-中（缓存写回易丢失半写状态） |
-| **2. POSIX / 工具语义** | 强（真实块设备，但跨节点/CubeSandbox 不可用） | 弱-中（NFS 锁、inode 缓存与 `git`/LSP 并发脆弱） | **强**：水化后在沙箱/本地真实 POSIX 目录内执行，100% 满足 `O_NOFOLLOW`、原子 `rename`、真实 `(dev,ino)`、`git`、`bash` 与 LSP | 中（文本源码好，大文件/二进制/非 Git 工作区体验差） | **极差**（破坏 `rename`/inode/`mmap`/`git`/LSP） |
-| **3. 成本（存储与基础设施）** | 差（每工作区最低卷配额浪费 + 云盘附着上限） | 差（需采购运维昂贵 RWX StorageClass，高 IOPS 费） | **最优**：零新增基础设施（复用已有 PG + S3/MinIO），内容寻址跨版本/跨分支自动去重，空闲工作区零计算占用 | 中-差（需额外部署运维 Git 服务与存储） | 低存储但高 API 请求费与延迟放大 |
-| **4. 延迟（热读写与切换）** | 热读写低；跨节点切换调度挂载需 10–60s 且易卡 `Multi-Attach` | 每次元数据/小文件读写均走网络，热编译与搜索延迟高 | **热读写极低（纯本地/沙箱盘）**；首次/跨 Pod 水化仅按增量差量拉取变更分块（毫秒~秒级），配合热 CubeSandbox 复连可接近零水化延迟 | 热读写低；每次同步受 Git pack/gc/大二进制拖累 | 每次 stat/read/write 均高延迟 |
-| **5. 并发与隔离** | RWO 无法跨 Pod 并行读同一工作区；多会话共享困难 | 多写极易破坏文件与 `.git/index`；目录级隔离弱于租约围栏 | **强**：PG 写租约围栏（单写者）+ 多副本无锁一致读已提交快照 + 乐观并发显式冲突分支（零静默覆盖） | 需处理远端锁与合并冲突；多租户鉴权复杂 | 弱（最终一致列表与并发写竞态严重） |
-| **6. 故障恢复与备份一致性** | 卷快照与 PG 难以原子对齐；跨集群 DR 复杂 | 无法与 PG 原子快照，崩溃后易残留半写文件 | **极佳**：PG 账本 + S3 不可变分块天然纳入 `AgiStackBackup`/`AgiStackRestore`（16 MiB 分块远低于 512 MiB 备份上限），Pod/沙箱宕机秒级重建水化 | 游离于 `AgiStackBackup` 之外，需独立备份恢复流程 | 崩溃易产生未刷盘脏缓存 |
-| **7. Operator 与权限面** | 差（必须扩张 Operator PVC/PV/StatefulSet RBAC） | 中-差（需集群预配 RWX StorageClass + 卷挂载） | **最优**：**零新增 Operator RBAC、零容器特权扩张**，延续无状态 Deployment + `emptyDir` 模型 | 差（需新增 Git 凭据密钥与网络 egress 放行） | **不可接受**（需 `SYS_ADMIN`/`/dev/fuse` 破环安全基线） |
-| **8. 现有运行时兼容性** | 与无状态 Deployment 和外部 CubeSandbox MicroVM 冲突 | 与外部 CubeSandbox MicroVM 冲突，无法覆盖 Kind/裸金属 | **高度契合**：直接复用 `SessionLeasePort` 租约围栏模式、`S3ObjectStore` 16 MiB 分片传输、`PreparedSpillObjects` 条件 PUT、CubeSandbox + DinD 与 `AgiStackBackup` | 需新建 Git 传输与凭据管理子系统 | 与 `FileCommitObserver`、`LspHost`、`sandbox-docker` 冲突 |
+### 2.2 当前 AGI Stack 代码实装能力与缺口审计（`origin/main` @ `53cf498eae`）
 
-### 3.3 推荐结论（先交审，批准后方可实施）
-
-**推荐采用策略 W2（S3/MinIO 不可变分块快照 + PostgreSQL 权威元数据/单写者围栏租约 + 沙箱/本地真实 POSIX 按需水化）**，并在未来按需将 **W3（用户主动触发的 Git 远端导入/推送）** 作为可选应用层集成叠加在 W2 之上。
-
-> **评审门禁**：本方案涉及新的工作区领域实体、PG 迁移表、沙箱水化/提交管线及工具收敛，**严格遵循「先交审、后实施」原则**，在用户与协调者正式批准本 RFC 前，不编写任何工作区同步产品代码。
+| 组件 / 文件 | 当前真实实装状态 | 面向 CubeSandbox 持久化工作区的实际缺口 |
+| :--- | :--- | :--- |
+| [`crates/sandbox-provider/src/provider.rs`](../../crates/sandbox-provider/src/provider.rs) | 定义 `CloudSandboxProvider` SPI：`health_check`, `create_sandbox`, `get_sandbox`, `pause_sandbox`, `resume_sandbox`, `destroy_sandbox`, `list_sandboxes`, `exec`, `fs_op`；`SandboxCreateSpec` 仅含 `tenant_id`, `session_id`, `template_id`, `timeout_secs`, `allow_internet_access`, `workdir`, `env_vars`, `metadata` | **无** Volume 生命周期接口、`volumeMounts` 挂载描述、VM 快照/回滚接口、远端持久化状态（`remote_status`/`pause_remote_status`）字段、也无 `supports_volumes`/`supports_volume_content_read` 细分能力声明。 |
+| [`crates/sandbox-provider/src/cubesandbox.rs`](../../crates/sandbox-provider/src/cubesandbox.rs) 与 [`cubesandbox_config.rs`](../../crates/sandbox-provider/src/cubesandbox_config.rs) | 已对接 `/sandboxes`（不含 `volumeMounts`）、`/sandboxes/{id}`（仅解析 `sandboxID/templateID/state/metadata`）、`/pause`、`/resume`、`DELETE /sandboxes/{id}` 及 `envd` `/health`/`/files`/`/filesystem.Filesystem/*`/`/process.Process/Start` | (1) 未对接任何 `/volumes`、`/v2/volumes`、`/sandboxes/{id}/volumes`、`/snapshots`、`/rollback` 端点；(2) **`capabilities()` 硬编码声明 `supports_snapshots: true` 但实际未实现任何快照方法**（须修正为真实能力探测/实现一致）；(3) `instances`（含 `envdAccessToken`）纯内存驻留于单 Pod，`get_sandbox()` 返回 `access_token: None` 导致跨 Pod `exec`/`fs_op`/`resume` 直接报 `NotFound`。 |
+| [`crates/sandbox-provider/src/session_manager.rs`](../../crates/sandbox-provider/src/session_manager.rs) 与 [`session_fallback.rs`](../../crates/sandbox-provider/src/session_fallback.rs) | 内存中 `leases: RwLock<HashMap<(tenant_id, session_id), SessionSandboxLease>>`；**默认配置 `fallback_provider: Some("docker")`, `fallback_enabled: true`**，主 Provider 不可用时熔断自动降级到 Docker | (1) 租约与会话绑定纯单 Pod RAM，无跨 Pod 持久协调；(2) **静默降级风险**：当 CubeSandbox 不可用时若未显式关闭 `fallback_enabled`，会自动切到单 Pod 临时 Docker 容器并继续执行，违背「不自动降级并误报持久化」硬红线。 |
+| [`plugins/agistack.cloud-sandbox/`](../../plugins/agistack.cloud-sandbox/agistack-plugin.toml) 与 [`profiles/cloud.yaml`](../../profiles/cloud.yaml) | `agistack-plugin.toml:147-149` 与 `backend/src/config.rs:19-24` 默认 `active_provider = "cubesandbox"` 但 **`fallback_provider = "docker"`, `fallback_enabled = true`**；`profiles/cloud.yaml:24` 仍写 `sandbox.mode: docker`；`plugin.rs:265-270` 的 `on_dispose_async` 在关闭时无条件调用 `destroy_all_sandboxes()`；`routes.rs` `POST /configure` 允许将 `fallback_enabled` 重开为 `true` | (1) 需在 Cloud 持久模式下锁定 `fallback_enabled = false` 并拒绝启用 `docker` 自动降级；(2) Pod 优雅退出不得在未排空/未确认远端持久化前粗暴丢弃工作状态，且销毁沙箱时须严格保持持久 Volume 不被误删。 |
+| [`apps/operator/src/crd/cluster.rs`](../../apps/operator/src/crd/cluster.rs) 与 [`builders/deployment.rs`](../../apps/operator/src/builders/deployment.rs) | `AgiStackCluster.spec.sandbox.mode` **已默认 `CubeSandbox`**，并在 `deployment.rs:414-449` 注入 `AGISTACK_SANDBOX_ACTIVE_PROVIDER=cubesandbox` + `AGISTACK_SANDBOX_FALLBACK_ENABLED=false`；`SandboxMode::DinD` 为显式可选并挂载 `dind-storage` `emptyDir` | 已有良好的默认基础，后续按需补充声明式 Volume 驱动/持久策略配置项（如 `defaultVolumeDriver: juicefs`、`requireDurableWorkspace: true`）与状态观测，**不新增 Operator RBAC 或容器特权**。 |
+| [`plugins/agistack.tools-workspace/`](../../plugins/agistack.tools-workspace/backend/src/plugin.rs) 及关联工具插件 | `remote_fs_enabled` 时仅 `read/write/edit/list/glob/grep` 走 `sandbox_fs`；`patch`/`worktree`/`skills-rules`/`lsp`/`deliverables` 仍读 Host Pod `--workspace` (`emptyDir`) | 必须在后续阶段将剩余工作区工具收敛至同一 CubeSandbox `/workspace` 视图，消除单 Pod 内沙箱与 Host `emptyDir` 的文件割裂。 |
+| **本地 / macOS 环境现实** | 仓库未内置或固定特定版本的 CubeSandbox 服务端镜像；macOS 无法原生运行 Linux KVM + `/dev/fuse` + Cubelet + JuiceFS | 本机可完整验证 HTTP 线协议（回环 Mock CubeAPI + `envd`）、版本降级/报错 Fail-Closed、PG 租约与状态机；**真实 Linux KVM CubeSandbox + JuiceFS 集群 E2E 在 macOS 上无法实测，必须明确标注「未在 macOS 实测，需 Linux KVM 集群验收」**。 |
 
 ---
 
-## 4. 目标架构与核心时序
+## 3. 核心语义设计：持久 Volume（JuiceFS）、VM 快照分离与持久化诚实汇报
 
-### 4.1 整体架构图
+### 3.1 普通 Agent 工作区驱动选型：优先持久 Volume + JuiceFS
+
+对于 Cloud 普通 Agent 工作区（代码编辑、命令执行、`git`、测试、包构建、轻量 `SQLite`）：
+
+1. **首选驱动：`juicefs` 持久 Volume**
+   - **理由**：完整 POSIX 语义 + 跨节点实时可见 + 数据落对象存储（S3/COS/MinIO）+ 元数据落高可用 PG/Redis/TiKV + 凭据全留宿主机；相比 `s3` (`s3fs`) 在小文件写入、`git` 与 `SQLite` 上具备数量级优势且无功能缺失。
+   - **大依赖目录建议**：遵循上游 `examples/volume/juicefs/README.md` 性能建议，超高频/海量小文件依赖目录（如 `node_modules`、`.venv`、`target`）可按需置于沙箱本地临时盘或缓存卷（通过环境变量如 `CARGO_TARGET_DIR=/tmp/cargo-target`、`PIP_CACHE_DIR=/tmp/pip-cache` 引导），避免放大 FUSE/元数据延迟，同时用户代码与交付物全部稳固留在挂载于 `/workspace` 的 `juicefs` 持久 Volume。
+   - **挂载参数硬约束**：
+     - **默认禁止非安全 `--writeback`**：Cloud 持久工作区默认要求 Cubelet 挂载 `juicefs` 时**不开启 `--writeback`**（文件 `close()` 即同步上传对象存储，节点缓存盘损坏不丢已关闭文件）；
+     - 若某集群运维显式启用 `--writeback` 以换取极速小文件写入，AGI Stack 必须在配置中显式标注 `volume_writeback_mode = async_buffered`：**在执行完 `fsync` 并在沙箱退出触发 `juicefs umount --flush` 确认前，绝不得上报 `persistence_status = durable_confirmed`**（只能报 `buffered_pending_flush`）。
+2. **其他驱动定位（不作为默认代码工作区）**
+   - **`s3` (`s3fs`)**：仅推荐用于只读/写一次大数据集、模型权重、归档产物卷或需 `POST /volumes/{id}/content-url` 预签名直读的独立数据卷；
+   - **`nfs`**：仅限已有企业级 NAS 的集群按需显式配置；
+   - **`cubestor`**：是 **CubeSandbox VM 根盘+内存的跨节点快照/暂停存储层**，**不是 Volume Plugin**；推荐与 `juicefs` 持久 Volume 组合使用——**`juicefs` Volume 持久化 `/workspace` 业务文件，`cubestor` 加速可选的 VM 热暂停/跨节点恢复（进程与运行环境状态）**。
+
+### 3.2 严格分离：VM 快照 vs 外置 Volume 的版本与备份语义
+
+**严禁将 CubeSandbox VM 快照包装或误导为「工作区文件版本快照」**。两者在数据对象、回滚行为与约束上必须彻底拆开：
+
+| 对比维度 | **VM 快照（`vm_snapshot_ref`）** | **外置持久 Volume（`cube_volume_id` + `volume_version_ref`）** |
+| :--- | :--- | :--- |
+| **捕获范围** | MicroVM 内存（`mode="full"`）+ 根文件系统（系统包、工具链、`/tmp`、运行进程）；仅记录外置 Volume 的 `(volumeID, path, readOnly)` 引用元数据 | 工作区业务文件树（挂载在 `/workspace` 下的持久 `juicefs` 数据） |
+| **执行 `POST /sandboxes/{id}/rollback` 时** | 将 MicroVM 内存与 rootfs 原地回滚至快照点 | **外置 Volume 文件绝对不会回滚！** 文件仍停留在最新写入状态；若快照后热挂载过新 Volume，回滚直接失败（`409 snapshot_rollback_volume_mounts_changed`） |
+| **`mode="fs-only"` 快照限制** | 仅捕获 rootfs | **若沙箱挂载了可写 Plugin Volume，上游直接拒绝并返回 `409 snapshot_filesystem_only_shared_volume_unsupported`** |
+| **执行 `clone` / `fork` / `FromSnap` 时** | 派生新 MicroVM 内存与 rootfs 副本 | **共享同一外置 Volume**！除非以 `readOnly: true` 挂载或新建独立 Volume，否则多沙箱会并发写同一目录（必须由 AGI Stack 单写者租约拦阻） |
+| **跨节点持久化确认条件** | 必须使用共享后端（`cubestor`/`jfs`）且轮询 **`remoteStatus == "ready"`**（暂停包须 **`pauseRemoteStatus == "ready"`**）；`xfs` 仅源节点本地可用 | `juicefs` 非 `--writeback` 下文件关闭即落远端对象存储 + 元数据引擎；`--writeback` 下须经卸载 `--flush` 确认 |
+| **面向用户的明确文案/契约** | 标注为「运行环境检查点（仅 VM 内存与系统盘，不含外置工作区文件回滚）」 | 标注为「持久化工作区存储（跨 Pod/重建留存）」；文件级版本回溯仅通过明确支持的存储/工作区原生机制提供 |
+
+### 3.3 版本恢复能力缺口如实披露与存储原生演进策略
+
+**如实核对后的上游缺口**：
+1. **CubeSandbox 无 Volume 级版本快照/回滚 REST API**：截至上游 `v0.9.1` / `master @ 0313a2b9`，Volume Plugin 协议仅含 `create`/`destroy`/`attach`/`detach`（及可选 `presign`），不提供「把 `volumeID` 回滚到 10 分钟前」的 API。
+2. **`juicefs` Volume 插件无 `presign` 能力**：`POST /volumes/{id}/content-url` 对 `juicefs` 返回 `500`/`501`，因此无活跃沙箱时无法通过预签名 URL 直接读取 JuiceFS 工作区文件（须按需复用/短启只读沙箱经 `envd` 读取，或等待上游补齐只读访问接口）。
+
+**应对原则（绝不预先另造同步链路）**：
+- **不为了弥补 Volume 快照缺口而在 AGI Stack 内部重新开发自研分块/扫描/水化同步引擎**；
+- 仅引入必要的**存储原生与工作区原生能力**，并明确区分不同恢复粒度：
+  1. **代码/文档级逻辑版本恢复（工作区原生）**：对 Git 工作区利用真实 POSIX JuiceFS 卷内原生 `git commit`/`tag`/`ref` 实现精确版本回溯，AGI Stack 在 PG `workspace_volume_versions` 中记录逻辑版本引用（`kind = 'git_commit'`, `ref_value = <sha>`），与 `vm_snapshot_ref` 严格隔离；
+  2. **误删与集群级灾备恢复（存储原生）**：依赖 JuiceFS Trash（`--trash-days >= 1`）、JuiceFS 元数据引擎定时备份（托管 PG/Redis PITR 或 `juicefs dump`）、底层对象存储桶版本控制（S3 Versioning）以及 Operator `AgiStackBackup` 备份 AGI Stack PG 业务元数据（与集群 DR 手册协同）；
+  3. **未来存储原生 Volume 快照/克隆（按需扩展槽位）**：若未来上游 CubeSandbox 或集群 JuiceFS Controller 原生暴露基于 `juicefs clone`（元数据级 CoW 目录克隆）的只读快照/克隆能力，AGI Stack 仅通过 `CloudSandboxProvider` 可选扩展接口接入，并在 PG `workspace_volume_versions` 中记录 `kind = 'storage_native_clone'`，无需重写控制面。
+
+### 3.4 远端持久化状态诚实汇报不变量（Fail-Closed）
+
+**铁律：未确认远端持久化完成前，严禁向 API/UI 或日志汇报 `saved` / `durable_confirmed`。**
+
+| 场景 | 未确认态（上报给用户/调用方） | 确认条件（满足后才允许切换为 `durable_confirmed`） | 失败/不支持时行为 |
+| :--- | :--- | :--- | :--- |
+| **JuiceFS Volume 写入（默认非 `--writeback`）** | `writing` | 文件写工具返回成功且 `fsync`/关闭完成（若启用 `--writeback`，则只能报 `buffered_pending_flush`，直至沙箱卸载 `juicefs umount --flush` 确认） | I/O 或挂载错误立即返回 `error` / `interrupted`，不报已保存 |
+| **VM 暂停（跨节点就绪）** | `pausing_uploading`（仅源节点本地可用） | 轮询 `GET /sandboxes/{id}` 确认 `state == "paused"` 且 **`pauseRemoteStatus == "ready"`** | `pauseRemoteStatus == "failed"` 或超时 -> 报 `remote_sync_failed`；`backend == "xfs"`（空状态）-> 显式报 `node_local_only` |
+| **VM 快照（跨节点就绪）** | `snapshotting_uploading` | 轮询 `GET /snapshots?name=<snapshot_id>` 确认 **`remoteStatus == "ready"`** | `remoteStatus == "failed"` 或空状态 -> 严禁标记跨节点可恢复 |
+| **Cloud 持久模式遇 CubeSandbox 故障** | `provider_unavailable`（HTTP `503`） | CubeSandbox 恢复健康且重新通过探测 | **严禁静默降级至 DinD/Docker** 并返回 `saved` |
+| **显式本地开发 DinD 模式** | `ephemeral_local_dev` | 永不上报 `durable_confirmed`（明确标记单机非持久） | 任何要求 `require_durable = true` 的工作区请求直接返回 `409 WORKSPACE_DURABILITY_UNAVAILABLE` |
+
+---
+
+## 4. 控制面与数据面职责边界及核心架构
+
+### 4.1 三方职责严格分层（与 SaaS 门户、Operator 零越权协同）
+
+| 层级 / 组件 | 权威职责 | 明确禁止行为 |
+| :--- | :--- | :--- |
+| **CubeSandbox（数据面）** | MicroVM 生命周期、持久 Volume（优先 `juicefs`）创建/挂载/卸载/销毁、`virtiofs` 挂载至 `/workspace`、JuiceFS 对象存储+元数据持久化、原生 VM 暂停/恢复/快照/回滚与 `remoteStatus` 汇报 | 不承担多租户业务 ACL（CubeSandbox 无原生 Volume owner 字段）；不对终端用户直接暴露 CubeAPI 或 `CUBE_API_KEY` |
+| **AGI Stack Host + PostgreSQL（业务权威控制面）** | 工作区身份与租户/项目绑定、实时访问授权（PG `memberships` + Workspace ACL）、任务与持久化状态机、单写者围栏租约（`workspace_leases`）、分离的版本引用账本（`vm_snapshot_refs` vs `volume_version_refs`）、沙箱防双写围栏与资源生命周期/孤儿对账；`envdAccessToken` 仅加密存 PG `plugin_encrypted_secrets` | 不在 Host 内自建文件同步/分块/水化引擎；不信任客户端传入的原始 `volumeID`；不在未围栏旧读写沙箱前挂起第二个读写沙箱；不在 `DELETE /volumes/{id}` 确认前删掉 PG 资源追踪行 |
+| **SaaS 门户（治理与读数入口）** | 唯一平台级管理读数与配额治理入口：聚合查看各集群/租户工作区数量、驱动类型、持久化状态、异常/孤儿卷与配额占用；经 Host 受控 API 调整配额或触发受审清理 | 不复制第二份权威工作区状态库；不直连 CubeMaster/CubeAPI 绕过 Host 审计；不新增越权或万能凭据 |
+| **Kubernetes Operator（基础设施）** | 管理 `AgiStackCluster.spec.sandbox`（默认 `mode: CubeSandbox` + `AGISTACK_SANDBOX_FALLBACK_ENABLED=false`；显式 dev 才启用 `mode: DinD`）、`NetworkPolicy`（仅放行至 CubeAPI/CubeProxy/PG/S3 必要出站）、`AgiStackBackup`/`AgiStackRestore` PG 业务状态备份与集群 DR 编排 | 不扩大 Operator RBAC（无 PVC/PV 扩张、无宿主特权扩张）；不在 `AgiStackCluster.status` 堆砌逐工作区明细 |
+
+### 4.2 整体架构图
 
 ```mermaid
 flowchart TB
-    subgraph Clients["客户端层"]
-        Web["Web SPA (文件浏览 / 会话执行 / 冲突处理)"]
-        PC["Desktop / PC Connector (本机目录主权，严禁隐式上云)"]
+    subgraph Clients["客户端与治理入口"]
+        Web["Web SPA (会话 / 文件操作 / 持久化状态展示)"]
+        SaaS["SaaS 管理门户 (配额治理 / 状态读数 / 受审操作)"]
+        PC["Desktop / PC Connector (本机目录主权，严禁隐式迁移)"]
     end
 
     subgraph K8s["Kubernetes 无状态多副本 Host 集群"]
         SVC["ClusterIP Service / Ingress (无 Sticky Session)"]
-
-        subgraph PodA["Host Pod A (POD_NAME=host-a)"]
-            WsMgrA["WorkspaceCoordinator + Authz"]
-            CacheA["安全只读 Blob LRU 缓存 (emptyDir, 0700, 校验 SHA-256)"]
-            SbxA["隔离沙箱 / 工作目录 (CubeSandbox MicroVM 或 DinD /workspace, 真实 POSIX)"]
-        end
-
-        subgraph PodB["Host Pod B (POD_NAME=host-b)"]
-            WsMgrB["WorkspaceCoordinator + Authz"]
-            CacheB["安全只读 Blob LRU 缓存 (emptyDir, 0700, 校验 SHA-256)"]
-            SbxB["隔离沙箱 / 工作目录 (CubeSandbox MicroVM 或 DinD /workspace, 真实 POSIX)"]
-        end
+        PodA["Host Pod A (agistack.cloud-sandbox + WorkspaceCoordinator)"]
+        PodB["Host Pod B (agistack.cloud-sandbox + WorkspaceCoordinator)"]
+        Op["agistack-operator (默认 mode=CubeSandbox, fallback=false; 零 RBAC 扩张)"]
     end
 
-    subgraph Backing["共享持久层 (独立于插件命名空间)"]
-        PG["PostgreSQL (workspaces / revisions / blob_refs / leases / conflicts + lease_pool)"]
-        S3["S3 / MinIO (<keyPrefix>/workspaces/v1/tenants/<tid>/projects/<pid>/blobs & manifests .g<gen>, If-None-Match, 16MiB 分块)"]
-        Vault["PG plugin_encrypted_secrets (仅可选加密存热沙箱 envdAccessToken)"]
-        Bak["AgiStackBackup / Restore (PG + S3 强引用闭环备份恢复)"]
+    subgraph ControlPlane["AGI Stack 业务权威控制面 (PostgreSQL)"]
+        PG["PostgreSQL (agent_workspaces / workspace_leases / workspace_vm_snapshots / workspace_volume_versions / workspace_volume_gc_queue)"]
+        Vault["PG plugin_encrypted_secrets (AES-256-GCM 加密存 envdAccessToken 与 CUBE_API_KEY)"]
+    end
+
+    subgraph DataPlane["CubeSandbox 数据面 (外部集群服务，网络隔离)"]
+        CubeAPI["CubeAPI / CubeMaster (Volume CRUD + RefCount + VM Snapshot/Pause + remoteStatus)"]
+        Node1["Cubelet Node 1 (MicroVM A + virtiofs /workspace)"]
+        Node2["Cubelet Node 2 (MicroVM B + virtiofs /workspace)"]
+        JFS["JuiceFS Volume 后端 (对象存储数据 + 高可用元数据引擎，默认非 writeback)"]
+        CubeStor["Cubestor 共享层 (可选：加速跨节点 VM Pause/Snapshot)"]
     end
 
     Web --> SVC
-    PC -.->|"反向 WS 隧道就地执行，不镜像本地目录"| SVC
-    SVC --> WsMgrA
-    SVC --> WsMgrB
+    SaaS -->|"受控 Host API / 读模型"| SVC
+    PC -.->|"反向 WS 隧道就地执行，绝不隐式上云"| SVC
+    SVC --> PodA
+    SVC --> PodB
+    Op -.->|"声明式 env / NetworkPolicy / PG Backup"| PodA
+    Op -.->|"声明式 env / NetworkPolicy / PG Backup"| PodB
 
-    WsMgrA <-->|"ACL / 写租约围栏 / CAS 提交 / 冲突分支"| PG
-    WsMgrB <-->|"ACL / 读快照 / 接管租约 / 续跑"| PG
-    WsMgrA <-->|"增量上传分块 & 清单 / 拉取水化"| S3
-    WsMgrB <-->|"按需拉取分块 & 清单 (只读或水化)"| S3
-    WsMgrA --> CacheA --> SbxA
-    WsMgrB --> CacheB --> SbxB
-    WsMgrA -.->|"可选热复用句柄"| Vault
-    WsMgrB -.->|"可选热复用句柄"| Vault
-    Bak --> PG
-    Bak --> S3
+    PodA <-->|"ACL / 单写者租约 / 生命周期 / 版本引用"| PG
+    PodB <-->|"ACL / 单写者租约 / 接管围栏 / 版本引用"| PG
+    PodA <--> Vault
+    PodB <--> Vault
+
+    PodA <-->|"CubeAPI REST + envd (受控代理)"| CubeAPI
+    PodB <-->|"CubeAPI REST + envd (受控代理)"| CubeAPI
+    CubeAPI --> Node1
+    CubeAPI --> Node2
+    Node1 <-->|"juicefs mount --subdir volumes/<id>"| JFS
+    Node2 <-->|"juicefs mount --subdir volumes/<id>"| JFS
+    Node1 -.->|"cubestorcli sync (remoteStatus=ready)"| CubeStor
+    Node2 -.->|"on-demand prepare"| CubeStor
 ```
 
-### 4.2 时序 1：双副本交替执行与跨 Pod 一致读
+### 4.3 时序 1：跨 Pod 交替执行与沙箱销毁重建（同一持久 Volume 无缝接力）
 
 ```mermaid
 sequenceDiagram
-    participant U as 用户 / 浏览器
-    participant A as Host Pod A + 沙箱 A
-    participant PG as PostgreSQL (工作区权威 + 租约)
-    participant S3 as S3 / MinIO (不可变分块池)
-    participant B as Host Pod B + 沙箱 B
+    participant U as 用户 / Web SPA
+    participant A as Host Pod A
+    participant PG as PostgreSQL (权威状态 + 单写者租约 + 加密金库)
+    participant C as CubeAPI / CubeMaster
+    participant N1 as Cubelet Node 1 (MicroVM A)
+    participant N2 as Cubelet Node 2 (MicroVM B)
+    participant J as JuiceFS (volumes/<cube_volume_id>)
+    participant B as Host Pod B
 
-    Note over U,B: Turn 1 命中 Pod A (基于 workspace W, head_revision = R)
-    U->>A: 发送任务 Turn 1 (session S, workspace W)
-    A->>PG: 校验 (tenant,user,project,W) 权限 + 抢占 workspace_leases (owner=pod-a:S, epoch=E1)
-    A->>PG: 读取 head_revision = R 的 manifest_sha256
-    A->>S3: 拉取缺失分块 -> 校验 SHA-256 -> 水化至沙箱 A /workspace
-    A->>A: 在真实 POSIX 沙箱执行 read/write/edit/patch/bash/test (零网络延迟)
-    A->>A: 扫描脏差异 (过滤缓存/阻断越界链接与敏感文件/校验配额)
-    A->>S3: PUT 新增/变更分块 + 新树清单 manifest(R+1) (If-None-Match: *)
-    A->>PG: BEGIN; 校验 lease_epoch=E1 且 head_revision=R; 写 revisions(R+1)+blob_refs; head=R+1; 释放租约; COMMIT
-    A-->>U: Turn 1 完成 (返回 workspace_revision = R+1, sync_state = synced)
+    Note over U,J: Turn 1 命中 Pod A：创建工作区并绑定 JuiceFS 持久 Volume
+    U->>A: 启动会话 Turn 1 (workspace W)
+    A->>PG: 校验 (tenant,project,user,W) ACL + 抢占 workspace_leases (epoch=E1)
+    A->>PG: 登记 cube_volume_id = ws-<thash>-<uuid> (lifecycle=provisioning)
+    A->>C: POST /volumes {name: cube_volume_id, driver: "juicefs"}
+    C->>J: Control Plane mkdir volumes/<cube_volume_id>
+    C-->>A: 201 {volumeID}
+    A->>PG: 更新 lifecycle=ready
+    A->>C: POST /sandboxes {templateID, volumeMounts: [{name: cube_volume_id, path: "/workspace", readOnly: false}]}
+    C->>N1: Node Attach (juicefs mount --subdir) + virtiofs /workspace
+    C-->>A: 201 {sandboxID: sbx-A, envdAccessToken}
+    A->>PG: 加密存 envdAccessToken 至 plugin_encrypted_secrets; 更新 active_sandbox_id=sbx-A, lifecycle=attached
+    A->>N1: envd 写入 /workspace/app.py 并执行测试 (文件关闭同步落 JuiceFS 远端)
+    A->>PG: 更新 persistence_status=durable_confirmed; 释放租约 E1
+    A-->>U: Turn 1 完成
 
-    Note over U,B: 用户在浏览器浏览文件或发起 Turn 2，经 Service 路由命中 Pod B
-    U->>B: GET /workspaces/W/files?path=src/app.rs (或发送 Turn 2)
-    B->>PG: 校验权限 -> 读取 head_revision = R+1
-    alt 只读浏览
-        B->>S3: 按 manifest(R+1) 读取分块 (命中本地校验 LRU 缓存则零 S3 请求)
-        B-->>U: 返回与 Pod A 完全一致的 R+1 文件内容
-    else 执行 Turn 2
-        B->>PG: 抢占 workspace_leases (owner=pod-b:S, epoch=E2 > E1)
-        B->>S3: 增量水化 R+1 至沙箱 B /workspace (若热 CubeSandbox 存活且版本一致则直接复连)
-        B->>B: 在真实 POSIX 沙箱执行 Turn 2 修改
-        B->>S3: PUT 增量分块 + manifest(R+2)
-        B->>PG: CAS 提交 head_revision = R+2 (fenced by epoch=E2)
-        B-->>U: Turn 2 完成 (workspace_revision = R+2)
-    end
+    Note over N1,B: 场景 A：Pod A 重启或 sbx-A 空闲销毁/节点故障；Turn 2 路由至 Pod B
+    U->>B: 发送 Turn 2 (同一 workspace W)
+    B->>PG: 校验 ACL + 抢占 workspace_leases (epoch=E2 > E1)
+    B->>PG: 读取 cube_volume_id 与 active_sandbox_id=sbx-A
+    B->>C: GET /sandboxes/sbx-A (发现已销毁 404，或故障需重建则先 DELETE /sandboxes/sbx-A 围栏单写!)
+    B->>PG: 删除旧 sbx-A 加密 token 密钥
+    B->>C: POST /sandboxes {templateID, volumeMounts: [{name: cube_volume_id, path: "/workspace", readOnly: false}]}
+    C->>N2: Node Attach (juicefs mount --subdir volumes/<cube_volume_id>) -> 立刻可见 app.py!
+    C-->>B: 201 {sandboxID: sbx-B, envdAccessToken}
+    B->>PG: 加密存 sbx-B token; 更新 active_sandbox_id=sbx-B
+    B->>N2: envd 读取并修改 /workspace/app.py -> 验证内容延续
+    B->>PG: 确认写入完成 -> persistence_status=durable_confirmed; 释放租约 E2
+    B-->>U: Turn 2 完成 (跨 Pod + 沙箱重建零丢失)
 ```
 
-### 4.3 时序 2：故障中断、租约过期接管与任务续跑 / 显式冲突处理
+### 4.4 时序 2：热沙箱跨 Pod 复用与单写者崩溃接管围栏
 
 ```mermaid
 sequenceDiagram
-    participant U as 用户 / 浏览器
     participant A as Host Pod A (中途崩溃)
-    participant PG as PostgreSQL (会话 + 工作区围栏)
-    participant S3 as S3 / MinIO
-    participant B as Host Pod B (接管续跑)
+    participant PG as PostgreSQL (lease_pool + clock_timestamp)
+    participant B as Host Pod B (接管者)
+    participant C as CubeAPI / CubeMaster
 
-    U->>A: 启动多步任务 (base_revision = R)
-    A->>PG: 持有 session_lease(E1) + workspace_lease(WE1)
-    A->>A: Step 1 写入文件 A -> 安全检查点提交 R+1 (S3 + PG)
-    A->>PG: 记录 Step 2 tool.prepared.v1 (准备写入文件 B)
-    Note over A: Pod A 突发 OOM / SIGKILL / 节点宕机 (Step 2 未提交!)
-    A--xPG: 心跳中断
+    Note over A,C: Pod A 持有 epoch=E1 正在 sbx-A 内执行命令，Pod A 突发 SIGKILL
+    A--xPG: 心跳停止，但 sbx-A 可能仍在 Cubelet 内运行!
 
-    U->>B: 刷新重连 / 点击续跑 (命中 Pod B)
-    B->>PG: 检查 session_headers + workspace_leases
-    Note over B,PG: 等待旧租约到期 (<= 30s, PG clock_timestamp()) -> 抢占新 epoch WE2
-    B->>PG: 读取 workspace head_revision = R+1 + 核对 Step 2 是否有未闭环 tool.prepared.v1
-    alt 上一检查点干净 (无未核实脏写入)
-        B->>S3: 干净水化 R+1 至新沙箱 B
-        B-->>U: 从 R+1 安全续跑后续步骤 (Step 1 成果 100% 保留)
-    else 存在 Step 2 未提交脏中断
-        B->>S3: 仅水化已验证的 R+1 (绝不假定 Step 2 已落盘)
-        B-->>U: 暴露明确恢复态 WORKSPACE_DIRTY_INTERRUPTED + tool_review (由用户确认后继续)
+    B->>PG: 尝试抢占 workspace_leases -> 旧租约未过期则返回 409 WORKSPACE_LEASE_HELD
+    Note over PG,B: 租约到期 (<= 30s, 严格用 PG clock_timestamp())
+    B->>PG: 抢占成功 (epoch=E2 > E1, owner=pod-b:session)
+    B->>PG: 读取 active_sandbox_id=sbx-A 与上次任务状态 (发现未闭环脏执行)
+    Note over B,C: 单写者硬围栏：严禁在 sbx-A 可能仍写 Volume 时直接启动第二个读写沙箱!
+    B->>C: DELETE /sandboxes/sbx-A (或确认 404/stopped，触发 Cubelet juicefs umount --flush)
+    alt DELETE 成功或 404
+        C-->>B: 204 / 404 (sbx-A 已彻底终止并卸载 Volume)
+        B->>PG: 清理 sbx-A token 与 active_sandbox_id; 标记任务态 interrupted_requires_review
+        B->>C: 经用户确认恢复后 POST /sandboxes 挂载同一 cube_volume_id (readOnly: false)
+    else CubeAPI 不可达或 5xx
+        C-->>B: 5xx / timeout
+        B-->>B: Fail-Closed! 拒绝创建 sbx-B，避免 sbx-A/sbx-B 并发写爆同一 Volume
     end
 ```
 
 ---
 
-## 5. 工作区身份、权限边界与概念数据模型
+## 5. 最小 PG 业务权威模型、权限隔离与生命周期设计
 
-### 5.1 工作区身份与层级契约
+> **迁移槽位纪律**：本节概念模型仅在 **Stage 3**（且须等待 SaaS `0014`/`0015` 与 RFC 0001 Phase 1B 候选 `0016` 最终序列落定后，使用独立未分配槽位如 `0017+`）才编写 SQL 迁移文件。Stage 1（本 RFC PR）与 Stage 2（Provider 适配 PR）均**零 PG 迁移改动**。
 
-解耦 Cloud 工作区身份与宿主机本地路径（`workspace_root` 字符串）及 Desktop `SessionWorkspaceBinding`：
+### 5.1 最小核心实体设计（完全复用既有 PG 租约围栏与加密金库）
 
-- **四元组全局唯一身份**：`(tenant_id, project_id, workspace_id)` + `owner_user_id`；
-- **作用域与可见性**：
-  - `private`（默认）：仅 `owner_user_id`（及同租户获显式委派的子任务）可读写；
-  - `project_shared`：同 `(tenant_id, project_id)` 下具有 `member`/`admin`/`owner` 角色的成员可读，写入遵循工作区租约与并发契约；
-- **会话与任务绑定**：
-  - 每个 Cloud 会话在创建或首次绑定工作区时写入不可篡改的 `workspace_id` 关联（并记录 `bound_base_revision`）；
-  - 会话分叉（`POST /sessions/{id}/fork`）与子 Agent（Subagent）可选择「共享同一 `workspace_id`（受单写者租约或显式分支保护）」或「零拷贝逻辑派生子工作区（`fork_from_workspace_id`, `fork_from_revision`，共享不可变 S3 分块，零额外字节复制）」。
-- **与现有 `workspace_root` 兼容**：在 Cloud 托管工作区模式下，沙箱内规范挂载路径统一为 `/workspace`，不再暴露或依赖各 Pod 不同的宿主机临时目录路径。
+1. **`agent_workspaces`**（工作区权威身份与绑定表）
+   - 主键：`(tenant_id, project_id, workspace_id)`
+   - 核心列：
+     - 归属与权限：`owner_user_id TEXT NOT NULL`、`name TEXT NOT NULL`、`visibility TEXT NOT NULL CHECK (visibility IN ('private', 'project_shared'))`
+     - Provider 与持久化绑定：`provider_id TEXT NOT NULL`（Cloud 持久模式默认 `'cubesandbox'`）、`persistence_mode TEXT NOT NULL CHECK (persistence_mode IN ('durable_volume', 'ephemeral_local_dev'))`、`cube_volume_id TEXT UNIQUE`（Host 生成的不可猜测唯一 ID `ws-<tenant_hash12>-<uuid32>`，严禁采用用户原始输入以防跨租户撞名）、`volume_driver TEXT`（默认 `'juicefs'`）、`mount_path TEXT NOT NULL DEFAULT '/workspace'`、`writeback_mode TEXT NOT NULL DEFAULT 'sync_on_close' CHECK (writeback_mode IN ('sync_on_close', 'async_buffered'))`
+     - 活跃沙箱引用：`active_sandbox_id TEXT`、`active_sandbox_state TEXT`（`starting|running|paused|stopped|unknown`）、`active_sandbox_backend TEXT`（`cubestor|jfs|xfs`）、`active_pause_snapshot_id TEXT`、`active_pause_remote_status TEXT`（`pending|inprogress|ready|failed`）
+     - 任务与持久化状态：`lifecycle_state TEXT NOT NULL CHECK (lifecycle_state IN ('provisioning', 'ready', 'attached', 'detaching', 'deleting', 'deleted', 'failed'))`、`persistence_status TEXT NOT NULL CHECK (persistence_status IN ('durable_confirmed', 'buffered_pending_flush', 'remote_uploading', 'node_local_only', 'ephemeral_local_dev', 'interrupted', 'unavailable'))`
+     - 配额与时间：`quota_max_bytes BIGINT`（SaaS/租户级配额治理参考）、`created_at_ms BIGINT NOT NULL`、`updated_at_ms BIGINT NOT NULL`
+   - 机密隔离：**严禁在该表存 `envdAccessToken` 或 `CUBE_API_KEY`**；每个活跃沙箱的 `envdAccessToken` 严格加密存入既有 `plugin_encrypted_secrets`（`record_key = "tenant:<tid>:plugin:agistack.cloud-sandbox:ws_sbx_token:<sandbox_id>"`，AES-256-GCM + AAD），沙箱销毁时立即删除。
 
-### 5.2 权限边界与安全红线
+2. **`workspace_leases`**（单写者围栏表，复用 `crates/storage-pg/src/session_store_leases.rs` 范式与独立 `lease_pool`）
+   - 主键：`(tenant_id, project_id, workspace_id)`（外键引用 `agent_workspaces`）
+   - 列：`lease_owner TEXT`（`replica_id:session_id:turn_id`）、`lease_epoch BIGINT NOT NULL DEFAULT 0`、`lease_expires_at_ms BIGINT`（严格由 PG `clock_timestamp()` 计算）、`heartbeat_at_ms BIGINT`、`dirty_exec_in_flight BOOLEAN NOT NULL DEFAULT FALSE`
+   - 契约：
+     - 默认严格单写者：同工作区同时仅允许 1 个活跃读写写者；竞争写入返回 `409 WORKSPACE_LEASE_HELD`（返回持有者会话与状态）；
+     - 多会话只读并发：允许任意已授权只读会话以 `volumeMounts: [{name: cube_volume_id, path: "/workspace", readOnly: true}]` 并发只读挂载（若需读一致点则明确提示读到的是活卷实时视图）；
+     - 写操作与状态更新强围栏：所有更改 `active_sandbox_id`、`lifecycle_state`、`persistence_status` 或登记版本/快照引用的 PG 事务，均须在同一事务内校验 `workspace_leases(lease_owner, lease_epoch)` 匹配且未过期；若旧 Pod 发生网络分区导致租约续期失败，`TurnLeaseGuard` 立即中止写操作，防僵尸 Pod 覆写元数据或新建第二个读写沙箱；
+     - 崩溃接管必先围栏旧沙箱（第 4.4 节）：抢占新 `lease_epoch` 后若旧 `active_sandbox_id` 非干净释放，必须先调用 `DELETE /sandboxes/<old>` 成功或确认 `404`（物理切断旧 MicroVM 对 Volume 的读写挂载并触发 `juicefs umount --flush`），方允许挂起新读写沙箱；
+     - Pod 优雅退出（`SIGTERM` pre-drain）契约：不再对持久化工作区无条件调用全局 `destroy_all_sandboxes()` 丢弃任务状态；须先停止接新请求并排空/中止在途执行，随后按配置选择保留健康/已暂停沙箱供其他 Pod 经 PG 加密 `envdAccessToken` 复连，或先安全销毁临时 MicroVM（同步清空 `active_sandbox_id` 与旧 token，保持 `cube_volume_id` 完好）再干净释放 `workspace_leases`。
 
-1. **零权限扩张**：
-   - 不增加任何 Kubernetes Operator RBAC（无需 PVC/PV/ConfigMap/Secret 写权限）；
-   - Host 与沙箱容器保持既有硬化上下文（`runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `cap_drop: ["ALL"]`, `seccompProfile: RuntimeDefault`）。
-2. **严格租户与成员隔离**：
-   - 所有工作区 API（列表、创建、读树、读文件、提交、冲突解决、删除）每次请求均通过 PG `memberships` 实时核验 `(tenant_id, user_id, role)` 与工作区 ACL；跨租户查询统一返回 `404`/`403` 且不泄露工作区存在性；
-   - 平台 `superadmin` 仅保留集群运维/配额治理/故障恢复能力，不得在无审计记录的情况下静默读取或窜改租户私有工作区正文。
-3. **宿主机与凭据硬隔离**：
-   - 严禁同步宿主机私有目录（`BLOCKED_SYSTEM_ROOTS`、`BLOCKED_HOME_SUBDIRS`、`data_dir/credential-vault`）；
-   - 严禁同步 Desktop/PC 外部目录（`agistack.dev-workspace` / `agistack.cloud-edge`）；
-   - 扫描提交前严格执行 `O_NOFOLLOW` 路径 containment 校验，拒绝逃逸工作区根的符号链接、硬链接跨界、FIFO/Socket/设备文件；
-   - 默认密文/敏感文件守卫：拒绝同步 `.env`、`.env.local`、`.env.*`（`.env.example`/`.env.template` 除外）、`*.pem`、`*.key`、`id_rsa*`、`id_ed25519*`、`credentials.json` 等常见明文凭据文件，命中时向用户返回结构化提示（不静默上传）。
-   - 若启用可选的热 CubeSandbox 复连优化，其 `envdAccessToken` 必须加密存储在既有的 PG `plugin_encrypted_secrets`（AES-256-GCM + `record_key` AAD），绝不写入工作区表、S3 对象或日志。
+3. **`workspace_session_bindings`**（会话/任务绑定）
+   - 主键：`(tenant_id, project_id, session_id)` -> `workspace_id`, `access_mode ('read_write'|'read_only')`, `task_state ('idle'|'running'|'paused_uploading'|'interrupted'|'failed')`, `updated_at_ms`。
 
-### 5.3 概念存储模型（迁移槽位待评审通过后再分配）
+4. **`workspace_vm_snapshots`**（VM 快照引用表 — **明确仅覆盖 VM 内存/rootfs，不含外置 Volume**）
+   - 主键：`(tenant_id, project_id, workspace_id, vm_snapshot_id)`
+   - 列：`mode TEXT NOT NULL CHECK (mode IN ('full', 'fs-only'))`、`backend TEXT`（`cubestor|jfs|xfs`）、`remote_status TEXT`（`pending|inprogress|ready|failed|local_only`）、`attached_volume_ids_json JSONB NOT NULL`、`covers_external_volume BOOLEAN NOT NULL DEFAULT FALSE CHECK (covers_external_volume = FALSE)`、`expires_at_ms BIGINT`、`created_by_user_id TEXT`、`created_at_ms BIGINT NOT NULL`。
 
-**S3 对象布局（复用 `spec.storage.s3.keyPrefix`，严格按 `(tenant_id, project_id)` 归属作用域 + `storage_generation` 代次隔离）**：
+5. **`workspace_volume_versions`**（工作区/存储原生版本引用表 — 与 VM 快照严格解耦）
+   - 主键：`(tenant_id, project_id, workspace_id, version_id)`
+   - 列：`version_kind TEXT NOT NULL CHECK (version_kind IN ('git_commit', 'storage_native_clone', 'backup_checkpoint'))`、`ref_value TEXT NOT NULL`（如 Git commit SHA / 未来 JuiceFS clone ref / 备份清单 ID）、`verified_durable BOOLEAN NOT NULL DEFAULT FALSE`、`summary_json JSONB`、`created_by_user_id TEXT`、`created_at_ms BIGINT NOT NULL`。
 
-```text
-[<key_prefix>/]workspaces/v1/tenants/<tenant_id>/projects/<project_id>/blobs/<blob_sha256>.g<storage_generation>
-[<key_prefix>/]workspaces/v1/tenants/<tenant_id>/projects/<project_id>/manifests/<manifest_sha256>.g<storage_generation>.json
-```
+6. **`workspace_volume_gc_queue`**（三阶段安全销毁与孤儿清理出箱表）
+   - 主键：`(tenant_id, project_id, workspace_id, cube_volume_id)`
+   - 列：`reason TEXT NOT NULL`（`user_delete|provision_aborted|tenant_offboard`）、`enqueued_at_ms BIGINT NOT NULL`、`last_attempt_ms BIGINT`、`attempt_count INT NOT NULL DEFAULT 0`、`last_error TEXT`
+   - 生命周期闭环：
+     - **正常删除**：`agent_workspaces.lifecycle_state` 置为 `deleting`（封锁新租约与新沙箱）-> 销毁全部绑定沙箱并清理加密 token -> 写 `workspace_volume_gc_queue` -> 后台 Worker 调 `DELETE /volumes/{cube_volume_id}` -> 遇 `409 VolumeInUse` 退避重试，仅当 `200`/`204`/`404` 确认后才移除队列并更新 `lifecycle_state = 'deleted'`（严禁在 CubeSandbox 确认删卷前删除 PG 追踪行）；
+     - **创建中断对账（`provisioning` 崩溃恢复）**：若 Host 在写入 `lifecycle_state = 'provisioning'` 与 `cube_volume_id` 后、调用 `POST /volumes` 期间崩溃，超时对账 Worker 先查 `GET /volumes/{cube_volume_id}`：若卷已创建则按业务状态补转为 `ready` 或入队 `reason = 'provision_aborted'` 执行安全清理，避免无主孤儿卷泄漏。
 
-- **对象键作用域与引用计数作用域 1:1 对齐**：`tenant_id` 与 `project_id` 均经既有 `validate_id` 校验（`1..=128` 位 `[A-Za-z0-9_-]`），与 PG `workspace_blobs` / `workspace_manifests` / `workspace_blob_refs` 主键 `(tenant_id, project_id, ...)` 严格一一对应。任何项目或租户的 GC 均限定在自身前缀内，物理上不可能删除其他项目或租户的相同内容分块，同时从根源消除跨租户 `If-None-Match` 412 去重侧信道并支持按租户/项目前缀干净退场。
-- **代次隔离**：每个对象携带单调递增 `storage_generation >= 1`（单块 `<= 16 MiB`，`If-None-Match: "*"` 写一次不可变），用于围栏 GC 物理删除与并发重用（详见第 6.2 节与第 7.2 节）。
+### 5.2 访问授权与 Desktop / PC Connector 隔离边界
 
-**PostgreSQL 概念表结构（独立于插件表，遵循 expand-only）**：
-
-1. **`workspaces`**：PK `(tenant_id, project_id, workspace_id)`；列 `owner_user_id`、`name`、`visibility`（`private|project_shared`）、`head_revision BIGINT NOT NULL DEFAULT 0`、`head_manifest_sha256 TEXT`、`forked_from_workspace_id`、`forked_from_revision`、`quota_max_bytes BIGINT`、`quota_max_files INT`、`used_bytes BIGINT`、`used_files INT`、`status`（`active|archived|deleting`）、`created_at_ms`、`updated_at_ms`。
-2. **`workspace_revisions`**：PK `(tenant_id, project_id, workspace_id, revision)`；列 `parent_revision`、`required_gc_state TEXT NOT NULL DEFAULT 'active' CHECK (required_gc_state = 'active')`、`manifest_sha256 TEXT NOT NULL`（**复合 FK `(tenant_id, project_id, manifest_sha256, required_gc_state)` `ON DELETE RESTRICT ON UPDATE RESTRICT` -> `workspace_manifests(tenant_id, project_id, manifest_sha256, gc_state)`**）、`kind`（`checkpoint|turn_commit|user_save|merge|rollback|conflict_branch`）、`session_id`、`operation_id`、`author_user_id`、`replica_id`、`summary_json JSONB`（变更文件数、增删改路径摘要）、`total_bytes BIGINT`、`total_files INT`、`created_at_ms`。
-3. **`workspace_manifests` & `workspace_blobs` & `workspace_blob_refs`**（与 S3 对象键共享完全一致的 `(tenant_id, project_id)` 作用域）：
-   - `workspace_blobs`: PK `(tenant_id, project_id, blob_sha256)`，列 `storage_generation BIGINT NOT NULL DEFAULT 1 CHECK (storage_generation >= 1)`、`gc_state TEXT NOT NULL DEFAULT 'staging' CHECK (gc_state IN ('staging', 'active', 'deleting', 'deleted'))`、`gc_deleting_since_ms BIGINT`、`byte_len BIGINT NOT NULL`、`s3_object_key TEXT NOT NULL`（精确匹配 `.g<storage_generation>`）、`created_at_ms BIGINT NOT NULL`、`gc_after_ms BIGINT`；唯一约束 `UNIQUE (tenant_id, project_id, blob_sha256, gc_state)`。
-   - `workspace_manifests`: PK `(tenant_id, project_id, manifest_sha256)`，列 `storage_generation BIGINT NOT NULL DEFAULT 1 CHECK (storage_generation >= 1)`、`gc_state TEXT NOT NULL DEFAULT 'staging' CHECK (gc_state IN ('staging', 'active', 'deleting', 'deleted'))`、`gc_deleting_since_ms BIGINT`、`byte_len BIGINT NOT NULL`、`s3_object_key TEXT NOT NULL`（精确匹配 `.g<storage_generation>.json`）、`created_at_ms BIGINT NOT NULL`、`gc_after_ms BIGINT`；唯一约束 `UNIQUE (tenant_id, project_id, manifest_sha256, gc_state)`。
-   - `workspace_blob_refs`: PK `(tenant_id, project_id, manifest_sha256, blob_sha256)`，列 `required_gc_state TEXT NOT NULL DEFAULT 'active' CHECK (required_gc_state = 'active')`；双复合外键均带 **`ON DELETE RESTRICT ON UPDATE RESTRICT`**：分别指向 `workspace_manifests(tenant_id, project_id, manifest_sha256, gc_state)` 与 `workspace_blobs(tenant_id, project_id, blob_sha256, gc_state)`。数据库层保证只要任一活跃清单仍持有该分块引用，对应分块既不可被删除也不可被切换至 `'deleting'`（仅当清单本身无引用并由 GC 在单事务内先移除其 `workspace_blob_refs` 后，清单与分块方可按序进入 `'deleting'`）。
-4. **`workspace_leases`**（单写者围栏表，复用 `session_store_leases.rs` 范式与独立 `lease_pool`）：
-   - PK `(tenant_id, project_id, workspace_id)`；列 `lease_owner TEXT`（`replica_id:session_id:turn_id`）、`lease_epoch BIGINT NOT NULL DEFAULT 0`、`base_revision BIGINT NOT NULL DEFAULT 0`、`lease_expires_at_ms BIGINT`（严格用 PG `clock_timestamp()` 计算）、`heartbeat_at_ms BIGINT`、`dirty_hint BOOLEAN NOT NULL DEFAULT FALSE`。
-5. **`workspace_conflicts`**（显式冲突记录，绝不静默覆盖）：
-   - PK `(tenant_id, project_id, workspace_id, conflict_id)`；列 `base_revision`、`head_revision`、`required_gc_state TEXT NOT NULL DEFAULT 'active' CHECK (required_gc_state = 'active')`、`conflict_manifest_sha256 TEXT NOT NULL`（**复合 FK `(tenant_id, project_id, conflict_manifest_sha256, required_gc_state)` `ON DELETE RESTRICT ON UPDATE RESTRICT` -> `workspace_manifests(tenant_id, project_id, manifest_sha256, gc_state)`**）、`source_session_id`、`conflicting_paths_json JSONB`、`status`（`open|resolved|discarded`）、`created_at_ms`、`resolved_at_ms`。
-6. **`workspace_pins`**（显式强引用屏障：进行中的 `AgiStackBackup`、未结束会话、交付物引用），同 RFC 0001 禁止仅靠时间窗口假定；非空 `manifest_sha256` 同样通过活跃态复合外键钉死 `workspace_manifests`，项目/集群级 `backup_snapshot` 屏障同时冻结状态转换与物理删除出箱。
-7. **`workspace_s3_gc_queue`**（待物理删除的已淘汰 S3 代次对象出箱表，围栏并发重用与延迟 `DeleteObject`）：
-   - PK `(tenant_id, project_id, object_kind, object_sha256, storage_generation)`（`object_kind IN ('blob', 'manifest')`）；列 `s3_object_key TEXT NOT NULL`、`enqueued_at_ms BIGINT NOT NULL`、`last_attempt_ms BIGINT`、`attempt_count INT NOT NULL DEFAULT 0`。
-8. **`workspace_session_bindings`**（轻量关联表）：PK `(tenant_id, project_id, session_id)` -> `workspace_id`、`pinned_revision`、`mode`（`read_write|read_only`）。
+1. **实时租户/项目/工作区 ACL（弥补 CubeSandbox 无 owner 字段）**：
+   - 所有工作区、沙箱、快照、文件 API 每次请求均在 Host 层核验 PG `memberships`（`(tenant_id, user_id, role)`）+ `agent_workspaces` 归属（`private` 仅 `owner_user_id`；`project_shared` 仅同 `(tenant_id, project_id)` 授权成员）；跨租户统一返回 `403`/`404` 不泄露存在性；
+   - 终端用户永不接触 `CUBE_API_KEY`、CubeAPI URL 或 `volumeID` 的跨租户列表接口（`GET /volumes` 仅限 Host/Operator 后台对账，绝不透传给租户 API）。
+2. **Cloud 持久模式默认 CubeSandbox、绝不自动降级 DinD**：
+   - Cloud 多副本模式默认 `active_provider = "cubesandbox"` 且 **`fallback_enabled = false`**；
+   - 在 Cloud 持久模式下，`POST /api/v1/p/agistack.cloud-sandbox/configure` 拒绝开启指向 `docker`/`dind`/`os_local` 的自动降级（返回 `400` Fail-Closed）；
+   - `DinD`（`AgiStackCluster.spec.sandbox.mode: DinD` 或显式单机开发 `active_provider = "docker"`）仅限本地开发/单机场景，启动及 `/status` 明确声明 `persistence_mode = "ephemeral_local_dev"`、`durable_workspace_supported = false`，绝不误报持久化。
+3. **Desktop 与 PC Connector 硬隔离（严禁隐式迁移）**：
+   - `agistack.dev-workspace`（Desktop 本机目录与 `../.agistack-worktrees`）与 `agistack.cloud-edge`（PC Connector 经反向 WS 隧道就地执行的用户 PC 目录）属于用户设备主权数据，**严禁隐式上传、镜像或迁移至 CubeSandbox Volume**；
+   - Host 私有目录（`BLOCKED_SYSTEM_ROOTS`、`BLOCKED_HOME_SUBDIRS`、`data_dir/credential-vault`）与明文凭据永不挂载或复制到 CubeSandbox Volume。
 
 ---
 
-## 6. 单写者契约、版本提交、冲突处理与跨副本读
+## 6. 与插件持久化（RFC 0001）的严格边界
 
-### 6.1 单写者与并发协作契约
-
-- **默认模式（单写者租约围栏 + 多读者快照隔离）**：
-  - 同一时刻同一 `workspace_id` 至多允许 1 个活跃写者持有 `workspace_leases`（通过 `pg_advisory_xact_lock` + `SELECT ... FOR UPDATE` + PG `clock_timestamp()` 获取，复用独立 `lease_pool` 防心跳饥饿，与 `TurnLeaseGuard` 协同心跳并在续租失败时取消本轮写工具）；
-  - 任意数量的并发读请求（Web 文件树、内容预览、diff 查看、只读分析会话）直接读 PG 已提交 `head_revision` 或指定 `rev` 对应的不可变 S3 清单与分块，**零写锁竞争、零半写脏读**；
-  - 若第二会话在写租约活跃期内请求写入同一工作区：默认返回明确的结构化冲突 **`409 WORKSPACE_LEASE_HELD`**（携带当前持有者的 `session_id`、租约开始时间与 `head_revision`），UI 向用户提供清晰选择：「等待当前任务完成」、「以只读模式查看当前已提交版本」或「基于版本 `R` 一键派生独立分支工作区（零拷贝 Fork）」。
-- **并发协作模式（显式启用多分支/乐观提交）**：
-  - 允许用户或子 Agent 在显式选择「并行协作」时，各自基于 `base_revision = R` 在独立沙箱水化工作副本；提交时必须携带 `expected_base_revision = R` 走 PG CAS，若期间 `head_revision` 已推进至 `R' > R`，转入第 6.2 节显式冲突协议，绝不静默覆盖他人修改。
-
-### 6.2 版本提交与显式冲突处理
-
-1. **原子提交协议**：
-   - **触发时机**：(a) Agent 回合完成（`turn_commit`）；(b) 长任务中的安全工具批检查点（`checkpoint`，可配置如每 N 步或每 60s）；(c) 用户在 UI 手动点击保存（`user_save`）；(d) Pod 收到 `SIGTERM` 进入 `pre-drain` 时对已完成的工具结果执行收尾刷新。
-   - **提交步骤（含 GC 墓碑/代次前置围栏，严禁复用正在删除的分块或清单）**：
-     1. 在沙箱/本地 POSIX 树内计算相对 `base_manifest` 的增量差异（应用排除缓存规则、路径/符号链接/特殊文件校验、敏感文件守卫、配额校验）；无变更则跳过提交；
-     2. 对新增或修改的文件按 `16 MiB` 切块计算 `blob_sha256`，并构造规范化 JCS `WorkspaceManifest` 计算 `manifest_sha256`；
-     3. **PG 预占与代次分配（TX0）**：按字典序锁定本次所需的 `(tenant_id, project_id, blob_sha256)` 与 `manifest_sha256` 行（避免死锁）：
-        - 不存在 -> 插入 `(gc_state = 'staging', storage_generation = 1)`；
-        - 已为 `'active'` -> 清空 `gc_after_ms = NULL`，记录复用代次 `G`（无需重复上传）；
-        - 已为 `'staging'` -> 加入同一代次 `G`；
-        - 已为 **`'deleting'` 或 `'deleted'`** -> **严禁复用旧 S3 对象（禁止接受旧代次 `412 Identical`）**；确保旧代次键已入 `workspace_s3_gc_queue`，并原子推进至 `(gc_state = 'staging', storage_generation = G + 1, s3_object_key = '...g<G+1>...', gc_deleting_since_ms = NULL, gc_after_ms = NULL)`；
-     4. **强制物理上传新代次**：对处于 `'staging'` 的全部分块与清单，按其已分配的精确 `storage_generation` 路径 `.../blobs/<blob_sha256>.g<G>` 与 `.../manifests/<manifest_sha256>.g<G>.json` 执行 `PutObject(..., If-None-Match: "*")`（同代次并发 `staging` 触发 `412` 时须经逐字节与 SHA-256 校验通过）；
-     5. **原子提交（Commit TX）**：在单 PG 事务内校验 `lease_owner` + `lease_epoch` 仍有效且 `workspaces.head_revision == expected_base_revision` -> 对本次全部关联的 `workspace_blobs` 与 `workspace_manifests` 执行 `UPDATE ... SET gc_state = 'active', gc_after_ms = NULL WHERE ... AND storage_generation = $G AND gc_state IN ('staging', 'active')`（若任一行因并发 GC 导致影响行数为 0，则**整事务回滚**并回到步骤 3 分配 `G+1` 重新物理上传）-> 插入 `workspace_blob_refs`（活跃态复合外键）、`workspace_revisions(R+1)` -> 更新 `workspaces.head_revision = R+1`、`used_bytes`、`used_files` -> 发送轻量化 `NOTIFY agistack_workspace_sync` 提示（仅含 `{tenant_id, project_id, workspace_id, head_revision}`）。
-2. **显式冲突处理（绝不静默覆盖或丢弃工作）**：
-   - 当提交发现 `head_revision > expected_base_revision`（或用户在 UI 保存编辑时检测到版本前进）：
-     1. 服务端仍先将本次差异对应的不可变分块与清单以 `kind = 'conflict_branch'` 持久保存并登记到 `workspace_conflicts`，确保**任何一方的修改都不会丢失**；
-     2. 基于 `(base_manifest, ours_manifest, theirs_manifest)` 做逐路径三路分类：
-        - 仅单侧变更路径（无重叠）；
-        - 双方同时修改或删改冲突路径（重叠冲突集合 `conflicting_paths`）；
-     3. 返回 `409 WORKSPACE_REVISION_CONFLICT` + `WorkspaceConflictDto`（含 `conflict_id`、`base_revision`、`head_revision`、逐路径冲突明细与 diff 入口）；
-     4. 仅在用户或受审 Agent 显式发起解决动作（`POST /workspaces/{id}/conflicts/{cid}/resolve`）后，按用户选择（`accept_ours` / `accept_theirs` / `apply_merged_files` / `fork_as_new_workspace`）生成新的线性版本 `head_revision + 1`。
-
-### 6.3 统一工具视图（同步修复当前单 Pod 割裂）
-
-在 W2 下，所有 Cloud 工作区消费者统一围绕同一已水化的真实 POSIX 工作目录（沙箱内 `/workspace` 或受控本地隔离目录）工作：
-- 将 `patch`、`worktree`、`agistack.skills-rules`、`agistack.deliverables`（`/changes`, `/revert`）纳入统一的沙箱/工作区抽象，消除当前「`write` 写进沙箱、而 `patch`/`skills-rules`/`deliverables` 读空 `emptyDir`」的单 Pod 割裂；
-- 对在容器/沙箱内运行的工具（`agistack-execd`），重新启用完整的 POSIX `FsVersion` 与受控提交核对，并让 `LspHost` 在沙箱或隔离水化目录内保持稳定 `(dev, ino)` 直到租约释放。
-
----
-
-## 7. 任务续跑、善后 GC、备份恢复、配额大文件与安全缓存
-
-### 7.1 任务续跑与崩溃中断恢复
-
-- **已提交检查点保证连续性**：每次安全工具批边界与回合结束均产出不可变 `workspace_revisions` 检查点；Pod A 崩溃、节点驱逐或沙箱被销毁后，Pod B 在租约过期（默认 `<= 30s`）后接管并水化最新已提交 `head_revision`，已完成的步骤成果 100% 留存，任务从断点无缝续跑。
-- **未提交中间写入的诚实暴露（对齐 `docs/recovery.md`）**：若 Pod A 在执行有副作用工具期间遭遇硬 `SIGKILL`，`session_events` 中会出现 `tool.prepared.v1` 但无对应的 `workspace.commit.v1` / `tool.effect.verified.v1`。Pod B 恢复时**严禁假定该未提交写入已生效或自动重放**，而是水化至最后一个已验证的提交版本 `R`，并将该工作区与操作标记为明确可观测态 `WORKSPACE_DIRTY_INTERRUPTED` + 既有 `tool_review` 流程，由用户确认后继续。
-- **热 CubeSandbox 复用降级安全**：热沙箱句柄仅存为可丢弃缓存；即使 `CubeSandbox` 控制面短暂不可用或旧 MicroVM 被回收，Pod B 可直接重建沙箱或降级到授权的沙箱提供方并从 S3 重水化相同版本 `R`。
-
-### 7.2 善后 / 垃圾回收（GC）与备份恢复
-
-1. **三阶段墓碑/代次围栏 GC（严格作用域隔离，彻底关闭并发重用窗口）**：
-   - **作用域隔离**：每个 `(tenant_id, project_id)` 拥有独立的 S3 前缀与 PG 分块/清单元数据表主键，租户/项目 A 的 GC 物理上绝不触及租户/项目 B 的任何对象；
-   - **硬保护集合**：(a) `workspaces.head_revision` 及按租户保留策略锁定的最近 N 个历史检查点（如最近 30 个版本）；(b) 所有 `status = 'open'` 的 `workspace_conflicts.conflict_manifest_sha256`；(c) 活跃 `workspace_leases` 的 `base_revision`；(d) `workspace_pins`（进行中的 `AgiStackBackup` 屏障、活跃会话、交付物锁定）。上述引用均通过活跃态复合外键（`required_gc_state = 'active'`, `ON DELETE RESTRICT ON UPDATE RESTRICT`）锁定对应 `workspace_manifests`（进而锁定 `workspace_blob_refs` -> `workspace_blobs`）；
-   - **Stage 1（置墓碑并入出箱，TX1）**：确认无活跃 `backup_snapshot` 屏障、无外键/软引用且满宽限期（无引用 `'active'` 满 24h，或崩溃遗留 `'staging'` 超 `1h` 且无活跃写租约）后：
-     - 淘汰旧清单时，在单 PG 事务内先删除该无引用清单的 `workspace_blob_refs`、将其 `workspace_manifests.gc_state` 置为 `'deleting'`（受 `workspace_revisions`/`workspace_conflicts`/`workspace_pins` 活跃态复合外键 `ON UPDATE RESTRICT` 保护），并向 `workspace_s3_gc_queue` 插入 `(tenant_id, project_id, 'manifest', manifest_sha256, old_gen, old_s3_object_key)`；
-     - 淘汰无引用分块时，同样在单 PG 事务内将 `workspace_blobs.gc_state` 置为 `'deleting'`（受 `workspace_blob_refs` 活跃态复合外键 `ON UPDATE RESTRICT` 保护），并向 `workspace_s3_gc_queue` 插入 `(tenant_id, project_id, 'blob', blob_sha256, old_gen, old_s3_object_key)`；
-   - **Stage 2（物理删除旧代次 S3 对象）**：GC 消费 `workspace_s3_gc_queue`（执行前再次确认无活跃 `backup_snapshot` 屏障），仅删除队列记录中精确指向的 `.g<old_gen>` S3 对象；即使并发提交在同一时刻重用了相同内容并创建 `.g<old_gen+1>`，或本删除请求因网络抖动延迟送达，也绝不会误删新代次对象；
-   - **Stage 3（清理出箱并落定 `'deleted'`，TX2）**：仅当 S3 确认 `.g<old_gen>` 物理删除后，移除 `workspace_s3_gc_queue` 记录，并将仍处于 `(gc_state = 'deleting', storage_generation = old_gen)` 的主表行更新为 `gc_state = 'deleted'`（保留单调 `storage_generation` 水位线，确保未来重传必然递增代次并执行完整物理上传）。
-2. **`AgiStackBackup` / `AgiStackRestore` 无缝协同**：
-   - 工作区元数据在 PG，不可变分块与清单在 `<spec.storage.s3.keyPrefix>/workspaces/v1/tenants/<tenant_id>/projects/<project_id>/`；
-   - 因每个分块严格 `<= 16 MiB`，远小于 `AgiStackBackup` 的 `DEFAULT_TRANSFER_MAX_OBJECT_BYTES = 512 MiB` 上限，大文件工作区也能 100% 通过流式校验与备份；
-   - 备份前在 `workspace_pins` 写入 `backup_snapshot` 屏障行（同时冻结 `'active' -> 'deleting'` 转换及 `workspace_s3_gc_queue` 物理 S3 删除），发布 `manifest.json` 前核验所有被活跃工作区/检查点引用的精确 `.g<storage_generation>` S3 分块与清单均已落入备份清单；
-   - `AgiStackRestore` 静默恢复后，自动清理陈旧的 `workspace_leases`、遗留 `backup_snapshot` 屏障与热沙箱缓存句柄（保留 `storage_generation` 与 `workspace_s3_gc_queue` 一致状态），集群拉起后任意副本均可直接从恢复后的 PG + S3 水化精确版本。
-
-### 7.3 配额与大文件处理
-
-| 配额维度 | 建议默认值（可按租户/套餐在 PG 配置） | 超限行为（Fail-Closed） |
+| 维度 | RFC 0001（多副本插件持久化与同步） | RFC 0002（CubeSandbox 原生持久化 Agent 工作区） |
 | :--- | :--- | :--- |
-| **单文件逻辑大小上限** | `64 MiB`（软警告 `16 MiB`；按 `16 MiB` 切块存入 S3 适配 `MULTIPART_PART_SIZE_BYTES` 与备份上限） | 提交/上传前拒绝并返回 `413 WORKSPACE_FILE_TOO_LARGE`（建议改用 S3 附件或外部对象引用） |
-| **单工作区逻辑总大小** | `1 GiB`（不含被排除的本地临时构建缓存） | 拒绝提交并返回 `413 WORKSPACE_QUOTA_EXCEEDED`（返回已用字节、增量字节与配额上限） |
-| **单工作区文件数上限** | `20,000` 文件（单目录深度 `<= 64`、路径长度 `<= 1024` 字节） | 拒绝提交并返回 `413 WORKSPACE_FILE_COUNT_EXCEEDED` |
-| **保留历史快照数** | 默认保留最近 `30` 个检查点（用户显式里程碑可加星钉住，最多 `10` 个） | 超出自动按 FIFO 释放最旧非钉住版本引用进入 GC |
-| **大文件高效增量** | 超过 `16 MiB` 的文件采用定长（`16 MiB`）或内容定义分块（CDC），Manifest 仅记录有序 `chunks: [{sha256, len}]` | 局部修改大文件仅上传变化分块，水化与跨 Pod 读取按需流式拼接，避免整文件 OOM |
-
-### 7.4 安全缓存与用户可见状态
-
-1. **Pod 本地安全缓存规范**：
-   - 只读 Blob 缓存目录位于 Pod `emptyDir` 下私有子目录（权限 `0o700`，文件 `0o600`），严格以 `blob_sha256` 寻址，设置硬容量上限（如默认 `512 MiB` LRU 自动淘汰）；
-   - **强权限前置**：任何读请求必须先通过 PG 核验当前用户对该 `(tenant_id, project_id, workspace_id)` 的读权限并从其 Manifest 取得 `blob_sha256`，才允许查询本地缓存；禁止客户端直接传 `blob_sha256` 绕过鉴权探针命中跨租户缓存；
-   - **读回校验**：从本地缓存或 S3 读取分块进入水化目录前必须校验 `sha256` 匹配，防本地损坏；
-   - **工作树生命周期清理**：每租约水化目录按 `(tenant_id, workspace_id, lease_epoch)` 独立隔离，租约释放、沙箱销毁或 Pod 优雅退出时立即清理，零跨租户磁盘残留。
-2. **清晰的用户可见状态模型（`WorkspaceSyncStatusDto`）**：
-   - 任何工作区视图和会话栏向用户明确展示：
-     - `workspace_id`、`name`、`head_revision`、`last_committed_at_ms`；
-     - `sync_state`: `synced`（已提交且跨副本一致）| `hydrating`（正在准备/水化工作区）| `editing`（本会话持有写租约进行中）| `committing`（正在保存新版本）| `locked_by_other`（其他任务写入中，显示持有会话）| `conflict`（存在待解决冲突分支，展示冲突路径数与解决入口）| `interrupted`（上次执行中断存在未核实写入，引导核对）| `quota_exceeded`（超出配额）；
-     - `quota`: `{ used_bytes, max_bytes, used_files, max_files }`。
+| **定位与作用域** | 平台/集群/Profile 级，低频不可变 Ed25519 签名 `.agipkg` | 租户/用户/项目/工作区级，高频可变 Agent 业务文件与沙箱 |
+| **同步/持久化机制** | PG 权威期望态 + S3 不可变签名制品库 + 全量副本扇出收敛（阻塞 `/ready`） | **CubeSandbox 数据面原生持久 Volume（JuiceFS）** + PG 最小业务控制面（不阻塞 Pod `/ready`） |
+| **存储与表隔离** | `crates/storage-s3` `plugins/v1/` + PG `plugin_*`（候选迁移 `0016`，等待 SaaS `0014`/`0015`） | 外部 CubeSandbox + JuiceFS + PG `agent_workspaces*`（独立后续迁移槽位 `0017+`，绝不与 `0014`/`0015`/`0016` 混用） |
+| **演进独立性** | RFC 0001 Phase 1A 已合并（`#259` `afe40ffb5`），Phase 1B–5 按原计划独立推进 | RFC 0002 按本 RFC 第 7 节 Stage 1–5 独立推进，两者仅共享 PG 基础设施治理与 SaaS 门户读数规范 |
 
 ---
 
-## 8. 与插件期望状态（RFC 0001）的区别与共享基础设施
+## 7. 分阶段实施计划、文件范围与在途 PR 依赖矩阵
 
-**核心架构红线：绝不将「插件持久化与同步（RFC 0001）」与「Agent 工作区多副本同步（RFC 0002）」混为一个同步协议。**
+每阶段严格按「独立最小可逆 PR -> 完整 CI + Codex 复审通过 -> 协调合并到 `main` -> 再切下一阶段」串行推进。
 
-| 对比维度 | 插件持久化与同步（RFC 0001） | Agent 工作区多副本同步（RFC 0002） |
-| :--- | :--- | :--- |
-| **作用域与归属** | 平台 / 集群 / Profile 级（`(project_id, profile_name)`） | 租户 / 用户 / 项目 / 工作区级（`(tenant_id, project_id, workspace_id)`） |
-| **写权限主体** | 仅平台 `superadmin`（经同一 Host 受控写入链路） | 租户内获授权用户 / Agent 会话（严格租户 ACL 隔离） |
-| **内容性质与变更频率** | 低频、不可变、Ed25519 签名验证的代码与前端包（`.agipkg`） | 高频、可变、用户/Agent 业务源码与文件树 |
-| **副本同步模型** | **全量副本扇出收敛（Fan-out to ALL Pods）**：所有健康副本都必须同步至相同 `desired_revision` | **按需单写者水化 + 多副本快照读（On-demand Checkout）**：只有执行该任务的 1 个 Pod/沙箱水化工作树，其余 Pod 不预拉全部租户工作区 |
-| **就绪探针关系** | 新 Pod 必须追平插件期望态才允许 `/ready = 200`（决策 U3） | **严禁阻塞 Pod `/ready`**（单租户工作区异常或大文件水化绝不能拖垮整集群 Pod 扩容与健康检查） |
-| **冲突模型** | 集群级单调 `desired_revision` CAS（冲突直接 `409` 重试），无三路文件合并 | 写租约围栏 + 显式 `conflict_branch` 持久快照 + 逐路径三路冲突展示与用户解决 |
-| **隔离与协议边界** | 独立 PG 表 `plugin_*`、S3 前缀 `plugins/v1/`、频道 `agistack_plugin_sync` | 独立 PG 表 `workspace*`、S3 前缀 `workspaces/v1/`、频道 `agistack_workspace_sync` |
-| **共享基础设施（仅限底座复用）** | 共用同一 PostgreSQL 集群与独立 `lease_pool` 围栏模式；共用同一 S3/MinIO 桶、`keyPrefix`、`If-None-Match: *` 与 16 MiB 分片/重试配置；共用 `AgiStackBackup`/`AgiStackRestore` PG+S3 管线与 `POD_NAME` 副本标识 | 同左（底层存储与备份管线统一运维，上层领域模型、权限与状态机完全解耦） |
+### 7.1 分阶段 PR 拆分与文件范围
 
----
+| 阶段 | PR 目标 | 精确文件范围 | 是否含 PG 迁移 | 前置依赖与门禁 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Stage 1（当前 PR）** | **RFC 文档定稿与能力差距核对** | `docs/rfcs/0002-cloud-multi-replica-agent-workspace-sync.md`, `docs/rfcs/README.md`, `docs/rfcs/0001-cloud-multi-replica-plugin-persistence-and-sync.md` | **无** | 仅基于最新 `origin/main`（`53cf498ea`）；零代码改动，与 `#253`/`#254`/`#260` 零文件重叠 |
+| **Stage 2** | **Provider 原生能力适配、Fail-Closed 持久化防降级与线协议验证** | `crates/sandbox-provider/src/{provider.rs, cubesandbox.rs, cubesandbox_config.rs, cubesandbox_volumes.rs, cubesandbox_snapshots.rs, session_fallback.rs, session_manager.rs}` + 回环线协议测试；`plugins/agistack.cloud-sandbox/{agistack-plugin.toml, backend/src/{config.rs, plugin.rs, routes.rs, plugin_tests.rs}, contracts/src/lib.rs}`（+ 生成 TS DTO） | **无** | **等待 Stage 1 PR 合入 `main`**；与 `#253`/`#254`/`#260`、SaaS `0014`/`0015`、`apps/host/src/main.rs` 均**零文件重叠**；可独立合入且随时可逆 |
+| **Stage 3** | **PG 最小业务权威存储、单写者围栏与资源生命周期** | `crates/storage-pg/migrations/0017+_cloud_agent_workspaces.sql`（具体槽位待协调确认）、`crates/storage-pg/src/workspace_store*.rs`、`crates/storage-pg/src/lib.rs` | **有（独立新槽位 `0017+`）** | **等待 Stage 2 合入 + SaaS `0014`/`0015` 与 RFC 0001 Phase 1B `0016` 迁移序列最终确认** |
+| **Stage 4** | **Host 控制面编排、跨 Pod 沙箱接力、单写围栏与工作区工具收敛** | `apps/host/src/{cloud_bootstrap.rs, adapters/sandbox_adapter.rs, workspace_coordinator.rs}`、`plugins/agistack.tools-workspace/`、`plugins/agistack.deliverables/`、`plugins/agistack.skills-rules/`、`profiles/cloud.yaml`（对齐默认 `CubeSandbox`） | **无** | **等待 Stage 3 合入 + `#254` 合入（避免 `apps/host/src/main.rs` 冲突）** |
+| **Stage 5** | **SaaS 门户/API 状态读数、Operator 声明式 Volume 配置与隔离验收** | `crates/api/`（工作区状态/配额/版本只读与受控管理路由）、`apps/web/`（持久化状态与 VM 快照/Volume 语义分离展示）、`apps/operator/`（可选 `spec.sandbox.cubeSandbox.{defaultVolumeDriver, requireDurableWorkspace}`，零 RBAC 扩张） | **无** | **等待 Stage 4 合入**；遵循 `AgiStackBackup` 协同手册，不动真实集群或付费资源 |
 
-## 9. 合成文件验收方案与分阶段路线图（评审通过后启动）
+### 7.2 与在途 PR / 并行流的共享文件冲突核对（基于 `origin/main` @ `53cf498ea`）
 
-### 9.1 合成数据验收矩阵（严禁使用真实用户项目或付费资源）
-
-所有验收使用完全隔离的本机测试 PG Schema、临时 MinIO/Mock S3 桶、受控模拟模型与程序生成的合成测试文件集（例如 `synth-ws/`：含 UTF-8 源码 `src/main.rs`、文档 `README.md`、多块二进制样本 `data/sample-20m.bin`、应被排除的缓存 `node_modules/pkg/index.js` & `target/debug/out`、非法符号链接 `evil-link -> /etc/hosts`、非法凭据样本 `.env`）：
-
-| 编号 | 验收场景 | 验证步骤与通过硬标准 |
-| :--- | :--- | :--- |
-| **WS-ACC-1** | **双副本交替运行与同一版本延续** | 启动隔离 Pod A (`18101`) 与 Pod B (`18102`) 共享测试 PG+MinIO、各自独立空 `--workspace`。Turn 1 命中 Pod A 创建 `src/main.rs` 与 `README.md` 并提交 `rev=1` -> Turn 2 命中 Pod B 编辑 `src/main.rs`、通过 `patch` 修改 `README.md` 并提交 `rev=2` -> Turn 3 命中 Pod A 读取两文件并追加测试提交 `rev=3`。验证每步 `head_revision` 严格单调一致，内容字节级吻合且 `node_modules/`/`target/` 未上传 S3 |
-| **WS-ACC-2** | **跨 Pod 一致读同一已提交状态** | 在 Pod A 提交 `rev=2` 后，直接向 Pod B 发起文件树、文件内容（含 20 MiB 多块文件校验 SHA-256）与 `rev=1..2` diff 查询，全部返回 `200 OK` 且内容与 Pod A 完全一致 |
-| **WS-ACC-3** | **保存后 Pod 重启与扩容** | 提交 `rev=3` 后停止 Pod A 并清空其 `--workspace` 与缓存目录再重启；同时启动全新空白目录 Pod C (`18103`) -> 直连 Pod A 与 Pod C 读取并继续 Turn 4，验证 `rev=3` 完整恢复且可继续提交 `rev=4` |
-| **WS-ACC-4** | **故障中断与任务复续** | 在 Pod A 上执行两步任务：Step 1 达成检查点 `rev=4`；Step 2 写入 `tool.prepared.v1` 后强制 `SIGKILL` 杀死 Pod A -> 等待租约超时（验证 PG `clock_timestamp()` 过期）-> 在 Pod B 发起任务恢复：验证 `rev=4` 成果 100% 保留、Step 2 未提交写入明确呈现为 `WORKSPACE_DIRTY_INTERRUPTED` + `tool_review`（绝不伪装成功或静默重放），确认后可在 Pod B 续跑并提交 `rev=5` |
-| **WS-ACC-5** | **并发写入与显式冲突处理** | 场景 A（单写者租约）：Pod A 持有写租约期间，Pod B 同工作区写请求返回 `409 WORKSPACE_LEASE_HELD` 并含持有会话信息；场景 B（乐观分支并发）：两会话同基于 `rev=5` 分别修改同一路径 `src/main.rs`，先提交者推进至 `rev=6`，后提交者不覆盖 `rev=6` 而是落盘 `conflict_branch` 并返回 `409 WORKSPACE_REVISION_CONFLICT` + 冲突路径清单；经显式解决后产生 `rev=7` 且两份内容全程无丢失 |
-| **WS-ACC-6** | **安全隔离、配额与外部目录零越界** | 验证租户 B 读取/写入租户 A 工作区全返回 `403/404`（不泄露存在性且无法通过 `blob_sha256` 撞库本地缓存）；验证 `evil-link -> /etc/hosts` 与 `.env` 被提交拦截；验证超配额大文件返回 `413 WORKSPACE_QUOTA_EXCEEDED`；验证 Desktop/PC Connector 模拟目录从未出现在 S3 `workspaces/v1/` 前缀下 |
-| **WS-ACC-7** | **清晰用户可见状态与备份恢复** | 验证 API/UI 准确渲染 `synced` / `editing` / `locked_by_other` / `conflict` / `interrupted` / `quota_exceeded` 状态与配额条；在独立临时环境演练 PG + S3 备份 -> 修改工作区至 `rev=8` -> 静默恢复至 `rev=5` 备份点 -> 验证陈旧租约已清空且新副本恢复精确 `rev=5` 内容 |
-
-### 9.2 分阶段实施路线图（须待本 RFC 评审批准后再启动）
-
-1. **W-Phase 1（持久层与快照原语）**：PG 工作区表迁移（独立新编号，不与插件或门户迁移冲突）+ `S3WorkspaceBlobStore`（16 MiB 分块、`If-None-Match: *`、清单校验）+ `PgWorkspaceStore` 与租约围栏单元测试。
-2. **W-Phase 2（水化引擎、扫描守卫与单写者协调器）**：POSIX 树增量扫描器（缓存排除、`O_NOFOLLOW`、符号链接/特殊文件/明文凭据拦截、配额校验）、增量水化器、安全只读 Blob LRU 缓存与单写者提交/冲突分支状态机。
-3. **W-Phase 3（沙箱与工具统一接入）**：打通 `SessionSandboxManager`（CubeSandbox + DinD）水化/提交钩子与可选加密热复连；统一 `agistack.tools-workspace`（含 `patch`/`worktree`）、`skills-rules`、`deliverables` 到统一工作区视图；接入 `TurnLeaseGuard` 与中断恢复 `WORKSPACE_DIRTY_INTERRUPTED`。
-4. **W-Phase 4（API、ts-rs 契约与 Web UI）**：暴露工作区管理、文件浏览、冲突解决与状态 API，生成 `@agistack/*` DTO，Web UI 呈现工作区同步态、写租约占有、冲突解决向导与配额提示。
-5. **W-Phase 5（Operator 备份恢复集成与双副本验收）**：接入 `backup-exec`/`restore-exec` 工作区屏障与恢复后租约清洗；落地独立合成文件双副本及临时 Kind 验收套件。
+| 并行流 / PR | 状态 | 关键触达路径 | 与 Stage 1 / Stage 2 冲突评估 |
+| :--- | :--- | :--- | :--- |
+| **#256** (`feat/pr1-process-worker-foundation`) | **MERGED** @ `53cf498ea` | `crates/plugins`, `crates/ptc-wasm`, `crates/runtime`, `packages/plugin-contracts` | 已合入主线，本分支基于 `53cf498ea` |
+| **#253** (`feat/bot-ds-upgrade`) | OPEN | `crates/bot-protocol`, `crates/bot-runtime`, `plugins/agistack.bot`, `apps/web/src/styles/tokens.css`, `Cargo.lock` | **零重叠**（Stage 1 & Stage 2 均不碰 Bot 与 `Cargo.lock`） |
+| **#254** (`feat/opensky-pr-candidate`) | OPEN | `apps/desktop`, `apps/host/src/main.rs`, `apps/host/src/desktop_control.rs`, `crates/desktop-control`, `crates/harness`, `apps/web/src/host` | **Stage 1 & Stage 2 零重叠**；Stage 4 涉及 `apps/host/src/main.rs` 时待 `#254` 合入后再同步 |
+| **#260** (`apple_windows_signing`) | OPEN | `.github/workflows/desktop-release.yml`, `Makefile`, `apps/desktop/electron-builder.yml`, `scripts/desktop-*` | **零重叠** |
+| **SaaS Admin Portal** (`feature/saas-admin-portal`, 本地 `7770bb7`) | 未推送云端分支 | `crates/storage-pg/migrations/0014_saas_admin_governance.sql`, `0015_external_resources.sql`, `crates/storage-pg/src/lib.rs` | **Stage 1 & Stage 2 零重叠**；Stage 3 严禁抢占 `0014`/`0015`/`0016`，须待协调确认后分配 `0017+` |
+| **RFC 0001 Phase 1B–5** | 独立串行队列 | `crates/storage-pg`（候选 `0016`）、`crates/plugins`、`crates/api`、`apps/operator` | **完全解耦**；RFC 0001 Phase 1A（`#259`）已合并，后续独立推进 |
 
 ---
 
-## 10. 提请评审确认的关键决策项（WD1–WD5）
+## 8. 隔离验收方案与实测/Mock/未验证边界声明
 
-在启动任何工作区实施代码前，请审阅并确认以下 5 项设计选择（括号内为本 RFC 推荐项）：
+所有验收严格限定于**隔离测试环境与合成测试文件**，严禁使用真实用户项目、真实集群部署、真实凭据或付费资源。每次提交与验收报告必须明确区分三类证据：
 
-1. **WD1 — 核心持久化策略（推荐：策略 W2）**：是否确认采用「S3/MinIO 16 MiB 内容寻址分块快照 + PG 权威元数据/单写者围栏租约 + 沙箱/本地真实 POSIX 按需水化」，否决每工作区 PVC（W1）与 FUSE-over-S3（W4），并将 Git 远端集成（W3）留作未来应用层可选能力？
-2. **WD2 — 默认并发写作语义（推荐：默认单写者租约 `409 WORKSPACE_LEASE_HELD` + 一键派生分支工作区，可选显式并发冲突分支）**：同一工作区被另一会话并发写入时，是否默认采用严格单写者围栏并引导用户「等待 / 只读 / 派生分支」，而非默认放开无锁多写？
-3. **WD3 — 敏感文件与缓存默认策略（推荐：默认阻断 `.env*`/`*.pem`/`*.key` 明文凭据同步 + 默认排除 `node_modules`/`target`/`.venv` 等构建缓存）**：是否同意对常见明文凭据文件采用 Fail-Closed 拦截（允许 `.env.example` 等模板），且不将构建产物同步至 S3？
-4. **WD4 — 默认配额基线（推荐：单文件 64 MiB、16 MiB 分块、单工作区 1 GiB / 20,000 文件、保留最近 30 个检查点）**：该默认配额与 `AgiStackBackup` 512 MiB 单对象上限是否符合预期，或需调整默认值？
-5. **WD5 — 热 CubeSandbox 句柄复连优先级（推荐：W-Phase 3 作为可选加速项，不作为正确性前提）**：是否确认工作区正确性 100% 建立在 PG+S3 已提交快照上，CubeSandbox 热复连仅作为可选性能优化且 `envdAccessToken` 必须经 `plugin_encrypted_secrets` 加密保存？
+1. **实测（Real-Measured / Executed）**：在本机真实编译与运行的单元测试、架构约束检查（`make check-arch`）、PG 临时隔离库租约与状态机测试。
+2. **Mock / 线协议实测（Loopback Wire-Tested）**：在本机通过回环 TCP 搭建脚本化 CubeAPI + `envd` 服务端，发送真实 HTTP/JSON/ConnectRPC 请求并校验：
+   - **WS-V1（Volume CRUD + `volumeMounts` + 沙箱销毁重建）**：合成文件写入 `/workspace/app.py` -> 销毁沙箱 `sbx-A`（验证 Volume 未被删除、`DELETE /volumes/{id}` 在挂载期返回 `409`）-> 创建新沙箱 `sbx-B` 挂载同一 `cube_volume_id` -> 读回相同合成文件；
+   - **WS-V2（跨 Pod 接力与崩溃单写围栏）**：模拟 Pod A 与 Pod B 共享隔离 PG 租约与加密 token：正常交接复用或重建；模拟 Pod A 崩溃且 `sbx-A` 残留，验证 Pod B 在 `DELETE /sandboxes/sbx-A` 未确认前绝不发起 `sbx-B` 读写挂载（`5xx` Fail-Closed），确认终止后再挂载接力；
+   - **WS-V3（VM 快照与外置 Volume 语义分离 + 远端状态门禁）**：验证 `POST /sandboxes/{id}/snapshots` 在 `remoteStatus=inprogress` 时不上报跨节点就绪，仅 `remoteStatus=ready` 才上报；验证 `xfs` 空 `remoteStatus` 显式报 `node_local_only`；验证 `rollback` 后外置 Volume 文件保持最新且 `mode="fs-only"` 带可写卷返回 `409` 被明确分类；验证 `volume_version_refs`（如合成 Git commit）与 `vm_snapshot_refs` 严格分表与分字段展示；
+   - **WS-V4（防 DinD 自动降级与老版本 CubeAPI Fail-Closed）**：验证 Cloud 持久模式下 CubeAPI 返回 `503`/超时时绝不降级到 `docker`/`DinD`，而是返回明确不可用错误；验证针对 `< 0.6.0`（`/volumes` 返回 `404`/`405`）、`< 0.8.0`（`/v2/volumes` 返回 `404`）、`< 0.9.0`（`/sandboxes/{id}/volumes` 与 `content-url` 返回 `404`/`501`）及 `juicefs` 无 `presign`（`500`/`501`）均按缺口 Fail-Closed，绝不假报成功；
+   - **WS-V5（多租户与外部目录隔离）**：验证租户 B 无法读/写/删除/挂载租户 A 的工作区或猜测 `cube_volume_id`；验证 `envdAccessToken` 仅以密文入 `plugin_encrypted_secrets` 不落日志或工作区表；验证 Desktop/PC Connector 模拟目录从未触发 CubeSandbox Volume API。
+3. **未验证（Unverified on macOS — 须在 Linux KVM CubeSandbox 集群补验）**：
+   - 真实 Linux KVM MicroVM 启动、`/dev/fuse` 节点挂载、`juicefs mount --subdir`、`juicefs umount --flush`、真实 `cubestorcli sync` 与跨物理节点 `virtiofs` 热迁移/恢复延迟；
+   - **强制标注**：在 macOS 本机开发与 CI 阶段，上述真实 Linux KVM / JuiceFS / Cubestor 物理链路一律诚实标注为「**未在 macOS 实测（需在隔离 Linux KVM CubeSandbox + JuiceFS 测试集群执行真实端到端验收）**」，绝不以 Mock 通过替代真实集群实测结论。
