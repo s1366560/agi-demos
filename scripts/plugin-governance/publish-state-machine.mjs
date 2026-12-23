@@ -24,6 +24,57 @@ export const PUBLISH_STATE = Object.freeze({
   FAILED_RETRYABLE: 'FAILED_RETRYABLE',
 });
 
+function verifyExistingReleaseForIdempotentReuse(existing, built, trustedKeyIds) {
+  if (existing.draft === true) {
+    return {
+      ok: false,
+      code: 'BLOCK_INCOMPLETE_RELEASE',
+      message: `Existing release '${built.tag}' is an unpublished draft; refusing to treat as published or advance market index`,
+    };
+  }
+  if (Array.isArray(existing.missing_assets) && existing.missing_assets.length > 0) {
+    return {
+      ok: false,
+      code: 'BLOCK_INCOMPLETE_RELEASE',
+      message: `Existing release '${built.tag}' is missing required assets: ${existing.missing_assets.join(', ')}`,
+    };
+  }
+  if (Array.isArray(built.variants) && built.variants.length > 0 && existing.variant_digests) {
+    const missingVariants = built.variants.filter((v) => !existing.variant_digests[v]);
+    if (missingVariants.length > 0) {
+      return {
+        ok: false,
+        code: 'BLOCK_INCOMPLETE_RELEASE',
+        message: `Existing release '${built.tag}' is missing platform variant(s): ${missingVariants.join(', ')}`,
+      };
+    }
+  }
+  if (existing.corrupted) {
+    return {
+      ok: false,
+      code: 'BLOCK_CORRUPTED_BASELINE',
+      message: `Existing release '${built.tag}' is corrupted or failed integrity checks`,
+    };
+  }
+  if (!existing.signer_key_id || !trustedKeyIds.has(existing.signer_key_id)) {
+    return {
+      ok: false,
+      code: 'BLOCK_SIGNER_MISMATCH',
+      message: `Existing release '${built.tag}' signer '${String(existing.signer_key_id)}' is untrusted`,
+    };
+  }
+  const samePayload = existing.payload_digest === built.payload_digest
+    && existing.checksums_sha256 === built.checksums_sha256;
+  if (!samePayload) {
+    return {
+      ok: false,
+      code: 'BLOCK_IMMUTABILITY_VIOLATION',
+      message: `Existing release '${built.tag}' has different payload than candidate build (--same-payload-as rejected)`,
+    };
+  }
+  return { ok: true };
+}
+
 export function runPublishStateMachine({
   repoRoot,
   planPath = 'market/release-plan.json',
@@ -141,31 +192,14 @@ export function runPublishStateMachine({
 
     const existing = adapter.getExistingRelease(entry.built.tag);
     if (existing) {
-      if (existing.corrupted) {
-        blockers.push({
-          code: 'BLOCK_CORRUPTED_BASELINE',
-          plugin_id: entry.item.plugin_id,
-          message: `Existing release '${entry.built.tag}' is corrupted or failed integrity checks`,
-        });
-        continue;
-      }
-      if (!existing.signer_key_id || !trustedKeyIds.has(existing.signer_key_id)) {
-        blockers.push({
-          code: 'BLOCK_SIGNER_MISMATCH',
-          plugin_id: entry.item.plugin_id,
-          message: `Existing release '${entry.built.tag}' signer '${String(existing.signer_key_id)}' is untrusted`,
-        });
-        continue;
-      }
-      const samePayload = existing.payload_digest === entry.built.payload_digest
-        && existing.checksums_sha256 === entry.built.checksums_sha256;
-      if (samePayload) {
+      const check = verifyExistingReleaseForIdempotentReuse(existing, entry.built, trustedKeyIds);
+      if (check.ok) {
         entry.alreadyPublishedIdempotent = true;
       } else {
         blockers.push({
-          code: 'BLOCK_IMMUTABILITY_VIOLATION',
+          code: check.code,
           plugin_id: entry.item.plugin_id,
-          message: `Existing release '${entry.built.tag}' has different payload than candidate build (--same-payload-as rejected)`,
+          message: check.message,
         });
       }
     }
@@ -220,6 +254,36 @@ export function runPublishStateMachine({
     let attempt = 0;
     let done = false;
     while (!done) {
+      if (attempt > 0) {
+        // Idempotent read-back before retrying in case previous write committed remotely before losing receipt
+        const readBack = adapter.getExistingRelease(built.tag);
+        if (readBack) {
+          const check = verifyExistingReleaseForIdempotentReuse(readBack, built, trustedKeyIds);
+          if (check.ok) {
+            skippedIdempotent.push({
+              plugin_id: built.plugin_id,
+              version: built.version,
+              tag: built.tag,
+              status: 'IDEMPOTENT_READBACK_AFTER_LOST_RECEIPT',
+            });
+            publishedMap.set(built.plugin_id, {
+              version: built.version,
+              signer_key_id: built.signer_key_id,
+              checksums_sha256: built.checksums_sha256,
+              variant_digests: built.variant_digests,
+            });
+            done = true;
+            break;
+          }
+          blockers.push({
+            code: check.code,
+            plugin_id: built.plugin_id,
+            message: check.message,
+          });
+          transition(PUBLISH_STATE.FAILED_BLOCKED);
+          return makeReceipt();
+        }
+      }
       try {
         adapter.publishRelease(built);
         published.push({

@@ -63,6 +63,8 @@ export function createMockMarketAdapter({
   corruptBuiltPluginId = null,
   failPublishAfterN = null,
   failPublishReason = null,
+  loseReceiptForPluginId = null,
+  partialDraftForPluginId = null,
   failIndexReason = null,
   failDeployReason = null,
   dryRun = false,
@@ -93,6 +95,8 @@ export function createMockMarketAdapter({
         checksums_sha256: checksumsSha256,
         variant_digests: variantDigests,
         payload_digest: payloadDigest,
+        draft: false,
+        missing_assets: [],
         corrupted: pkg.corrupted === true,
       });
     }
@@ -103,6 +107,8 @@ export function createMockMarketAdapter({
     corruptBuiltPluginId,
     failPublishAfterN,
     failPublishReason,
+    loseReceiptForPluginId,
+    partialDraftForPluginId,
     failIndexReason,
     failDeployReason,
   };
@@ -125,6 +131,8 @@ export function createMockMarketAdapter({
       faults.corruptBuiltPluginId = null;
       faults.failPublishAfterN = null;
       faults.failPublishReason = null;
+      faults.loseReceiptForPluginId = null;
+      faults.partialDraftForPluginId = null;
       faults.failIndexReason = null;
       faults.failDeployReason = null;
       publishedInCurrentRun = 0;
@@ -139,6 +147,9 @@ export function createMockMarketAdapter({
       signer_key_id = trustedKeyId,
       checksums_sha256,
       payload_digest,
+      variant_digests = null,
+      draft = false,
+      missing_assets = [],
       corrupted = false,
       content_digest = null,
     }) {
@@ -152,8 +163,10 @@ export function createMockMarketAdapter({
         prerelease: isPrerelease(version),
         signer_key_id,
         checksums_sha256: cs,
-        variant_digests: { portable: cs },
+        variant_digests: variant_digests ?? { portable: cs },
         payload_digest: pd,
+        draft: draft === true,
+        missing_assets: Array.isArray(missing_assets) ? [...missing_assets] : [],
         corrupted,
       };
       releases.set(tag, entry);
@@ -231,6 +244,9 @@ export function createMockMarketAdapter({
       if (!existing) {
         return { ok: false, code: 'BLOCK_MISSING_REUSED_RELEASE', message: `Reused release '${tag}' does not exist in market` };
       }
+      if (existing.draft === true || (Array.isArray(existing.missing_assets) && existing.missing_assets.length > 0)) {
+        return { ok: false, code: 'BLOCK_INCOMPLETE_RELEASE', message: `Reused release '${tag}' is an incomplete draft or missing assets` };
+      }
       if (existing.corrupted) {
         return { ok: false, code: 'BLOCK_CORRUPTED_BASELINE', message: `Reused release '${tag}' failed archive checksum verification` };
       }
@@ -252,6 +268,28 @@ export function createMockMarketAdapter({
         err.code = 'BLOCK_IMMUTABILITY_VIOLATION';
         throw err;
       }
+      if (faults.partialDraftForPluginId === built.plugin_id) {
+        const draftRecord = {
+          tag: built.tag,
+          plugin_id: built.plugin_id,
+          version: built.version,
+          prerelease: built.prerelease,
+          signer_key_id: built.signer_key_id,
+          checksums_sha256: built.checksums_sha256,
+          variant_digests: built.variant_digests,
+          payload_digest: built.payload_digest,
+          draft: true,
+          missing_assets: ['CHECKSUMS.sha256'],
+          corrupted: false,
+        };
+        if (dryRun) simulatedDryRunReleases.set(built.tag, draftRecord);
+        else releases.set(built.tag, draftRecord);
+        faults.partialDraftForPluginId = null;
+        const err = new Error(`Network reset mid-upload leaving partial draft for ${built.tag}`);
+        err.retryable = true;
+        throw err;
+      }
+
       publishedInCurrentRun += 1;
       stats.publishes.push({ tag: built.tag, plugin_id: built.plugin_id, version: built.version, dryRun });
       const record = {
@@ -263,6 +301,8 @@ export function createMockMarketAdapter({
         checksums_sha256: built.checksums_sha256,
         variant_digests: built.variant_digests,
         payload_digest: built.payload_digest,
+        draft: false,
+        missing_assets: [],
         corrupted: false,
       };
       if (dryRun) {
@@ -285,6 +325,14 @@ export function createMockMarketAdapter({
         trusted: true,
         corrupted: false,
       };
+
+      if (faults.loseReceiptForPluginId === built.plugin_id) {
+        faults.loseReceiptForPluginId = null;
+        const err = new Error(`ECONNRESET after remote commit for ${built.tag} (receipt lost)`);
+        err.retryable = true;
+        throw err;
+      }
+
       return { tag: built.tag, dry_run: false };
     },
     generateAndVerifyIndex({ plan, trustedKeyIds }) {
@@ -304,6 +352,11 @@ export function createMockMarketAdapter({
         : releases;
       const packagesById = new Map();
       for (const rel of effectiveReleases.values()) {
+        if (rel.draft === true || (Array.isArray(rel.missing_assets) && rel.missing_assets.length > 0)) {
+          const err = new Error(`Incomplete draft or partial-asset release '${rel.tag}' cannot be indexed`);
+          err.code = 'BLOCK_INCOMPLETE_RELEASE';
+          throw err;
+        }
         if (rel.corrupted) {
           const err = new Error(`Corrupted release '${rel.tag}' cannot be indexed`);
           err.code = 'BLOCK_CORRUPTED_BASELINE';

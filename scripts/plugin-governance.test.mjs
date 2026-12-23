@@ -7,3 +7,4 @@ import './plugin-governance/cli.test.mjs';
 import './plugin-governance/tx-sync.test.mjs';
 import './plugin-governance/release-sm.test.mjs';
 import './plugin-governance/acceptance.test.mjs';
+import './plugin-governance/recovery-refresh.test.mjs';
