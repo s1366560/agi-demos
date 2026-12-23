@@ -139,7 +139,7 @@ jobs:
         run: echo 'Restored an exact Cargo cache match.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build agistack-host CLI
-        run: cargo build --locked -p agistack-host
+        run: cargo build --locked -p agistack-host -p agistack-plugin-host
 
       - name: Build curated exporter
         if: env.PUBLISH == 'true'

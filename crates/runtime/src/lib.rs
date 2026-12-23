@@ -53,13 +53,13 @@ pub use host_ports::{
 pub use journal::{ScopedIdentityPort, ScopedJournalPort};
 pub use manifest::{
     collect_secret_field_names, is_valid_plugin_id, DeclaredPermission, EventHandleSpec,
-    EventInterceptSpec, EventPublishSpec, EventSubscribeSpec, PluginAssetsSpec,
-    PluginCompatibilitySpec, PluginDependencySpec, PluginEventsSpec, PluginManifestV2,
-    PluginPermissionsSpec, PluginProjectionSpec, PluginRouteSpec, PluginRuntimeKind,
-    PluginRuntimeLimits, PluginRuntimeSpec, PluginSettingsSpec, PluginToolSpec,
+    EventInterceptSpec, EventPublishSpec, EventSubscribeSpec, PluginActivation, PluginAssetsSpec,
+    PluginCompatibilitySpec, PluginDependencySpec, PluginEventsSpec, PluginExecution,
+    PluginManifestV2, PluginPermissionsSpec, PluginProjectionSpec, PluginRouteSpec,
+    PluginRuntimeKind, PluginRuntimeLimits, PluginRuntimeSpec, PluginSettingsSpec, PluginToolSpec,
     PluginUiCommandSpec, PluginUiRenderer, PluginUiSlotSpec, PluginUiSpec, PluginUiViewChrome,
     PluginUiViewSpec, RouteAuthMode, RouteResponseMode, SettingsScope, PLUGIN_SCHEMA_VERSION_V2,
-    PLUGIN_SCHEMA_VERSION_V2_1,
+    PLUGIN_SCHEMA_VERSION_V2_1, PLUGIN_SCHEMA_VERSION_V2_2,
 };
 pub use plugin::{
     dependency_version_satisfies, CapabilityRegistry, FiberInfo, FiberState, PluginMetadata,

@@ -21,6 +21,7 @@ impl ZeroPrivilegePlugin for Model {
         );
         if self.0 {
             m.provides.push(CAP.into());
+            m.provides.push("capability:other".into());
         }
         m.permissions.required.push(format!("event:handle:{TOPIC}"));
         m.events
@@ -35,6 +36,134 @@ impl ZeroPrivilegePlugin for Model {
     async fn activate(&self, api: &ScopedHostApi) -> RuntimeResult<()> {
         api.events_handle(TOPIC, Arc::new(|_| Box::pin(async { Ok(json!("ok")) })))
     }
+}
+
+#[test]
+fn capability_bound_requests_require_the_original_caller_and_exact_provider() {
+    futures::executor::block_on(async {
+        let kernel = HostKernel::new("test");
+        let client = Arc::new(Client::default());
+        kernel
+            .mount_plugin(client.clone(), None, None)
+            .await
+            .unwrap();
+        let host = client.0.get().unwrap();
+        let principal = PrincipalContext::local_desktop();
+        let request = || {
+            host.events_request_capability_bound(
+                &principal,
+                CAP,
+                TOPIC,
+                json!({"source_instance":"fake"}),
+            )
+        };
+        kernel
+            .mount_plugin(Arc::new(Model(false)), None, None)
+            .await
+            .unwrap();
+        let task = host.bind_execution(&principal).unwrap();
+        assert!(task.run(request()).await.is_err(), "missing capability");
+        kernel.unload_plugin(PROVIDER, false).await.unwrap();
+        kernel
+            .mount_plugin(Arc::new(Model(true)), None, None)
+            .await
+            .unwrap();
+        assert!(request().await.is_err(), "missing execution");
+        let task = host.bind_execution(&principal).unwrap();
+        let expected = host.execution_activation(PROVIDER).unwrap().to_string();
+        assert_eq!(task.run(request()).await.unwrap(), (expected, json!("ok")));
+        task.run(async {
+            let mut incompatible = host.clone();
+            incompatible.manifest.dependencies[0].version_range = Some("^2.0.0".into());
+            assert!(incompatible
+                .events_request_capability_bound(&principal, CAP, TOPIC, json!({}),)
+                .await
+                .is_err());
+            for (capability, topic) in [
+                ("capability:other", TOPIC),
+                (CAP, "model.*"),
+                (CAP, "host.service.private"),
+            ] {
+                assert!(host
+                    .events_request_capability_bound(&principal, capability, topic, json!({}),)
+                    .await
+                    .is_err());
+            }
+            let impostor = PrincipalContext::system();
+            assert!(host
+                .events_request_capability_bound(&impostor, CAP, TOPIC, json!({}),)
+                .await
+                .is_err());
+            let guard = task
+                .register_callback(
+                    PROVIDER,
+                    TOPIC,
+                    Arc::new(|_| panic!("private callback must never replace a scoped handler")),
+                )
+                .unwrap();
+            assert!(request().await.is_err());
+            drop(guard);
+            assert!(request().await.is_ok());
+            kernel.permissions().revoke_plugin_grants(PROVIDER);
+            assert!(request().await.is_err());
+            kernel
+                .permissions()
+                .set_plugin_grants(PROVIDER, [format!("event:handle:{TOPIC}")]);
+            assert!(request().await.is_ok());
+            kernel.permissions().revoke_plugin_grants(REQUESTER);
+            assert!(request().await.is_err());
+        })
+        .await;
+    });
+}
+
+#[test]
+fn capability_bound_request_retains_the_admitted_activation_and_rejects_tenant_shadows() {
+    futures::executor::block_on(async {
+        let kernel = HostKernel::new("test");
+        let client = Arc::new(Client::default());
+        kernel
+            .mount_plugin(Arc::new(Model(true)), None, None)
+            .await
+            .unwrap();
+        kernel
+            .mount_plugin(client.clone(), None, None)
+            .await
+            .unwrap();
+        let host = client.0.get().unwrap();
+        let principal = PrincipalContext::local_desktop();
+        let request = || host.events_request_capability_bound(&principal, CAP, TOPIC, json!({}));
+        let old = host.bind_execution(&principal).unwrap();
+        let source = old.run(request()).await.unwrap().0;
+        let draft = kernel.defer_lifecycle([PROVIDER].into_iter()).unwrap();
+        draft.preserve_executions(PROVIDER).unwrap();
+        draft
+            .view()
+            .run(async {
+                kernel.unload_plugin(PROVIDER, false).await.unwrap();
+                kernel
+                    .mount_plugin(Arc::new(Model(true)), None, None)
+                    .await
+                    .unwrap();
+            })
+            .await;
+        draft.commit().await;
+        let new = host.bind_execution(&principal).unwrap();
+        assert_ne!(new.run(request()).await.unwrap().0, source);
+        assert_eq!(old.run(request()).await.unwrap().0, source);
+
+        kernel
+            .events()
+            .handle_in(
+                &crate::ScopePath::for_tenant(&principal.tenant_id),
+                PROVIDER,
+                "model.*",
+                Arc::new(|_| panic!("a shadowing handler has no provider authority")),
+                kernel.context().effects(),
+            )
+            .unwrap();
+        assert!(new.run(request()).await.is_err());
+    });
 }
 
 #[derive(Default)]

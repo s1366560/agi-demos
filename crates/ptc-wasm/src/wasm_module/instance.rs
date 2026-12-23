@@ -1,23 +1,28 @@
 //! ABI v1. Nothing from the QuickJS WASI linker is available to these guests.
 use super::*;
+use crate::process::{Callbacks, HostCall, MAX_GUEST_FRAME_BYTES as FRAME, MAX_HOST_CALLS};
 use crate::ptc::EPOCH_TICK_MS;
 use serde::Deserialize;
+use std::sync::OnceLock;
 use wasmtime::{Caller, Linker, Memory, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};
 
-const FRAME: usize = 4 * MIB;
-const HOST_REQUEST: usize = MIB / 4;
-const HOST_CALLS: u32 = 128;
+pub(super) const HOST_REQUEST: usize = MIB / 4;
+
+enum ImportTarget {
+    Local(Box<(ScopedHostApi, PrincipalContext)>),
+    Process(Callbacks),
+}
 
 struct State {
     limits: StoreLimits,
-    caller: Option<(ScopedHostApi, PrincipalContext)>,
+    caller: Option<ImportTarget>,
     calls_left: u32,
 }
 
 fn reset(store: &mut Store<State>, limits: WasmModuleLimits) -> Result<()> {
     store.set_fuel(limits.max_fuel)?;
     store.set_epoch_deadline(limits.max_wall_ms.div_ceil(EPOCH_TICK_MS));
-    store.data_mut().calls_left = HOST_CALLS;
+    store.data_mut().calls_left = MAX_HOST_CALLS;
     Ok(())
 }
 
@@ -35,14 +40,14 @@ impl std::io::Write for Buffer {
     }
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
+pub(super) fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
     let mut bytes = Buffer(Vec::new());
     serde_json::to_writer(&mut bytes, value)
         .map_err(|_| Error::msg("cannot encode guest frame"))?;
     Ok(bytes.0)
 }
 
-fn slice(memory: &[u8], ptr: u32, len: u32, limit: usize) -> Result<&[u8]> {
+pub(super) fn slice(memory: &[u8], ptr: u32, len: u32, limit: usize) -> Result<&[u8]> {
     if ptr == 0 || len == 0 || len as usize > limit {
         return Err(Error::msg("invalid guest buffer"));
     }
@@ -65,6 +70,14 @@ struct EventReq {
 #[serde(deny_unknown_fields)]
 struct EventTargetReq {
     target_plugin_id: String,
+    topic: String,
+    payload: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventCapabilityReq {
+    capability: String,
     topic: String,
     payload: Value,
 }
@@ -95,6 +108,59 @@ fn validate_topic(topic: &str) -> Result<()> {
     Ok(())
 }
 
+fn event_request(raw: &[u8]) -> Result<EventReq> {
+    let req: EventReq =
+        serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
+    validate_topic(&req.topic)?;
+    Ok(req)
+}
+
+fn target_request(raw: &[u8]) -> Result<EventTargetReq> {
+    let req: EventTargetReq =
+        serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
+    validate_topic(&req.topic)?;
+    if req.target_plugin_id.is_empty() || req.target_plugin_id.len() > 128 {
+        return Err(Error::msg("invalid guest target plugin"));
+    }
+    Ok(req)
+}
+
+fn capability_request(raw: &[u8]) -> Result<EventCapabilityReq> {
+    let req: EventCapabilityReq =
+        serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
+    validate_topic(&req.topic)?;
+    if req.capability.is_empty() || req.capability.len() > 512 {
+        return Err(Error::msg("invalid guest capability"));
+    }
+    Ok(req)
+}
+
+pub(super) fn process_call(op: &[u8], raw: &[u8]) -> Result<HostCall> {
+    Ok(match op {
+        b"events_request" => {
+            let EventReq { topic, payload } = event_request(raw)?;
+            HostCall::EventsRequest { topic, payload }
+        }
+        b"events_request_bound" => {
+            let req = target_request(raw)?;
+            HostCall::EventsRequestBound {
+                target_plugin_id: req.target_plugin_id,
+                topic: req.topic,
+                payload: req.payload,
+            }
+        }
+        b"events_request_capability_bound" => {
+            let req = capability_request(raw)?;
+            HostCall::EventsRequestCapabilityBound {
+                capability: req.capability,
+                topic: req.topic,
+                payload: req.payload,
+            }
+        }
+        _ => return Err(Error::msg("unsupported process import")),
+    })
+}
+
 fn validate_key(key: &str) -> Result<()> {
     if key.is_empty() || key.len() > 512 {
         return Err(Error::msg("invalid guest storage key"));
@@ -118,21 +184,27 @@ async fn dispatch_host_op(
 ) -> Result<std::result::Result<Value, abi::PluginError>> {
     match op {
         b"events_request" => {
-            let req: EventReq =
-                serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
-            validate_topic(&req.topic)?;
+            let req = event_request(raw)?;
             Ok(host
                 .events_request(principal, req.topic, req.payload)
                 .await
                 .map_err(|e| map_host_err("event_request", e)))
         }
+        b"events_request_capability_bound" => {
+            let req = capability_request(raw)?;
+            Ok(host
+                .events_request_capability_bound(
+                    principal,
+                    &req.capability,
+                    &req.topic,
+                    req.payload,
+                )
+                .await
+                .map(|v| json!(v))
+                .map_err(|e| map_host_err("event_request_capability_bound", e)))
+        }
         b"events_request_to" | b"events_request_bound" => {
-            let req: EventTargetReq =
-                serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
-            validate_topic(&req.topic)?;
-            if req.target_plugin_id.is_empty() || req.target_plugin_id.len() > 128 {
-                return Err(Error::msg("invalid guest target plugin"));
-            }
+            let req = target_request(raw)?;
             if op == b"events_request_bound" {
                 return Ok(host
                     .events_request_bound(principal, &req.target_plugin_id, &req.topic, req.payload)
@@ -146,9 +218,7 @@ async fn dispatch_host_op(
                 .map_err(|e| map_host_err("event_request_to", e)))
         }
         b"events_publish" => {
-            let req: EventReq =
-                serde_json::from_slice(raw).map_err(|_| Error::msg("invalid guest request"))?;
-            validate_topic(&req.topic)?;
+            let req = event_request(raw)?;
             Ok(host
                 .events_publish(principal, req.topic, req.payload)
                 .await
@@ -246,7 +316,7 @@ async fn host_call(
 ) -> Result<u64> {
     // Detach authority before calling any guest allocator. Neither recursive
     // imports nor startup/disposal may act on behalf of a prior caller.
-    let (host, principal) = caller
+    let mut target = caller
         .data_mut()
         .caller
         .take()
@@ -267,7 +337,16 @@ async fn host_call(
             slice(data, ptr, len, HOST_REQUEST)?.to_vec(),
         )
     };
-    let reply = dispatch_host_op(&op_bytes, &raw_bytes, &host, &principal).await?;
+    let reply = match &mut target {
+        ImportTarget::Local(binding) => {
+            dispatch_host_op(&op_bytes, &raw_bytes, &binding.0, &binding.1).await?
+        }
+        ImportTarget::Process(callbacks) => {
+            callbacks
+                .request(process_call(&op_bytes, &raw_bytes)?)
+                .await?
+        }
+    };
     let bytes = encode(&reply)?;
     let size = bytes.len() as u32;
     let alloc = caller
@@ -278,8 +357,44 @@ async fn host_call(
     let out = alloc.call_async(&mut caller, size).await?;
     slice(memory.data(&caller), out, size, FRAME)?;
     memory.write(&mut caller, out as usize, &bytes)?;
-    caller.data_mut().caller = Some((host, principal));
+    caller.data_mut().caller = Some(target);
     Ok((u64::from(out) << 32) | u64::from(size))
+}
+
+/// The only allowed import is an unbound trampoline. Its authorization
+/// context is installed into the private store only for one invocation.
+pub(super) struct Prelinked(wasmtime::InstancePre<State>);
+
+impl Prelinked {
+    pub(super) fn new(module: &Module) -> Result<Self> {
+        let mut linker = Linker::<State>::new(module.engine());
+        linker.func_wrap_async("env", IMPORT, |caller, params| {
+            Box::new(host_call(caller, params))
+        })?;
+        Ok(Self(linker.instantiate_pre(module)?))
+    }
+}
+
+pub(super) fn check_manifest(
+    bytes: &[u8],
+    expected: &PluginManifestV2,
+    checked: Option<&OnceLock<Box<[u8]>>>,
+) -> Result<()> {
+    if checked
+        .and_then(OnceLock::get)
+        .is_some_and(|old| old.as_ref() == bytes)
+    {
+        return Ok(());
+    }
+    let actual: PluginManifestV2 =
+        serde_json::from_slice(bytes).map_err(|_| Error::msg("invalid guest response"))?;
+    if actual != *expected {
+        return Err(Error::msg("wasm guest manifest mismatch"));
+    }
+    if let Some(checked) = checked {
+        checked.get_or_init(|| bytes.into());
+    }
+    Ok(())
 }
 
 pub(super) struct Guest {
@@ -297,20 +412,24 @@ pub(super) struct Guest {
 
 impl Guest {
     pub(super) async fn start(code: &WasmModuleHost, config: Value) -> Result<Self> {
+        Self::start_prelinked(code, config, &Prelinked::new(&code.module)?, None).await
+    }
+
+    pub(super) async fn start_prelinked(
+        code: &WasmModuleHost,
+        config: Value,
+        linked: &Prelinked,
+        checked_manifest: Option<&OnceLock<Box<[u8]>>>,
+    ) -> Result<Self> {
         let _epoch_guard = crate::ptc::ActiveEpochGuard::acquire();
-        let engine = code.module.engine();
-        let mut linker = Linker::<State>::new(engine);
-        linker.func_wrap_async("env", IMPORT, |caller, params| {
-            Box::new(host_call(caller, params))
-        })?;
         let mut store = Store::new(
-            engine,
+            linked.0.module().engine(),
             State {
                 limits: StoreLimitsBuilder::new()
                     .instances(1)
                     .memories(1)
                     .tables(1)
-                    .table_elements(65_536)
+                    .table_elements(MAX_TABLE_ELEMENTS)
                     .memory_size(code.limits.max_memory_bytes)
                     .trap_on_grow_failure(true)
                     .build(),
@@ -319,8 +438,13 @@ impl Guest {
             },
         );
         store.limiter(|state| &mut state.limits);
+        if code.manifest.runtime.is_process() {
+            // Yield CPU-bound guest code to observe cancellation as well as the
+            // existing hard epoch deadline, fuel and memory limits.
+            store.fuel_async_yield_interval(Some(1_000_000))?;
+        }
         reset(&mut store, code.limits)?;
-        let instance = linker.instantiate_async(&mut store, &code.module).await?;
+        let instance = linked.0.instantiate_async(&mut store).await?;
         let version = instance.get_typed_func::<(), u32>(&mut store, "__agistack_abi_version")?;
         if version.call_async(&mut store, ()).await? != 1 {
             return Err(Error::msg("unsupported wasm guest ABI"));
@@ -342,10 +466,14 @@ impl Guest {
             previous: None,
             execution: None,
         };
+        // Always run the export and check its buffer. Only byte-for-byte
+        // matches with a validated output can skip parsing on this worker.
         let packed = manifest.call_async(&mut guest.store, ()).await?;
-        if guest.read::<PluginManifestV2>(packed, None).await? != code.manifest {
-            return Err(Error::msg("wasm guest manifest mismatch"));
-        }
+        guest
+            .read_with(packed, None, |bytes| {
+                check_manifest(bytes, &code.manifest, checked_manifest)
+            })
+            .await?;
         let input = guest.write(encode(&guest.config)?).await?;
         let packed = activate.call_async(&mut guest.store, input).await?;
         guest
@@ -386,10 +514,21 @@ impl Guest {
         packed: u64,
         input: Option<(u32, u32)>,
     ) -> Result<T> {
+        self.read_with(packed, input, |bytes| {
+            serde_json::from_slice(bytes).map_err(|_| Error::msg("invalid guest response"))
+        })
+        .await
+    }
+
+    async fn read_with<T>(
+        &mut self,
+        packed: u64,
+        input: Option<(u32, u32)>,
+        decode: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<T> {
         let output = ((packed >> 32) as u32, packed as u32);
         let bytes = slice(self.memory.data(&self.store), output.0, output.1, FRAME)?;
-        let decoded =
-            serde_json::from_slice(bytes).map_err(|_| Error::msg("invalid guest response"));
+        let decoded = decode(bytes);
         if let Some((ptr, len)) = input {
             if ptr < output.0 + output.1 && output.0 < ptr + len {
                 return Err(Error::msg("overlapping guest buffers"));
@@ -431,18 +570,37 @@ impl Guest {
         kind: u32,
         request: &T,
     ) -> Result<R> {
-        let _epoch_guard = crate::ptc::ActiveEpochGuard::acquire();
-        reset(&mut self.store, self.limits)?;
-        let (ptr, len) = self.write(encode(request)?).await?;
         self.previous = Some(principal.clone());
         if host.has_stream_policy() {
             self.execution = host.execution_identity();
         }
         // Policy calls operate only on adapter-supplied data. No service
         // guest receives a host import, even if it exports a normal event ABI.
-        if kind != 5 && !agistack_runtime::scoped_api::service::stream_service(host.manifest()) {
-            self.store.data_mut().caller = Some((host.clone(), principal));
-        }
+        let caller = (kind != 5
+            && !agistack_runtime::scoped_api::service::stream_service(host.manifest()))
+        .then(|| ImportTarget::Local(Box::new((host.clone(), principal))));
+        self.invoke_with(caller, kind, request).await
+    }
+
+    pub(super) async fn process_http(
+        &mut self,
+        callbacks: Callbacks,
+        request: &Value,
+    ) -> Result<Value> {
+        self.invoke_with(Some(ImportTarget::Process(callbacks)), 2, request)
+            .await
+    }
+
+    async fn invoke_with<T: Serialize + Sync, R: DeserializeOwned>(
+        &mut self,
+        caller: Option<ImportTarget>,
+        kind: u32,
+        request: &T,
+    ) -> Result<R> {
+        let _epoch_guard = crate::ptc::ActiveEpochGuard::acquire();
+        reset(&mut self.store, self.limits)?;
+        let (ptr, len) = self.write(encode(request)?).await?;
+        self.store.data_mut().caller = caller;
         let result = self
             .invoke
             .call_async(&mut self.store, (kind, ptr, len))
@@ -464,5 +622,30 @@ impl Guest {
         if reset(&mut self.store, self.limits).is_ok() {
             let _ = self.dispose.call_async(&mut self.store, ()).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_cache_keeps_only_a_validated_output_and_checks_any_changed_bytes() {
+        let manifest = crate::process::tests::manifest();
+        let mut wrong = manifest.clone();
+        wrong.id = "test.different".into();
+        let wrong = serde_json::to_vec(&wrong).unwrap();
+        let compact = serde_json::to_vec(&manifest).unwrap();
+        let pretty = serde_json::to_vec_pretty(&manifest).unwrap();
+        let checked = OnceLock::new();
+        let verify = |bytes: &[u8]| check_manifest(bytes, &manifest, Some(&checked));
+        assert!(verify(&wrong).is_err());
+        assert!(checked.get().is_none());
+        verify(&compact).unwrap();
+        verify(&compact).unwrap();
+        verify(&pretty).unwrap();
+        assert!(verify(&wrong).is_err());
+        assert!(verify(b"not JSON").is_err());
+        assert_eq!(checked.get().unwrap().as_ref(), compact.as_slice());
     }
 }

@@ -1,7 +1,7 @@
 //! Portable, deterministic plugin artifacts. Verification and indexing are
 //! data-only operations. No guest execution or compiler runs here.
 mod binding;
-pub(crate) use binding::InstallBinding;
+pub(crate) use binding::{process_module, InstallBinding};
 mod codec;
 mod policy;
 pub mod publishers;
@@ -128,10 +128,10 @@ fn validate_manifest(manifest: &PluginManifestV2, files: &Files) -> Result<(), S
     manifest.validate()?;
     crate::program::validate(manifest, files)?;
     semver::Version::parse(&manifest.version).map_err(err)?;
-    if manifest.schema_version != PLUGIN_SCHEMA_VERSION_V2_1
+    if !manifest.supports_portable_runtime()
         || manifest.runtime.kind == PluginRuntimeKind::NativeModule
     {
-        return Err("portable packages require Schema 2.1 and a non-native runtime".into());
+        return Err("portable packages require Schema 2.1+ and a non-native runtime".into());
     }
     if manifest
         .runtime
@@ -172,7 +172,9 @@ pub fn pack(stage: &Path, output: &Path) -> Result<(), String> {
         serde_json::from_slice(files.get(MANIFEST).ok_or("missing agistack-plugin.json")?)
             .map_err(err)?;
     manifest.validate()?;
-    manifest.schema_version = PLUGIN_SCHEMA_VERSION_V2_1.into();
+    if manifest.schema_version == agistack_runtime::PLUGIN_SCHEMA_VERSION_V2 {
+        manifest.schema_version = PLUGIN_SCHEMA_VERSION_V2_1.into();
+    }
     validate_manifest(&manifest, &files)?;
     crate::manifest::check_package_transport(&manifest)?;
     crate::verify_package_entries(stage, &manifest)?;

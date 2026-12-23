@@ -25,7 +25,7 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm --filter @agistack/plugin-sdk install --frozen-lockfile
-      - run: cargo build --locked -p agistack-host
+      - run: cargo build --locked -p agistack-host -p agistack-plugin-host
       - name: Verify the public index and install from the market in empty profiles
         run: node --test --test-concurrency=1 tests/e2e/plugin_online_packages.mjs tests/e2e/plugin_online.mjs tests/e2e/plugin_online_upgrade.mjs
       - name: Exercise signed upgrades, in-flight requests and rollback for the remaining catalog

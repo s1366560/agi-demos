@@ -22,7 +22,7 @@ test('guest has a single host import, enforces the ABI and propagates host denia
     const request = JSON.parse(string(reqPtr, reqLen));
     calls.push({ op, request });
     const [ptr, len] = write(allowed
-      ? { Ok: op === 'events_request_bound'
+      ? { Ok: op === 'events_request_capability_bound'
         ? [drift && request.topic === 'agent.audit.list' ? '2' : '1',
           request.topic === 'agent.audit.list' ? [] : summary]
         : { summary: 'ok' } }
@@ -54,8 +54,10 @@ test('guest has a single host import, enforces the ABI and propagates host denia
   assert.equal(guest.__agistack_abi_version(), 1);
   const manifest = read(guest.__agistack_manifest());
   assert.equal(manifest.id, 'agistack.observability');
-  assert.equal(manifest.schema_version, '2.1');
+  assert.equal(manifest.schema_version, '2.2');
   assert.equal(manifest.runtime.kind, 'wasm_module');
+  assert.equal(manifest.runtime.execution, 'process');
+  assert.equal(manifest.runtime.activation, 'on_request');
   assert.equal(manifest.runtime.entry, 'backend/plugin.wasm');
   assert.deepEqual(call(guest.__agistack_activate, {}), { Ok: null });
   const request = {
@@ -78,7 +80,16 @@ test('guest has a single host import, enforces the ABI and propagates host denia
     return JSON.parse(new TextDecoder().decode(Uint8Array.from(res.body)));
   };
   assert.deepEqual(refresh(),{source_instance:'1',version:manifest.version,summary,average_turns_per_session:2,audit:[],failed_stage:null});
-  assert.equal(calls.at(-1).request.payload.kind,'router');
+  assert.deepEqual(calls.slice(-2), [
+    {
+      op: 'events_request_capability_bound',
+      request: { capability: 'capability:agent-runtime', topic: 'agent.telemetry.summary', payload: {} },
+    },
+    {
+      op: 'events_request_capability_bound',
+      request: { capability: 'capability:agent-runtime', topic: 'agent.audit.list', payload: { limit: 100, kind: 'router' } },
+    },
+  ]);
   drift = true;
   const rejected = refresh();
   assert.equal(rejected.failed_stage,'binding');

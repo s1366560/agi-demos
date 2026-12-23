@@ -28,9 +28,11 @@ pub use market_index::{
 };
 pub mod market_packs;
 pub mod market_parsers;
+mod process_diagnostics;
 pub mod session_plugins;
 pub mod task_queue;
 pub mod ui;
+pub use execution::process::{plugin_host_executable, validate_process_module};
 pub use execution::wasm_host;
 
 pub use archive::extract_archive_safe;
@@ -38,10 +40,10 @@ pub use builtin_catalog::{find_curated_plugin, official_curated_plugins, Curated
 pub use config::patch::{BundleSelection, BundleToggle};
 pub use diagnostics::{IndexHealthCheck, PluginDiagnosticsReport};
 pub use fiber_bridge::{
-    InstalledPluginView, PluginConfigUpdateResult, PluginInspectResult, PluginInstallRequest,
-    PluginPermissionsUpdateResult, PluginToggleResult, PluginUpdateCandidate, PluginUpdateRequest,
-    PluginUpdateReviewDto, UiAssemblyCommand, UiAssemblySettingsSection, UiAssemblySlot,
-    UiAssemblySnapshot, UiAssemblyView,
+    InstalledPluginView, PluginConfigUpdateResult, PluginExecutionView, PluginInspectResult,
+    PluginInstallRequest, PluginPermissionsUpdateResult, PluginToggleResult, PluginUpdateCandidate,
+    PluginUpdateRequest, PluginUpdateReviewDto, UiAssemblyCommand, UiAssemblySettingsSection,
+    UiAssemblySlot, UiAssemblySnapshot, UiAssemblyView,
 };
 pub use host_plugin_events::{
     TOPIC_HOST_PLUGINS_MANAGE, TOPIC_HOST_PLUGINS_MARKET, TOPIC_HOST_PLUGINS_RUNTIME_INSPECT,

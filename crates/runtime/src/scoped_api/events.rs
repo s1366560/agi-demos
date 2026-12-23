@@ -1,6 +1,6 @@
 //! Event operations use the mount's scope, never the caller's payload.
 use super::*;
-use crate::event_bus::{EventBailHandler, SubscriptionOptions};
+use crate::event_bus::{EventBailHandler, Registration, SubscriptionOptions};
 use crate::{topic_matches, DispatchMode, PLUGIN_SCHEMA_VERSION_V2};
 
 impl ScopedHostApi {
@@ -296,12 +296,88 @@ impl ScopedHostApi {
         topic: &str,
         payload: Value,
     ) -> RuntimeResult<(String, Value)> {
+        self.stamped_request(principal, target, topic, payload, None)
+            .await
+    }
+
+    /// Resolve a public dependency in the calling execution. The reply carries
+    /// only the provider's activation ID, never a guest-selected source label.
+    pub async fn events_request_capability_bound(
+        &self,
+        principal: &PrincipalContext,
+        capability: &str,
+        topic: &str,
+        payload: Value,
+    ) -> RuntimeResult<(String, Value)> {
+        let denied = || RuntimeError::Other("bound event source unavailable".into());
+        let concrete = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 512
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        };
+        if !capability.strip_prefix("capability:").is_some_and(concrete)
+            || !concrete(topic)
+            || topic == "host"
+            || topic.starts_with("host.")
+            || self.execution_principal().as_ref() != Some(principal)
+        {
+            return Err(denied());
+        }
+        let dependency = self
+            .manifest
+            .dependencies
+            .iter()
+            .find(|d| d.target == capability)
+            .ok_or_else(denied)?;
+        let grant = format!("event:request:{topic}");
+        let permissions = &self.manifest.permissions;
+        if !permissions.required.contains(&grant) && !permissions.optional.contains(&grant) {
+            return Err(denied());
+        }
+        self.require_capability(&principal.tenant_id, &grant)?;
+        let bus = self.kernel.events();
+        let snapshot = match self.scope() {
+            crate::ScopePath::Global => bus.request_snapshot(principal),
+            scope => bus.request_snapshot_in(scope, principal),
+        };
+        let (owner, registration) = snapshot
+            .provider_registration(self.scope(), topic, dependency)
+            .ok_or_else(denied)?;
+        let response = self
+            .stamped_request(principal, &owner, topic, payload, Some(registration))
+            .await?;
+        self.require_capability(&principal.tenant_id, &grant)?;
+        if snapshot
+            .provider_registration(self.scope(), topic, dependency)
+            .is_none_or(|(current, _)| current != owner)
+        {
+            return Err(denied());
+        }
+        Ok(response)
+    }
+
+    async fn stamped_request(
+        &self,
+        principal: &PrincipalContext,
+        target: &str,
+        topic: &str,
+        payload: Value,
+        registration: Option<Registration>,
+    ) -> RuntimeResult<(String, Value)> {
         self.require_capability(&principal.tenant_id, &format!("event:request:{topic}"))?;
         let unavailable = || RuntimeError::Other("bound event source unavailable".into());
         let source = self.execution_activation(target).ok_or_else(unavailable)?;
-        let reply = self
-            .events_request_to(principal, target, topic, payload)
-            .await?;
+        let reply = if let Some(registration) = registration {
+            let env = EventEnvelope::new(topic, self.plugin_id.clone(), principal, payload);
+            self.kernel
+                .events()
+                .request_bound(self.scope(), env, registration)
+                .await?
+        } else {
+            self.events_request_to(principal, target, topic, payload)
+                .await?
+        };
         if self.execution_activation(target) != Some(source) {
             return Err(unavailable());
         }
