@@ -216,6 +216,16 @@ pub async fn execute_batch(
 
     let validated =
         validate_desktop_batch(&req.actions).map_err(|e| GuardError::Invalid(e.to_string()))?;
+    if let Some(unsupported) = validated
+        .actions
+        .iter()
+        .find(|step| matches!(step.action.as_str(), "key_down" | "key_up"))
+    {
+        return Err(GuardError::Invalid(format!(
+            "action '{}' requires sustained held-key semantics, which are not supported; use 'press' with a modifier chord instead",
+            unsupported.action
+        )));
+    }
 
     let start_cancel_epoch = state.cancel_epoch();
     let displays = query_displays(host, principal).await.unwrap_or_default();

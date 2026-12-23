@@ -110,7 +110,7 @@ fn build_desktop_system_prompt(
         "You are Opensky Desktop Assistant (locale: {safe_locale}).\n\
          Operate the user's desktop strictly through the `{TOOL_DESKTOP}` tool.\n\
          Rules:\n\
-         1. Emit only validated closed-set actions (click, double_click, right_click, middle_click, move, drag, scroll, type, press, key_down, key_up, wait, screenshot, label, zoom, click_control), max 16 per batch.\n\
+         1. Emit only validated closed-set actions (click, double_click, right_click, middle_click, move, drag, scroll, type, press, wait, screenshot, label, zoom, click_control), max 16 per batch.\n\
          2. Every action MUST include a non-empty `effect` string and coordinates normalized to 0..=1000.\n\
          3. Prefer single-use `click_control` refs when available; never reuse an expired ref.\n\
          4. Limit `zoom` close-ups to at most 3 crops per turn.\n\

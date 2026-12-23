@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { IpcSenderEventLike } from './securityGuards';
+import { matchDesktopCapturerWindowSource } from './surfaceCaptureHandlers';
 import type { SurfaceLeaseTag } from './surfaceBridge';
 import { CaptureAudioPlaybackManager } from './captureAudioPlayback';
 import { CaptureAudioStreamManager } from './captureAudioStream';
@@ -359,7 +360,7 @@ export class CaptureWindowController {
     this.assertStartStillValid(startEpoch);
 
     const target = requestedWindowId
-      ? sources.find((s) => s.id === requestedWindowId)
+      ? matchDesktopCapturerWindowSource(sources, requestedWindowId)
       : requestedDisplayId
         ? sources.find((s) => s.display_id === requestedDisplayId || s.id === requestedDisplayId)
         : sources[0];

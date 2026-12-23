@@ -428,3 +428,93 @@ test('surfaceBridge handles multi-connection close safely, catches serialization
   assert.equal(ipcHandlers.size, 0, 'failed startup must leak zero floating bar IPC handlers');
   assert.equal(ipcListeners.size, 0, 'failed startup must leak zero approval IPC listeners');
 });
+
+test('overlayWindow covers secondary displays and translates coordinates relative to combined bounds origin', () => {
+  const createdSpecs = [];
+  const sentCommands = [];
+  let loadedCb = null;
+  const fakeElectron = {
+    BrowserWindow: class FakeOverlayBrowserWindow {
+      constructor(opts) {
+        createdSpecs.push(opts);
+        this.webContents = {
+          on: () => {},
+          setWindowOpenHandler: () => {},
+          once: (ev, cb) => {
+            if (ev === 'did-finish-load') loadedCb = cb;
+          },
+          insertCSS: async () => {},
+          send: (_ch, cmd) => {
+            sentCommands.push(cmd);
+          },
+        };
+      }
+      setIgnoreMouseEvents() {}
+      setContentProtection() {}
+      setOpacity() {}
+      setBounds() {}
+      showInactive() {}
+      hide() {}
+      isDestroyed() {
+        return false;
+      }
+      destroy() {}
+      loadURL() {
+        return Promise.resolve();
+      }
+    },
+    screen: {
+      getPrimaryDisplay: () => ({ id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }),
+      getAllDisplays: () => [
+        { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+        { id: 2, bounds: { x: -1920, y: -120, width: 1920, height: 1200 } },
+      ],
+    },
+    session: {
+      fromPartition: () => ({
+        webRequest: { onHeadersReceived: () => {} },
+      }),
+    },
+  };
+
+  const ctrl = overlayMod.createElectronOverlayController(fakeElectron);
+  ctrl.mark(
+    {
+      kind: 'badges',
+      id: 'nums',
+      items: [
+        { x: -400, y: 200, text: '1' },
+        { x: 100, y: 300, text: '2' },
+      ],
+    },
+    leaseA,
+  );
+  ctrl.mark({ kind: 'line', id: 'drag', x1: -100, y1: 50, x2: 50, y2: 150 }, leaseA);
+
+  assert.equal(createdSpecs.length, 1);
+  assert.deepEqual(
+    {
+      x: createdSpecs[0].x,
+      y: createdSpecs[0].y,
+      width: createdSpecs[0].width,
+      height: createdSpecs[0].height,
+    },
+    { x: -1920, y: -120, width: 3840, height: 1200 },
+  );
+
+  // Flush queued commands via did-finish-load.
+  assert.equal(typeof loadedCb, 'function');
+  loadedCb();
+  return new Promise((resolve) => setTimeout(resolve, 10)).then(() => {
+    assert.equal(sentCommands.length, 2);
+    assert.deepEqual(sentCommands[0].items, [
+      { x: 1520, y: 320, text: '1', color: undefined },
+      { x: 2020, y: 420, text: '2', color: undefined },
+    ]);
+    assert.equal(sentCommands[1].x1, 1820);
+    assert.equal(sentCommands[1].y1, 170);
+    assert.equal(sentCommands[1].x2, 1970);
+    assert.equal(sentCommands[1].y2, 270);
+    ctrl.destroy();
+  });
+});

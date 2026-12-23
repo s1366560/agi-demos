@@ -270,6 +270,25 @@ pub(crate) async fn run_voice_loop(
                             ctx.state.broadcast_status_for_tenant(&ctx.principal.tenant_id);
                         }
                     }
+                    Some(Ok(RealtimeServerEvent::ToolCallCancellation { call_ids })) => {
+                        let _ = ctx.state.host().desktop_audio_call(
+                            &ctx.principal,
+                            DesktopAudioRequest::StopPlayback,
+                        ).await;
+                        let cancelled_active = in_flight_tool
+                            .as_ref()
+                            .is_some_and(|tool| call_ids.iter().any(|id| id == &tool.call_id));
+                        if cancelled_active {
+                            if let Some(tool) = in_flight_tool.take() {
+                                tool.abort_handle.abort();
+                            }
+                        }
+                        if in_flight_tool.is_none() {
+                            ctx.state.voice().update_session_state(&ctx.session_id, "listening");
+                            ctx.state.set_activity(true, "listening");
+                            ctx.state.broadcast_status_for_tenant(&ctx.principal.tenant_id);
+                        }
+                    }
                     Some(Ok(RealtimeServerEvent::ToolCall { call_id, name, arguments })) => {
                         if in_flight_tool.is_some() {
                             if let Err(err) = session

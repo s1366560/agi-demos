@@ -100,6 +100,9 @@ pub enum RealtimeServerEvent {
         name: String,
         arguments: Value,
     },
+    ToolCallCancellation {
+        call_ids: Vec<String>,
+    },
     Interrupted,
     GoAway {
         reason: Option<String>,

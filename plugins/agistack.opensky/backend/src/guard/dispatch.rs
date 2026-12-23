@@ -225,13 +225,9 @@ pub(super) async fn dispatch_single_action(
             }
             Ok(resp.data)
         }
-        "press" | "key_down" | "key_up" => {
+        "press" => {
             let chord = step.text.as_deref().unwrap_or("");
-            let input_req = if step.action == "key_up" {
-                DesktopInputRequest::ReleaseAll
-            } else {
-                map_chord_to_input(chord, std::env::consts::OS)
-            };
+            let input_req = map_chord_to_input(chord, std::env::consts::OS);
             let resp = host
                 .desktop_input_call(principal, input_req)
                 .await
@@ -243,6 +239,10 @@ pub(super) async fn dispatch_single_action(
             }
             Ok(resp.data)
         }
+        "key_down" | "key_up" => Err(GuardError::Invalid(format!(
+            "action '{}' requires sustained held-key semantics, which are not supported; use 'press' with a modifier chord instead",
+            step.action
+        ))),
         "wait" => {
             let total_ms = step.duration_ms.unwrap_or(400).min(15_000);
             let mut waited = 0u64;

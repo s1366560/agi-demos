@@ -105,6 +105,7 @@ export interface OverlayWindowLike {
   setIgnoreMouseEvents(ignore: boolean, options?: { forward: boolean }): void;
   setContentProtection(enable: boolean): void;
   setOpacity(opacity: number): void;
+  setBounds?(bounds: { x: number; y: number; width: number; height: number }): void;
   showInactive(): void;
   hide(): void;
   isDestroyed(): boolean;
@@ -283,6 +284,75 @@ interface ActiveOverlayMark {
   readonly timer?: unknown;
 }
 
+export function computeCombinedDisplayBounds(
+  displays: ReadonlyArray<{
+    readonly bounds?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+  }>,
+  fallback: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+): { x: number; y: number; width: number; height: number } {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const d of displays) {
+    const b = d?.bounds;
+    if (
+      !b ||
+      !Number.isFinite(b.x) ||
+      !Number.isFinite(b.y) ||
+      !Number.isFinite(b.width) ||
+      !Number.isFinite(b.height) ||
+      b.width <= 0 ||
+      b.height <= 0
+    ) {
+      continue;
+    }
+    minX = Math.min(minX, b.x);
+    minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.width);
+    maxY = Math.max(maxY, b.y + b.height);
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY) || maxX <= minX || maxY <= minY) {
+    return { x: fallback.x, y: fallback.y, width: fallback.width, height: fallback.height };
+  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+function translatePrimitiveToOrigin(
+  primitive: OverlayPrimitive,
+  origin: { readonly x: number; readonly y: number },
+): OverlayPrimitive {
+  if (origin.x === 0 && origin.y === 0) return primitive;
+  const dx = origin.x;
+  const dy = origin.y;
+  switch (primitive.kind) {
+    case 'pointer':
+    case 'tap':
+    case 'label':
+    case 'box':
+      return { ...primitive, x: primitive.x - dx, y: primitive.y - dy };
+    case 'line':
+      return {
+        ...primitive,
+        x1: primitive.x1 - dx,
+        y1: primitive.y1 - dy,
+        x2: primitive.x2 - dx,
+        y2: primitive.y2 - dy,
+      };
+    case 'badges':
+      return {
+        ...primitive,
+        items: primitive.items.map((item) => ({
+          ...item,
+          x: item.x - dx,
+          y: item.y - dy,
+        })),
+      };
+    case 'clear':
+      return primitive;
+  }
+}
+
 export class OverlayWindowController {
   private readonly deps: OverlayControllerDeps;
   private readonly platform: NodeJS.Platform;
@@ -290,6 +360,7 @@ export class OverlayWindowController {
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
   private win: OverlayWindowLike | null = null;
+  private windowBounds: { x: number; y: number; width: number; height: number } | null = null;
   private readonly marks = new Map<string, ActiveOverlayMark>();
   private captureHideDepth = 0;
 
@@ -327,8 +398,10 @@ export class OverlayWindowController {
     }
 
     this.marks.set(scopedId, { id: scopedId, lease, timer });
+    const origin = this.windowBounds ?? { x: 0, y: 0 };
+    const translated = translatePrimitiveToOrigin({ ...primitive, id: scopedId }, origin);
     win.showInactive();
-    win.sendCommand({ ...primitive, id: scopedId });
+    win.sendCommand(translated);
     return { ok: true, mark_id: primitive.id };
   }
 
@@ -403,18 +476,37 @@ export class OverlayWindowController {
       }
     }
     this.win = null;
+    this.windowBounds = null;
   }
 
   private ensureWindow(): OverlayWindowLike {
+    const rawBounds = this.deps.getScreenBounds();
+    const bounds = {
+      x: rawBounds.x,
+      y: rawBounds.y,
+      width: Math.max(1, rawBounds.width),
+      height: Math.max(1, rawBounds.height),
+    };
     if (this.win && !this.win.isDestroyed()) {
+      const prev = this.windowBounds;
+      if (
+        this.win.setBounds &&
+        prev &&
+        (prev.x !== bounds.x ||
+          prev.y !== bounds.y ||
+          prev.width !== bounds.width ||
+          prev.height !== bounds.height)
+      ) {
+        this.win.setBounds(bounds);
+        this.windowBounds = bounds;
+      }
       return this.win;
     }
-    const bounds = this.deps.getScreenBounds();
     const spec: OverlayWindowSpec = {
       x: bounds.x,
       y: bounds.y,
-      width: Math.max(1, bounds.width),
-      height: Math.max(1, bounds.height),
+      width: bounds.width,
+      height: bounds.height,
       transparent: true,
       frame: false,
       focusable: false,
@@ -442,6 +534,7 @@ export class OverlayWindowController {
       win.setOpacity(0);
     }
     this.win = win;
+    this.windowBounds = bounds;
     return win;
   }
 }
@@ -453,7 +546,11 @@ export function createElectronOverlayController(
   let cspInstalled = false;
 
   return new OverlayWindowController({
-    getScreenBounds: () => screen.getPrimaryDisplay().bounds,
+    getScreenBounds: () =>
+      computeCombinedDisplayBounds(
+        typeof screen.getAllDisplays === 'function' ? screen.getAllDisplays() : [],
+        screen.getPrimaryDisplay().bounds,
+      ),
     createWindow: (spec) => {
       const isolatedSession = session.fromPartition(spec.partition, { cache: spec.partitionCache });
       if (!cspInstalled) {
@@ -524,6 +621,7 @@ export function createElectronOverlayController(
         setIgnoreMouseEvents: (ignore, opts) => win.setIgnoreMouseEvents(ignore, opts),
         setContentProtection: (enable) => win.setContentProtection(enable),
         setOpacity: (opacity) => win.setOpacity(opacity),
+        setBounds: (bounds) => win.setBounds(bounds),
         showInactive: () => win.showInactive(),
         hide: () => win.hide(),
         isDestroyed: () => win.isDestroyed(),

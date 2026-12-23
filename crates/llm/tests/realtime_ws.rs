@@ -189,6 +189,11 @@ async fn gemini_live_broker_streams_audio_image_tool_call_and_handles_go_away_re
         let interrupt = recv_json(&mut ws).await;
         assert_eq!(interrupt["clientContent"]["turnComplete"], false);
         send_json(&mut ws, json!({"serverContent": {"interrupted": true}})).await;
+        send_json(
+            &mut ws,
+            json!({"toolCallCancellation": {"ids": ["call-cancel-1", "call-cancel-2"]}}),
+        )
+        .await;
         send_json(&mut ws, json!({"goAway": {"timeLeft": "15s"}})).await;
 
         let (stream2, _) = listener.accept().await.unwrap();
@@ -297,6 +302,12 @@ async fn gemini_live_broker_streams_audio_image_tool_call_and_handles_go_away_re
     assert_eq!(
         next_ok(&mut session).await,
         RealtimeServerEvent::Interrupted
+    );
+    assert_eq!(
+        next_ok(&mut session).await,
+        RealtimeServerEvent::ToolCallCancellation {
+            call_ids: vec!["call-cancel-1".into(), "call-cancel-2".into()]
+        }
     );
     assert_eq!(
         next_ok(&mut session).await,

@@ -266,13 +266,26 @@ impl GeminiLiveSession {
             .pointer("/voiceActivity/type")
             .and_then(Value::as_str)
             .is_some_and(|t| t == "ACTIVITY_START")
-            || val
-                .pointer("/toolCallCancellation/ids")
-                .and_then(Value::as_array)
-                .is_some_and(|ids| !ids.is_empty())
         {
             self.pending_events
                 .push_back(RealtimeServerEvent::Interrupted);
+        }
+
+        if let Some(ids) = val
+            .pointer("/toolCallCancellation/ids")
+            .and_then(Value::as_array)
+        {
+            let call_ids: Vec<String> = ids
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if !call_ids.is_empty() {
+                self.pending_events
+                    .push_back(RealtimeServerEvent::ToolCallCancellation { call_ids });
+            }
         }
 
         if let Some(content) = val.get("serverContent") {

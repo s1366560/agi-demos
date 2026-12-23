@@ -695,4 +695,63 @@ test('pcmWorklet resamples 48kHz audio to 20ms mono PCM16 at 16kHz and 24kHz and
   assert.equal(proc16.process([[chunk48k]]), false);
 });
 
+test('captureWindow_and_capture_frame_translate_native_decimal_and_hex_window_ids', async (t) => {
+  const surfaceCapture = require('../dist/surfaceCaptureHandlers.js');
+  const sources = [
+    {
+      id: 'window:67108871:0',
+      name: 'Editor',
+      display_id: '',
+      thumbnail: {
+        getSize: () => ({ width: 32, height: 18 }),
+        toPNG: () => Buffer.from('png-bytes'),
+        toJPEG: () => Buffer.from('jpg-bytes'),
+      },
+    },
+  ];
+
+  // 1. CaptureWindowController.startRecording must resolve both hex and decimal X11/macOS window IDs.
+  const harness = createFakeCaptureHarness({ sources });
+  const controller = new captureWindow.CaptureWindowController(harness.deps);
+  t.after(async () => {
+    controller.dispose();
+    await controller.destroy();
+  });
+
+  const startedHex = await controller.startRecording(
+    { recording_id: 'rec-hex-win', window_id: '0x04000007', max_duration_ms: 2000 },
+    leaseA,
+  );
+  assert.equal(startedHex.source_id, 'window:67108871:0');
+  controller.dispose();
+
+  const harness2 = createFakeCaptureHarness({ sources });
+  const controller2 = new captureWindow.CaptureWindowController(harness2.deps);
+  t.after(async () => {
+    controller2.dispose();
+    await controller2.destroy();
+  });
+  const startedDec = await controller2.startRecording(
+    { recording_id: 'rec-dec-win', window_id: '67108871', max_duration_ms: 2000 },
+    leaseA,
+  );
+  assert.equal(startedDec.source_id, 'window:67108871:0');
+
+  // 2. capture.frame must also resolve native hex/decimal window IDs and still reject unknown/zero IDs.
+  const handlers = surfaceCapture.buildElectronCaptureInspectionHandlers(
+    {
+      desktopCapturer: { getSources: async () => sources },
+      screen: { getPrimaryDisplay: () => ({ id: 1, bounds: { x: 0, y: 0, width: 100, height: 100 } }), getAllDisplays: () => [] },
+      systemPreferences: {},
+    },
+    { withCaptureHidden: async (fn) => fn() },
+  );
+  const frameHex = await handlers['capture.frame']({ window_id: '0x04000007', format: 'png' });
+  assert.equal(frameHex.source_id, 'window:67108871:0');
+  await assert.rejects(
+    () => handlers['capture.frame']({ window_id: '0x0', format: 'png' }),
+    /Requested capture source not found/,
+  );
+});
+
 

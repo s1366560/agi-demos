@@ -57,7 +57,7 @@ fn desktop_tool_catalog_entry() -> Value {
     json!({
         "name": TOOL_DESKTOP,
         "plugin_id": OPENSKY_PLUGIN_ID,
-        "description": "Execute a validated closed-set batch of desktop actions (click, double_click, right_click, middle_click, move, drag, scroll, type, press, key_down, key_up, wait, screenshot, label, zoom, click_control) behind risk classification, Host consent, and post-approval drift verification.",
+        "description": "Execute a validated closed-set batch of desktop actions (click, double_click, right_click, middle_click, move, drag, scroll, type, press, wait, screenshot, label, zoom, click_control) behind risk classification, Host consent, and post-approval drift verification.",
         "read_only": false,
         "mutating": true,
         "elevated": true,

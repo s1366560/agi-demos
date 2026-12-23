@@ -252,3 +252,28 @@ async fn window_locked_capture_aborts_if_locked_window_moves_after_approval() {
         "must not dispatch click after locked window moved"
     );
 }
+
+#[tokio::test]
+async fn opensky_guard_rejects_unsupported_key_down_and_key_up_before_dispatching_any_step() {
+    let h = setup_opensky(None, &[]).await;
+    let mut kd = make_action("key_down", "none");
+    kd.text = Some("shift".into());
+    let mut click = make_action("click", "none");
+    click.x = Some(500.0);
+    click.y = Some(500.0);
+    let mut ku = make_action("key_up", "none");
+    ku.text = Some("shift".into());
+
+    let err = invoke_desktop_tool(&h.kernel, vec![kd, click, ku])
+        .await
+        .expect_err("key_down/key_up must be rejected fail-closed until held-key semantics exist");
+    assert!(
+        err.to_string().contains("key_down") || err.to_string().contains("held-key"),
+        "expected unsupported held-key error, got: {err}"
+    );
+    assert!(
+        h.driver.recorded_actions().is_empty(),
+        "rejected key_down/key_up batch must not execute any desktop input actions: {:?}",
+        h.driver.recorded_actions()
+    );
+}

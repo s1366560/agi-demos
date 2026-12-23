@@ -6,6 +6,45 @@ function clampInt(raw: unknown, min: number, max: number, fallback: number): num
   return Math.max(min, Math.min(max, Math.round(raw)));
 }
 
+function parseNativeWindowDecimalId(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^0[xX][0-9a-fA-F]{1,16}$/.test(trimmed)) {
+    const val = BigInt(trimmed);
+    return val > 0n ? val.toString(10) : null;
+  }
+  if (/^[0-9]{1,20}$/.test(trimmed)) {
+    const val = BigInt(trimmed);
+    return val > 0n ? val.toString(10) : null;
+  }
+  return null;
+}
+
+/**
+ * Matches a requested window identifier against Electron `desktopCapturer`
+ * window sources (`window:<decimal_native_id>:<instance>`).
+ *
+ * Accepts either an exact Electron source ID or a positive decimal/hex native
+ * window ID (e.g. X11 `0x04000007` or `67108871`, macOS CGWindowID), failing
+ * closed when unmatched or ambiguous.
+ */
+export function matchDesktopCapturerWindowSource<T extends { readonly id: string }>(
+  sources: readonly T[],
+  requestedWindowId: string,
+): T | undefined {
+  const trimmed = requestedWindowId.trim();
+  if (!trimmed) return undefined;
+  const exact = sources.find((s) => s.id === trimmed);
+  if (exact) return exact;
+  const decimalId = parseNativeWindowDecimalId(trimmed);
+  if (!decimalId) return undefined;
+  const prefix = `window:${decimalId}:`;
+  const matches = sources.filter(
+    (s) => s.id.startsWith(prefix) && /^\d+$/.test(s.id.slice(prefix.length)),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 /**
  * Builds the read-only display/window/frame/permission capture RPC handlers
  * wired onto `SurfaceBridgeServer` during `startDesktopSurfaceRuntime`.
@@ -65,7 +104,7 @@ export function buildElectronCaptureInspectionHandlers(
           thumbnailSize: { width: maxWidth, height: Math.round((maxWidth * 9) / 16) },
         });
         const target = wantWindow
-          ? sources.find((s) => s.id === params.window_id)
+          ? matchDesktopCapturerWindowSource(sources, params.window_id as string)
           : typeof params.display_id === 'string' && params.display_id.length > 0
             ? sources.find((s) => s.display_id === params.display_id || s.id === params.display_id)
             : sources[0];
