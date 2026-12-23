@@ -28,7 +28,7 @@ const USAGE = `Usage: node scripts/plugin-governance/cli.mjs <command> [options]
   plan              [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--enforce-contract-audit] [--client-releases <file>] [--trusted-client-keys <file>] [--source-sha <sha>] [--format json|markdown]
   apply-plan        [--root <dir>] --plan <file> [--dry-run] [--write]
   verify-plan       [--root <dir>] [--plan <file>] [--baseline <file>] [--allow-resume]
-  publish-dry-run   [--root <dir>] [--plan <file>] [--baseline <file>]
+  publish-dry-run   [--root <dir>] [--plan <file>] [--baseline <file>] [--client-releases <file>] [--trusted-client-keys <file>]
   (precheck/plan/verify-plan/publish-dry-run auto-load market/release-state.json if present; never touch live credentials or GitHub)`;
 
 function parseFlags(args) {
@@ -199,12 +199,7 @@ function runPlanMode(root, opts, mode) {
     changedFilesImpact,
     mode,
   });
-  const clientReleases = typeof opts['client-releases'] === 'string'
-    ? JSON.parse(readFileSync(path.resolve(root, opts['client-releases']), 'utf8'))
-    : null;
-  const trustedClientKeys = typeof opts['trusted-client-keys'] === 'string'
-    ? JSON.parse(readFileSync(path.resolve(root, opts['trusted-client-keys']), 'utf8'))
-    : null;
+  const { clientReleases, trustedClientKeys } = loadClientReadinessInputs(root, opts);
   const plan = buildReleasePlan({
     inventory: inv,
     graph,
@@ -273,13 +268,26 @@ function runVerifyPlan(root, opts) {
   return result.valid ? 0 : 1;
 }
 
+function loadClientReadinessInputs(root, opts) {
+  const clientReleases = typeof opts['client-releases'] === 'string'
+    ? JSON.parse(readFileSync(path.resolve(root, opts['client-releases']), 'utf8'))
+    : null;
+  const trustedClientKeys = typeof opts['trusted-client-keys'] === 'string'
+    ? JSON.parse(readFileSync(path.resolve(root, opts['trusted-client-keys']), 'utf8'))
+    : null;
+  return { clientReleases, trustedClientKeys };
+}
+
 function runPublishDryRun(root, opts) {
   const inv = loadWorkspaceInventory(root);
   const baseline = loadRequiredBaseline(root, opts, inv, 'publish-dry-run');
   const planPath = typeof opts.plan === 'string' ? opts.plan : 'market/release-plan.json';
+  const { clientReleases, trustedClientKeys } = loadClientReadinessInputs(root, opts);
   const adapter = createMockMarketAdapter({
     initialBaseline: baseline,
     trustedKeyId: inv.trustedPublisherKeyIds[0] ?? null,
+    clientReleases,
+    trustedClientKeys,
     dryRun: true,
   });
   const receipt = runPublishStateMachine({

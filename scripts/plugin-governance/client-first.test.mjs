@@ -593,4 +593,39 @@ test('C1/C2 CLI entrypoint: contract-audit and plan --enforce-contract-audit --c
   const plan = JSON.parse(planOut);
   assert.equal(plan.status, 'DEFERRED_WAITING_FOR_CLIENT');
   assert.equal(plan.items.find((i) => i.plugin_id === 'agistack.bot').verdict, 'DEFERRED_WAITING_FOR_CLIENT');
+
+  // Once signed Desktop 0.3.0 is present, plan -> apply-plan -> verify-plan -> publish-dry-run
+  // MUST complete when client readiness flags are forwarded (and remain blocked without them).
+  const readyClient = makeSignedDesktopRelease({ version: '0.3.0', serviceContracts: { bot: ['2.1.0', '2.0.0'] } });
+  fs.writeFileSync(releasesFile, JSON.stringify([oldClient.release, readyClient.release], null, 2));
+  fs.writeFileSync(keysFile, JSON.stringify({ ...oldClient.trustedKeys, ...readyClient.trustedKeys }, null, 2));
+  const readyPlanFile = path.join(ws.root, 'ready-plan.json');
+  const readyPlanOut = execFileSync(process.execPath, [
+    cliPath, 'plan', '--root', ws.root, '--baseline', baselineFile,
+    '--enforce-contract-audit', '--client-releases', releasesFile, '--trusted-client-keys', keysFile,
+  ], { encoding: 'utf8' });
+  const readyPlan = JSON.parse(readyPlanOut);
+  assert.equal(readyPlan.status, 'READY');
+  fs.writeFileSync(readyPlanFile, readyPlanOut);
+
+  execFileSync(process.execPath, [cliPath, 'apply-plan', '--root', ws.root, '--plan', readyPlanFile, '--write'], { encoding: 'utf8' });
+  execFileSync(process.execPath, [cliPath, 'verify-plan', '--root', ws.root, '--baseline', baselineFile], { encoding: 'utf8' });
+
+  // Omitting client readiness flags on publish-dry-run must still fail closed.
+  let blockedDryExit = 0;
+  try {
+    execFileSync(process.execPath, [cliPath, 'publish-dry-run', '--root', ws.root, '--baseline', baselineFile], { encoding: 'utf8' });
+  } catch (err) {
+    blockedDryExit = err.status ?? 1;
+  }
+  assert.equal(blockedDryExit, 1);
+
+  // Forwarding client readiness flags lets publish-dry-run pass CHECK_CLIENT_READINESS and complete.
+  const dryOut = execFileSync(process.execPath, [
+    cliPath, 'publish-dry-run', '--root', ws.root, '--baseline', baselineFile,
+    '--client-releases', releasesFile, '--trusted-client-keys', keysFile,
+  ], { encoding: 'utf8' });
+  const dryReceipt = JSON.parse(dryOut);
+  assert.equal(dryReceipt.state, PUBLISH_STATE.COMPLETED);
+  assert.ok(dryReceipt.transitions.includes(PUBLISH_STATE.CHECK_CLIENT_READINESS));
 });
