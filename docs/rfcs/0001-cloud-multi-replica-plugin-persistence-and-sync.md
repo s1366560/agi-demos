@@ -2,7 +2,7 @@
 
 - **状态**: Accepted（核心方案已由用户确认；Phase 1A S3 不可变制品库可先行，Phase 1B PG 迁移待与 SaaS Admin Portal 协调迁移编号，Phase 2–5 待 `#253`/`#254`/`#256` 合入顺序明确后串行实施）
 - **仓库路径**: `docs/rfcs/0001-cloud-multi-replica-plugin-persistence-and-sync.md`
-- **关联配套 RFC**: [`0002-cloud-multi-replica-agent-workspace-sync.md`](./0002-cloud-multi-replica-agent-workspace-sync.md)（Agent 工作区多副本持续使用与故障恢复，**独立协议、待评审后方可实施**）
+- **关联配套 RFC**: [`0002-cloud-multi-replica-agent-workspace-sync.md`](./0002-cloud-multi-replica-agent-workspace-sync.md)（Agent 工作区多副本持续使用与故障恢复，**已批准采用 CubeSandbox 原生持久化方案，严格独立协议并独立分阶段推进**）
 - **当前主线基线**: `origin/main` @ `7a118201b8b6f554894d3fa0f458b261c9a4a46a`（含 `#257` 主线 CI 修复；原始审阅基线 `fcc923de08f1884c0905431740ba6bbaf6d508c4` 含 `#249` @ `78ee4fe`、`#251` @ `b5903e1`、`#255` @ `fcc923d`）
 - **在途 PR 审计快照**:
   - `#257` (`fix/schedules-provider-notice-wait` @ `10c2a2299f` -> merged to `main` @ `7a118201b8`, MERGED)
@@ -21,6 +21,7 @@
 | `v0.1`（原稿） | 2026-12-23 | `origin/main` @ `fcc923de08f1884c0905431740ba6bbaf6d508c4` | 原云端 RFC 会话产出初稿，已完整原样归档于本机 `/Users/tiejunsun/Downloads/AGI-Stack-2026-12-23-cloud-plugin-sync-RFC-original.md`（631 行，80,396 bytes，SHA-256 `1f52678700d22d59e6313c376435e80ae61edf47161fb4423d7100e453b1927f`，原档未作修改）。 |
 | `v1.0`（定稿落盘） | 2026-12-23 | `origin/main` @ `7a118201b8b6f554894d3fa0f458b261c9a4a46a`（`#257` 已合入） | 本机独立 worktree (`plugin_persistence_rfc_sync`) 接力落盘，完整吸收用户 6 项正式决策，保留原全部图表与 Phase 1–5，并补强以下 6 项硬要求：(1) 澄清 SaaS 门户「唯一数据来源」为唯一管理读数与受审操作入口而非复制权威库，明确门户 / Host+PG / Operator 三方边界与同一受控写入链路；(2) 将新 Pod `/ready` 严格锁定为完全就绪才接任务（Fail-Closed，不降级放行）；(3) 简化存量策略（无实际生产实例，不背负存量导入负担）；(4) 补齐新副本/在役副本错过 `NOTIFY` 后追平的硬验收证据（实测运行版本、摘要与正常路由调用，不得仅看 `/ready`）；(5) 备份恢复与回滚改为强引用闭环校验（DB `ON DELETE RESTRICT` 外键 + 备份期引用钉住与清单校验），不单纯依赖 24h 时间窗口假定；(6) 依据协调事实（未推送分支 `feature/saas-admin-portal` 本地提交 `7770bb7` 已占用 `0014_saas_admin_governance.sql` 与 `0015_external_resources.sql`），拆分 Phase 1A（S3 制品库，无迁移冲突）与 Phase 1B（PG 迁移暂定候选 `0016` 仅为预留建议，待 SaaS 源码可访问且最终序列与 schema 明确后再实施）；追加独立配套 RFC 0002 覆盖 Agent 工作区多副本同步。 |
 | `v1.1`（评审加固） | 2026-12-23 | PR `#258` Codex Review (`6473081035`, comments `5027581593` & `5027581598`) | 修复两项 P2 数据持久化一致性不变量：(1) **对象键作用域与引用计数作用域 1:1 对齐**——将 S3 对象键显式限定至项目与代次命名空间 `[<key_prefix>/]plugins/v1/projects/<project_id>/artifacts/<archive_sha256>.g<storage_generation>.agipkg`（与 `plugin_artifacts(project_id, archive_sha256)` 主键一一对应，彻底消除多项目共享桶/前缀时项目 A 的 GC 误删项目 B 仍引用对象的风险）；(2) **GC 与并发写入重用的墓碑/代次围栏**——引入四态生命周期 `gc_state IN ('staging','active','deleting','deleted')`、单调 `storage_generation`、数据库级活跃态复合外键（`ON DELETE RESTRICT ON UPDATE RESTRICT`）与 `plugin_s3_gc_queue` 异步删除出箱，严格禁止发布者复用 `deleting`/`deleted` 对象的 S3 `412`，重发必须分配 `storage_generation + 1` 并物理上传新键 `.g<gen+1>`，彻底关闭删行后并发复用及延迟 `DeleteObject` 导致的数据丢失窗口。 |
+| `v1.2`（交叉引用同步） | 2026-12-23 | `origin/main` @ `53cf498eae`（`#258`/`#259`/`#256` 已合入） | 同步交叉引用：RFC 0001 插件方案与 Phase 1B–5 计划保持不变（Phase 1A 已通过 `#259` 合入 `afe40ffb5f`）；同步反映配套 RFC 0002 已获批准切换为 CubeSandbox 原生持久化工作区路线（不再在 AGI Stack 自建 S3 文件分块同步引擎），两者继续严格隔离演进。 |
 
 ### 用户已确认的六项决策记录
 
@@ -31,7 +32,7 @@
 | **U3** | 新 Pod 完全就绪再接任务 | 严格 Fail-Closed：新启动 Pod 必须完成 `applied_revision >= boot_desired_revision`、全部已启用插件零信任本地重验签与激活及 `ClientAssetIndex` 构建并上报 `synced` 后，`/ready` 才返回 `200 OK`；禁止在未追平时降级放行接流（第 4.3、6.3、12 节）。 |
 | **U4** | 存量可以不处理，没有实际生产实例 | 不建设复杂的存量单机自动/兼容迁移机制与旧路径哈希回退负担；Cloud K8s 仅覆盖全新初始化与重启/重建追平，Desktop / Headless / ACP / Cloud Loopback SQLite 保持零退化（第 8.1、12 节）。 |
 | **U5** | 按照推荐来实施 | 严格按 Phase 1–5 最小可独立 PR 串行推进：Phase 1A（S3 不可变制品库，无共享迁移冲突）可先行，Phase 1B（PG 迁移）先与 SaaS Admin Portal 核对迁移编号与共享文件归属后再落盘；Phase 2–5 等待 `#253`/`#254`/`#256` 顺序清晰后依阶段执行（第 9.3、10、12 节）。 |
-| **U6** | 增加 Agent 工作区同步方案，而不仅仅是插件 | 新增独立配套 RFC [`0002-cloud-multi-replica-agent-workspace-sync.md`](./0002-cloud-multi-replica-agent-workspace-sync.md)，明确与插件期望态的职责区隔与共享基础设施，不将两者混为一个同步协议，工作区实现须先经评审批准（第 1、9、12 节及 RFC 0002）。 |
+| **U6** | 增加 Agent 工作区同步方案，而不仅仅是插件 | 新增独立配套 RFC [`0002-cloud-multi-replica-agent-workspace-sync.md`](./0002-cloud-multi-replica-agent-workspace-sync.md)（已于 `v1.0` 批准采用 CubeSandbox 原生持久化工作区路线，替代初版自研同步引擎草案），明确与插件期望态的职责区隔与共享底座，不将两者混为一个同步协议（第 1、9、12 节及 RFC 0002）。 |
 
 ---
 
@@ -559,11 +560,11 @@ interface PluginClusterSyncDto {
 | **Kubernetes Operator (`apps/operator`)** | **基础设施与声明式生命周期**：管理 `AgiStackCluster` Deployment/HPA/PDB/NetworkPolicy、序列化 `migrate` Job、`AgiStackBackup`/`AgiStackRestore`、只读 Seed 与集群级治理开关（`managementMode`） | **严禁**在 `AgiStackCluster.spec/status` 复制运行期逐插件列表或配置补丁（防 etcd 写放大与双控制面脑裂） |
 | **共享集群 vs 独立集群隔离** | 默认共享集群内插件管理严格归属平台 `superadmin`（租户 `owner`/`admin` 不越权）；未来独立集群拥有独立 PG DB（或独立 `project_id` + 独立 S3 `keyPrefix` + 独立 `vaultMasterKey`） | 所有新表与 S3 路径均原生携带 `project_id` 与 `keyPrefix` 隔离维度，零 Schema 变更平滑兼容 |
 
-### 9.2 与 Agent 工作区多副本同步方案（RFC 0002）的严格区隔
+### 9.2 与 Agent 工作区多副本持久化方案（RFC 0002）的严格区隔
 
 - 插件持久化与同步（本 RFC）处理**集群级、低频、签名不可变代码/资产包向全量副本广播并门禁 `/ready`**；
-- Agent 工作区同步（[`RFC 0002`](./0002-cloud-multi-replica-agent-workspace-sync.md)）处理**租户/用户/项目/工作区级、高频可变业务文件在单写者租约与真实 POSIX 沙箱之间的按需水化与版本提交**；
-- 两者共享 PostgreSQL、S3/MinIO 存储桶与 `AgiStackBackup`/`AgiStackRestore` 基础设施，但拥有**完全独立的表集合、S3 命名空间（`plugins/v1/` vs `workspaces/v1/`）、`NOTIFY` 通道（`agistack_plugin_sync` vs `agistack_workspace_sync`）与状态机**，严禁混为一个同步协议。
+- Agent 工作区持久化与故障恢复（[`RFC 0002`](./0002-cloud-multi-replica-agent-workspace-sync.md)，已批准采用 **CubeSandbox 原生持久化工作区**，默认持久 Volume + `juicefs`，废弃自研 S3 分块同步引擎）处理**租户/用户/项目/工作区级的数据面挂载（CubeSandbox）与最小业务权威状态/单写者围栏（PG）**，绝不阻塞 Pod `/ready`；
+- 两者共享 PostgreSQL 基础设施、Operator 治理与 SaaS 门户读数规范，但拥有**完全独立的表集合、迁移槽位（插件候选 `0016` vs 工作区 `0017+`）、控制面与数据面职责边界**，严禁混为一个同步协议。本 RFC 的 Phase 1B–5 独立按既有计划推进。
 
 ### 9.3 在途 PR（`#256`、`#254`、`#253`）兼容性与共享文件冲突矩阵
 
@@ -697,4 +698,4 @@ flowchart LR
 | **D2 — SaaS 门户与 Operator 读数边界** | **已定案**：SaaS 门户作为唯一管理读数与受审操作入口，**不复制独立权威状态库**；PG/Host 为权威底座与同一受控写入链路；`AgiStackCluster.status` 严守基础设施职责，不回写逐插件列表至 etcd；不新增越权或万能凭据。 | 全阶段统一约束。 |
 | **D3 — 新 Pod 启动 `/ready` 策略** | **已定案**：**严格 Fail-Closed**，新 Pod 必须完全追平并本地验签激活所有已启用插件后 `/ready` 才返回 `200` 接任务，禁止降级放行未就绪 Pod。 | Phase 3 实现并由漏通知与冷启动硬验收证明。 |
 | **D4 — 存量单机部署迁移** | **已定案**：**存量可不处理**（无实际生产实例），不建设历史本地 `--data-dir` 迁移工具；保留 Desktop / Loopback SQLite 零退化。 | Phase 2 简化首启引导实现。 |
-| **D5 — 实施排期与扩展范围** | **已定案**：(1) Phase 1 拆分推进：Phase 1A（S3 不可变制品库）零冲突先行；Phase 1B（PG 迁移）严禁使用 SaaS 已占的 `0014`/`0015`，暂定预留建议 `0016`，待 SaaS 源码可访问、确定顺序与最新 schema 后再改共享迁移；(2) Phase 2–5 等待 `#253`/`#254`/`#256` 顺序清晰后串行推进；(3) 追加 Agent 工作区同步方案（[`RFC 0002`](./0002-cloud-multi-replica-agent-workspace-sync.md)），待评审通过后再启动工作区代码实施。 | 本 RFC 已定稿落盘；RFC 0002 已同步提交审阅。 |
+| **D5 — 实施排期与扩展范围** | **已定案**：(1) Phase 1 拆分推进：Phase 1A（S3 不可变制品库）已通过 `#259` 合并至 `main`（`afe40ffb5f`）；Phase 1B（PG 迁移）严禁使用 SaaS 已占的 `0014`/`0015`，暂定预留建议 `0016`，待 SaaS 源码可访问、确定顺序与最新 schema 后再改共享迁移；(2) Phase 2–5 按既有计划在 `#256`（已合入）及 `#253`/`#254` 顺序明确后独立串行推进；(3) 配套 Agent 工作区方案（[`RFC 0002`](./0002-cloud-multi-replica-agent-workspace-sync.md)）已获批准切换为 CubeSandbox 原生持久化路线并独立分阶段推进。 | Phase 1A 已合并；Phase 1B–5 按原计划独立等待协调；RFC 0002 独立推进。 |

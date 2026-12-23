@@ -85,12 +85,14 @@ impl Account {
             child.seen_event_keys.push(event.idempotency_key.clone());
         }
         let ts = event.timestamp_ms.max(now());
+        let conv_id = child.task.conversation_id.clone();
         child.task.last_heartbeat_ms = Some(ts);
         if child.refreshes_pending_approval(&event.payload) {
             // Publish liveness to incremental readers without changing the
             // decision revision, clearing an in-flight poll or echoing the question.
             child.seq = self.tick();
             self.jobs.insert(event.task_id, child);
+            self.sync_mission_tasks(&conv_id);
             return true;
         }
         let parent_id = child.task.parent_task_id.clone();
@@ -200,6 +202,7 @@ impl Account {
                 }
             }
         }
+        self.sync_mission_tasks(&conv_id);
         true
     }
 }
@@ -425,5 +428,264 @@ mod tests {
         assert_eq!(ctx["revision"], 2);
         assert_eq!(ctx["active_goal"], "Build event bus");
         assert_eq!(ctx["requirements"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn decide_routes_all_five_observe_actions_and_rejects_them_outside_observe() {
+        let mut acc = Account::default();
+        let cfg = test_bot("coord", vec!["bot:worker", "acp:coder"]);
+        acc.bots.insert("coord".into(), cfg.clone());
+        acc.bots.insert("worker".into(), test_bot("worker", vec![]));
+
+        let mut parent = acc.new_job(cfg.clone(), Value::Null, "bot:coord".into(), "ship".into());
+        parent.set(BotState::WaitingChildren, Phase::Observe);
+
+        let mut cancel_c = acc
+            .prepare_child(&parent, "bot:worker", "cancel".into())
+            .unwrap();
+        cancel_c.set(BotState::Running, Phase::Decide);
+        let cancel_id = cancel_c.task.task_id.clone();
+        acc.save(cancel_c);
+
+        let mut redeg_c = acc
+            .prepare_child(&parent, "bot:worker", "old".into())
+            .unwrap();
+        redeg_c.set(BotState::Running, Phase::Decide);
+        redeg_c.task.side_effects_possible = Some(false);
+        let redeg_id = redeg_c.task.task_id.clone();
+        acc.save(redeg_c);
+
+        let mut retry_c = acc
+            .prepare_child(&parent, "acp:coder", "code".into())
+            .unwrap();
+        retry_c.task.state = BotState::Failed;
+        retry_c.task.side_effects_possible = Some(false);
+        let retry_id = retry_c.task.task_id.clone();
+        acc.save(retry_c);
+
+        let mut wait_c = acc
+            .prepare_child(&parent, "bot:worker", "ask".into())
+            .unwrap();
+        wait_c.set(BotState::WaitingInput, Phase::Idle);
+        let wait_id = wait_c.task.task_id.clone();
+        acc.save(wait_c);
+
+        let offered = vec![
+            cancel_id.clone(),
+            redeg_id.clone(),
+            retry_id.clone(),
+            wait_id.clone(),
+        ];
+        let run_obs = |acc: &mut Account, p: &mut Job, args: Value| {
+            p.set(BotState::WaitingChildren, Phase::Observe);
+            p.context.offered_tasks = Some(offered.clone());
+            acc.decide(p, json!({"usage": 5, "arguments": args}), &[])
+        };
+
+        run_obs(&mut acc, &mut parent, json!({"action":"spawn_child","target":"acp:coder","objective":"extra audit","text":"Spawning"})).unwrap();
+        assert_eq!(parent.audit.last().unwrap()["action"], "spawn_child");
+        assert!(acc.jobs.values().any(|j| j.task.objective == "extra audit"));
+
+        run_obs(
+            &mut acc,
+            &mut parent,
+            json!({"action":"cancel_child","task_id":cancel_id,"text":""}),
+        )
+        .unwrap();
+        assert_eq!(acc.jobs[&cancel_id].task.state, BotState::Cancelled);
+        assert_eq!(parent.audit.last().unwrap()["related"], cancel_id);
+
+        run_obs(&mut acc, &mut parent, json!({"action":"cancel_and_redelegate","task_id":redeg_id,"target":"bot:worker","objective":"fresh","text":""})).unwrap();
+        assert_eq!(acc.jobs[&redeg_id].task.state, BotState::Cancelled);
+        assert!(acc
+            .jobs
+            .values()
+            .any(|j| j.task.retry_of.as_deref() == Some(redeg_id.as_str())));
+        assert_eq!(parent.audit.last().unwrap()["related"], redeg_id);
+
+        run_obs(
+            &mut acc,
+            &mut parent,
+            json!({"action":"retry_child","task_id":retry_id,"text":"Retrying"}),
+        )
+        .unwrap();
+        assert!(acc
+            .jobs
+            .values()
+            .any(|j| j.task.retry_of.as_deref() == Some(retry_id.as_str())
+                && j.task.retry_count == Some(1)));
+        assert_eq!(parent.audit.last().unwrap()["related"], retry_id);
+
+        run_obs(
+            &mut acc,
+            &mut parent,
+            json!({"action":"answer_child","task_id":wait_id,"text":"Use Rust"}),
+        )
+        .unwrap();
+        assert_eq!(acc.jobs[&wait_id].task.state, BotState::Planning);
+        assert_eq!(parent.audit.last().unwrap()["related"], wait_id);
+
+        let mut decide_job = acc.new_job(cfg, Value::Null, "bot:coord".into(), "plan".into());
+        decide_job.set(BotState::Planning, Phase::Decide);
+        decide_job.context.offered_tasks = Some(offered);
+        for action in [
+            "spawn_child",
+            "cancel_child",
+            "cancel_and_redelegate",
+            "retry_child",
+            "answer_child",
+        ] {
+            let err = acc.decide(&mut decide_job, json!({"usage":3,"arguments":{"action":action,"task_id":wait_id,"target":"acp:coder","objective":"x","text":"x"}}), &[]).unwrap_err();
+            assert_eq!(err, "Decision not available for this phase");
+        }
+        assert_eq!(decide_job.steps, 0);
+    }
+
+    #[tokio::test]
+    async fn mission_ledger_syncs_on_task_save_finish_and_projects_on_snapshot() {
+        struct NoopPorts;
+        #[async_trait]
+        impl Ports for NoopPorts {
+            async fn request(&self, _: &Caller, _: &str, _: Value) -> Result<Value> {
+                Err("unexpected request".into())
+            }
+        }
+        let store = crate::store::sqlite::open(std::path::Path::new(":memory:")).unwrap();
+        let owner = Owner {
+            tenant: "t1".into(),
+            user: "u1".into(),
+        };
+        let rt = Runtime::new(store.clone(), Arc::new(NoopPorts));
+
+        let (root_id, child_id) = store
+            .update(&owner, |acc| {
+                let cfg = test_bot("coord", vec!["acp:coder"]);
+                acc.bots.insert("coord".into(), cfg.clone());
+                let mut root =
+                    acc.new_job(cfg, Value::Null, "bot:coord".into(), "Ship fixes".into());
+                root.context.origin = Some("m1".into());
+                let root_id = root.task.task_id.clone();
+                let mut child = acc
+                    .prepare_child(&root, "acp:coder", "run checks".into())
+                    .unwrap();
+                child.set(BotState::Running, Phase::Bridge("poll".into()));
+                let child_id = child.task.task_id.clone();
+                acc.save(root);
+                acc.save(child);
+                acc.record_mission_requirement("bot:coord", Some("m1".into()), "Ship fixes", true);
+                Ok((root_id, child_id))
+            })
+            .await
+            .unwrap();
+
+        // save() syncs active_tasks without a new user message
+        store
+            .update(&owner, |acc| {
+                let mut root = acc.jobs.remove(&root_id).unwrap();
+                root.task.state = BotState::Running;
+                root.task.progress = "running checks".into();
+                acc.save(root);
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let snap = rt.snapshot(&owner, 0).await.unwrap();
+        let ledger = &snap.missions.as_ref().expect("missions projected")["bot:coord"];
+        let root_node = ledger
+            .active_tasks
+            .iter()
+            .find(|t| t.task_id == root_id)
+            .unwrap();
+        assert_eq!(root_node.state, BotState::Running);
+        assert_eq!(root_node.summary, "running checks");
+
+        // ingest_bridge_event() prunes completed child from active_tasks
+        let done_ev = BotDomainEvent {
+            event_id: "ev-done".into(),
+            seq: 1,
+            idempotency_key: "k-done".into(),
+            correlation_id: root_id.clone(),
+            causation_id: None,
+            conversation_id: "bot:coord".into(),
+            task_id: child_id.clone(),
+            parent_task_id: Some(root_id.clone()),
+            target: "acp:coder".into(),
+            source: "bot.acp.v1".into(),
+            timestamp_ms: now(),
+            payload: BotEventPayload::TaskCompleted {
+                result: "passed".into(),
+                evidence: None,
+                changes: None,
+                tokens: 10,
+            },
+        };
+        assert!(rt.ingest_bridge_event(&owner, done_ev).await.unwrap());
+        let after_child = rt.snapshot(&owner, 0).await.unwrap();
+        assert!(after_child.missions.unwrap()["bot:coord"]
+            .active_tasks
+            .iter()
+            .all(|t| t.task_id != child_id));
+
+        // finish() + save() satisfies origin requirement and prunes root from active_tasks
+        store
+            .update(&owner, |acc| {
+                let mut root = acc.jobs.remove(&root_id).unwrap();
+                acc.finish(&mut root, BotState::Completed, "all green");
+                acc.save(root);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let done_snap = rt.snapshot(&owner, 0).await.unwrap();
+        let done_ledger = &done_snap.missions.unwrap()["bot:coord"];
+        assert!(done_ledger.active_tasks.is_empty());
+        assert_eq!(
+            done_ledger.requirements[0].status,
+            RequirementStatus::Satisfied
+        );
+
+        // New root goal supersedes prior unlinked active requirements while keeping linked ones
+        store
+            .update(&owner, |acc| {
+                acc.record_mission_requirement(
+                    "bot:coord",
+                    Some("m_unlinked".into()),
+                    "Old unlinked",
+                    false,
+                );
+                let mut live = acc.new_job(
+                    acc.bots["coord"].clone(),
+                    Value::Null,
+                    "bot:coord".into(),
+                    "Live task".into(),
+                );
+                live.context.origin = Some("m_live".into());
+                acc.save(live);
+                acc.record_mission_requirement(
+                    "bot:coord",
+                    Some("m_live".into()),
+                    "Live task",
+                    false,
+                );
+                acc.record_mission_requirement("bot:coord", Some("m_new".into()), "New goal", true);
+                let ledger = &acc.missions["bot:coord"];
+                let status_of = |mid: &str| {
+                    ledger
+                        .requirements
+                        .iter()
+                        .find(|r| r.source_message_id.as_deref() == Some(mid))
+                        .unwrap()
+                        .status
+                };
+                assert_eq!(ledger.active_goal, "New goal");
+                assert_eq!(status_of("m1"), RequirementStatus::Satisfied);
+                assert_eq!(status_of("m_unlinked"), RequirementStatus::Superseded);
+                assert_eq!(status_of("m_live"), RequirementStatus::Active);
+                assert_eq!(status_of("m_new"), RequirementStatus::Active);
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 }

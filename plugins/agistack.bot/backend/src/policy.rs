@@ -93,4 +93,73 @@ mod tests {
             assert_eq!(actions.contains(&json!("tool")), !observe && !direct);
         }
     }
+
+    #[test]
+    fn team_action_is_in_main_decision_contract_and_prompt_fits_budget() {
+        let reply = process(
+            "bot.execute",
+            json!({"observe": false, "direct": false, "report": false}),
+        )
+        .unwrap();
+        let system = reply[0].as_str().unwrap();
+        assert!(
+            system.len() <= 4096,
+            "system prompt exceeded 4096 bytes: {}",
+            system.len()
+        );
+        let actions = reply[1]["parameters"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(actions.contains(&json!("team_action")));
+        assert!(reply[1]["parameters"]["properties"]
+            .get("team_action")
+            .is_some());
+        assert!(actions.contains(&json!("post_to_group")));
+        assert!(reply[1]["parameters"]["properties"]
+            .get("post_to_group")
+            .is_some());
+        assert!(actions.contains(&json!("room_action")));
+        let room_action = reply[1]["parameters"]["properties"]
+            .get("room_action")
+            .expect("room_action schema");
+        let room_ops = room_action["properties"]["op"]["enum"]
+            .as_array()
+            .expect("room_action op enum");
+        for op in [
+            "list", "add", "check", "remove", "clear", "open", "update", "complete", "cancel",
+            "show", "draft", "start", "pass", "rework", "revise", "pause", "resume", "stop",
+        ] {
+            assert!(room_ops.contains(&json!(op)), "missing room_action op {op}");
+        }
+        assert!(!room_ops.contains(&json!("note")));
+        assert!(actions.contains(&json!("memory_action")));
+        let memory_action = reply[1]["parameters"]["properties"]
+            .get("memory_action")
+            .expect("memory_action schema");
+        assert_eq!(
+            memory_action["properties"]["op"]["enum"],
+            json!(["remember", "forget", "recall"])
+        );
+        assert_eq!(
+            memory_action["properties"]["scope"]["enum"],
+            json!(["bot", "group", "team"])
+        );
+        assert_eq!(reply[1], contract(false, false));
+
+        for (observe, direct) in [(true, false), (false, true)] {
+            let other = process(
+                "bot.execute",
+                json!({"observe": observe, "direct": direct, "report": false}),
+            )
+            .unwrap();
+            assert!(other[0].as_str().unwrap().len() <= 4096);
+            let other_actions = other[1]["parameters"]["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap();
+            assert!(!other_actions.contains(&json!("team_action")));
+            assert!(!other_actions.contains(&json!("post_to_group")));
+            assert!(!other_actions.contains(&json!("room_action")));
+            assert!(!other_actions.contains(&json!("memory_action")));
+        }
+    }
 }

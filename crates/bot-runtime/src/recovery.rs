@@ -56,6 +56,42 @@ impl Runtime {
                     }
                     return Ok(None);
                 }
+                if cmd.action == "new_part" {
+                    let receipt = a.apply_new_part(&cmd)?;
+                    if let Some(id) = op {
+                        let seq = a.tick();
+                        a.additions.push(store::Entry {
+                            category: "receipt",
+                            seq,
+                            channel: String::new(),
+                            item: id.into(),
+                            body: serde_json::to_string(&(&digest, &receipt))
+                                .map_err(|_| "invalid receipt")?,
+                        });
+                    }
+                    return Ok(Some(receipt));
+                }
+                if cmd.action == "resume_room" {
+                    let room_id = a.resume_room(&cmd, c.auth.clone())?;
+                    if let Some(id) = op {
+                        let receipt = BotReceipt {
+                            message_id: id.into(),
+                            request_id: room_id.clone(),
+                            task_id: room_id,
+                        };
+                        let seq = a.tick();
+                        a.additions.push(store::Entry {
+                            category: "receipt",
+                            seq,
+                            channel: String::new(),
+                            item: id.into(),
+                            body: serde_json::to_string(&(&digest, &receipt))
+                                .map_err(|_| "invalid receipt")?,
+                        });
+                        return Ok(Some(receipt));
+                    }
+                    return Ok(None);
+                }
                 if matches!(cmd.action.as_str(), "recheck_policy" | "approve") {
                     if let Some(job) = a
                         .jobs
@@ -97,6 +133,11 @@ impl Runtime {
             })
             .await?;
         self.notify.notify_one();
+        if cmd.action == "new_part" {
+            if let Ok(st) = self.status(&c.owner).await {
+                self.ports.changed(c, st.revision).await;
+            }
+        }
         Ok(receipt)
     }
 
@@ -229,8 +270,10 @@ impl Account {
                 let allow = cmd.action == "approve";
                 if allow {
                     if let Some(details) = &j.task.approval {
+                        let peer_pending =
+                            details.kind == BotApprovalKind::Peer && j.pending_peer.is_some();
                         check(
-                            details.target == j.task.target
+                            (details.target == j.task.target || peer_pending)
                                 && details.kind != BotApprovalKind::Unknown,
                             "unsupported approval",
                         )?;
@@ -241,7 +284,7 @@ impl Account {
                         }
                     }
                     check(
-                        j.grants_still_valid(a.active(&j.task.bot_id)?),
+                        a.grants_still_valid_for(&j, a.active(&j.task.bot_id)?),
                         "approval grant changed",
                     )?;
                     if j.task.blocked_tool.is_some() {
@@ -259,7 +302,9 @@ impl Account {
                 }
                 j.audit
                     .push(json!({"approval":j.task.approval_id,"allowed":allow,"at":now()}));
-                if j.task.changes.is_some() {
+                if a.resolve_private_peer_approval(&mut j, allow)? {
+                    // Resolved Private Bot outbound peer proposal.
+                } else if j.task.changes.is_some() {
                     if allow {
                         j.set(BotState::Running, j.phase.clone())
                     } else {
@@ -312,7 +357,7 @@ impl Account {
                     "Start a new request to confirm temporary workspace access",
                 )?;
                 check(
-                    j.workspace_matches(a.active(&j.task.bot_id)?) && a.valid(&j),
+                    a.workspace_matches_for(&j, a.active(&j.task.bot_id)?) && a.valid(&j),
                     "workspace or grant changed",
                 )?;
                 check(
@@ -330,6 +375,7 @@ impl Account {
                 next.approval_bindings = j.approval_bindings.clone();
                 next.workspace_scope = j.workspace_scope.clone();
                 next.workspace_pinned = j.workspace_pinned;
+                next.room_unified_policy = j.room_unified_policy;
                 next.task.workspace.clone_from(&j.task.workspace);
                 next.acp_selection = j.acp_selection.clone();
                 next.mentions = j.mentions.clone();
@@ -414,5 +460,163 @@ impl Account {
             BotOutcome::Uncertain => unreachable!(),
         }
         Ok(())
+    }
+
+    fn emit_part_divider(
+        &mut self,
+        conversation_id: &str,
+        request_id: String,
+        is_room: bool,
+    ) -> (i64, String) {
+        let msg_id = id();
+        let seq = self.tick();
+        self.events.push(BotEnvelope {
+            version: VERSION.into(),
+            message_id: msg_id.clone(),
+            kind: BotKind::Message,
+            from: "system".into(),
+            to: "user".into(),
+            conversation_id: conversation_id.into(),
+            request_id,
+            task_id: msg_id.clone(),
+            parent_task_id: None,
+            root_task_id: msg_id.clone(),
+            delegation_id: None,
+            reply_to: None,
+            payload: BotPayload {
+                text: "Started a new context part".into(),
+                ..Default::default()
+            },
+            visible: Some(true),
+            audience: Some(BotAudience::User),
+            room_mode: is_room.then_some(BotRoomMessageKind::Visible),
+            seq,
+            created_at: now(),
+            ..Default::default()
+        });
+        (seq, msg_id)
+    }
+
+    fn apply_new_part(&mut self, cmd: &BotControl) -> Result<BotReceipt> {
+        let conv = cmd.task_id.trim();
+        let target_arg = cmd.text.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let req_id = cmd.operation_id.clone().unwrap_or_else(id);
+
+        if let Some(bot_id) = conv.strip_prefix("bot:").filter(|s| !s.is_empty()) {
+            self.active(bot_id)?;
+            if let Some(raw_target) = target_arg {
+                let stripped = raw_target.strip_prefix('@').unwrap_or(raw_target);
+                let norm = stripped.strip_prefix("bot:").unwrap_or(stripped);
+                check(norm == bot_id, "invalid target bot")?;
+            }
+            let busy = self.jobs.values().any(|j| {
+                j.task.conversation_id == conv
+                    && j.task.bot_id == bot_id
+                    && j.task.parent_task_id.is_none()
+                    && !j.task.state.terminal()
+            });
+            check(
+                !busy,
+                "Cannot start a new context part while the Bot is busy",
+            )?;
+            let (seq, msg_id) = self.emit_part_divider(conv, req_id.clone(), false);
+            if let Some(def) = self.bots.get_mut(bot_id) {
+                def.part_cutoff = Some(seq);
+                def.version += 1;
+            }
+            self.missions.remove(conv);
+            return Ok(BotReceipt {
+                message_id: msg_id,
+                request_id: req_id,
+                task_id: conv.to_owned(),
+            });
+        }
+
+        if let Some(room_id) = conv.strip_prefix("room:").filter(|s| !s.is_empty()) {
+            let room = self
+                .rooms
+                .get(room_id)
+                .filter(|r| !r.archived)
+                .ok_or("unknown room")?
+                .clone();
+            let member_busy = |member_id: &str| {
+                self.jobs.values().any(|j| {
+                    j.task.conversation_id == conv
+                        && j.task.bot_id == member_id
+                        && !j.task.state.terminal()
+                })
+            };
+
+            let updated_members: Vec<String> = if let Some(raw_target) = target_arg {
+                let stripped = raw_target.strip_prefix('@').unwrap_or(raw_target);
+                let norm = stripped.strip_prefix("bot:").unwrap_or(stripped);
+                let resolved = if room.members.iter().any(|m| m == norm) {
+                    norm.to_owned()
+                } else {
+                    room.members
+                        .iter()
+                        .find(|m| {
+                            self.active(m)
+                                .is_ok_and(|b| b.name.eq_ignore_ascii_case(norm))
+                        })
+                        .cloned()
+                        .ok_or("unknown room member")?
+                };
+                self.active(&resolved)?;
+                check(
+                    !member_busy(&resolved),
+                    "Cannot start a new context part while the Bot is busy",
+                )?;
+                vec![resolved]
+            } else {
+                let idle: Vec<String> = room
+                    .members
+                    .iter()
+                    .filter(|m| self.active(m).is_ok() && !member_busy(m))
+                    .cloned()
+                    .collect();
+                check(
+                    !idle.is_empty(),
+                    "Cannot start a new context part while all room members are busy",
+                )?;
+                idle
+            };
+
+            let all_active_reset = room
+                .members
+                .iter()
+                .filter(|m| self.active(m).is_ok())
+                .all(|m| updated_members.contains(m));
+
+            let (seq, msg_id) = self.emit_part_divider(conv, req_id.clone(), true);
+            if let Some(live_room) = self.rooms.get_mut(room_id) {
+                let cutoffs = live_room.part_cutoffs.get_or_insert_with(BTreeMap::new);
+                for member_id in &updated_members {
+                    cutoffs.insert(member_id.clone(), seq);
+                }
+                live_room.version += 1;
+            }
+            if all_active_reset {
+                self.missions.remove(conv);
+                self.room_mission_cutoffs.remove(room_id);
+            } else if let Some(ledger_rev) = self.missions.get(conv).map(|l| l.revision) {
+                if ledger_rev > 0 {
+                    let map = self
+                        .room_mission_cutoffs
+                        .entry(room_id.to_owned())
+                        .or_default();
+                    for member_id in &updated_members {
+                        map.insert(member_id.clone(), ledger_rev);
+                    }
+                }
+            }
+            return Ok(BotReceipt {
+                message_id: msg_id,
+                request_id: req_id,
+                task_id: conv.to_owned(),
+            });
+        }
+
+        Err("invalid conversation".into())
     }
 }

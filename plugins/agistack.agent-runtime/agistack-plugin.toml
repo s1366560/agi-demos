@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.agent-runtime"
 name = "Agent Loop & Sessions"
-version = "0.3.13"
+version = "0.3.14"
 description = "Event-sourced SessionLog, AgentLoopDriver, CompactionSeam, HITL approvals, and attachments."
 category = "runtime"
 keywords = ["agent", "sessions", "chat", "loop", "approvals"]

@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.bot-acp"
 name = "Bot · ACP Client"
-version = "0.3.4"
+version = "0.3.5"
 description = "Delegate Bot tasks to configured ACP endpoints and track progress, approvals and results."
 category = "integrations"
 keywords = ["bot", "acp", "client", "delegation"]

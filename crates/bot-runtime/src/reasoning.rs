@@ -20,7 +20,15 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
     let related = d["task_id"].as_str().filter(|id| {
         matches!(
             action,
-            "append" | "status" | "cancel" | "steer" | "schedule"
+            "append"
+                | "status"
+                | "cancel"
+                | "steer"
+                | "schedule"
+                | "cancel_child"
+                | "retry_child"
+                | "cancel_and_redelegate"
+                | "answer_child"
         ) && j
             .context
             .offered_tasks
@@ -35,6 +43,23 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
     let artifact = d["artifact"]["kind"].as_str().filter(|kind| {
         action == "answer" && allows_artifact(j) && matches!(*kind, "page" | "file")
     });
+    let team_op = (action == "team_action")
+        .then(|| d["team_action"]["op"].as_str())
+        .flatten();
+    let post_intent = (action == "post_to_group")
+        .then(|| {
+            d["post_to_group"]["intent"]
+                .as_str()
+                .or_else(|| d["intent"].as_str())
+        })
+        .flatten();
+    let room_op = (action == "room_action")
+        .then(|| d["room_action"]["op"].as_str())
+        .flatten();
+    let memory_op = (action == "memory_action")
+        .then(|| d["memory_action"]["op"].as_str())
+        .flatten()
+        .filter(|op| matches!(*op, "remember" | "forget" | "recall"));
     json!({
         "action":action,"at":now(),"usage":used,
         "input_tokens":response["input_tokens"].as_u64(),
@@ -42,7 +67,7 @@ fn decision_audit(j: &Job, action: &str, response: &Value, tools: &[Value], used
         "checked":d["verified"].as_bool(),"announce":d["announce"].as_bool(),
         "verification_present":d["verification"].as_str().is_some_and(|s|!s.trim().is_empty()),
         "reminder_permission":d["reminder_permission"].as_str().filter(|s|matches!(*s,"conflict"|"allowed")),
-        "tool":tool,"related":related,"reply_to_question":reply,"artifact_kind":artifact,"observe":j.phase==Phase::Observe,
+        "tool":tool,"related":related,"reply_to_question":reply,"artifact_kind":artifact,"team_op":team_op,"post_intent":post_intent,"room_op":room_op,"memory_op":memory_op,"observe":j.phase==Phase::Observe,
     })
 }
 
@@ -142,8 +167,12 @@ impl Account {
         }
         targets.retain(|t| {
             !j.trail.contains(t)
-                && t.strip_prefix("bot:")
-                    .is_none_or(|id| id != j.task.bot_id && self.active(id).is_ok())
+                && t.strip_prefix("bot:").is_none_or(|id| {
+                    id != j.task.bot_id
+                        && self
+                            .active(id)
+                            .is_ok_and(|other| other.private != Some(true))
+                })
         });
         targets.sort();
         targets.dedup();
@@ -258,7 +287,7 @@ impl Account {
         {
             return Err("delegation budget exceeded".into());
         }
-        let mut children = vec![];
+        let mut planned = vec![];
         let mut seen = std::collections::BTreeSet::new();
         for item in assignments {
             let target = item["target"].as_str().ok_or("missing target")?;
@@ -266,20 +295,59 @@ impl Account {
                 return Err("duplicate assignment target".into());
             }
             let objective = j.assignment(item)?;
+            self.check_room_delegate_target(j, target)?;
             if !allowed.iter().any(|t| t == target) {
                 return Err("target not granted or cycle".into());
             }
-            let child = self.prepare_assignment(
+            let choose_workspace = item["choose_workspace"] == true;
+            // Validate child preparation before gating or dispatching.
+            let _ = self.prepare_assignment(
                 j,
                 target,
-                objective,
-                (item["choose_workspace"] != true).then_some(j),
+                objective.clone(),
+                (!choose_workspace).then_some(j),
             )?;
             let required = item["required"] != false
                 || target
                     .strip_prefix("bot:")
                     .is_some_and(|id| j.mentions.iter().any(|m| m == id));
-            children.push((child, required))
+            planned.push((target.to_owned(), objective, required, choose_workspace));
+        }
+        if j.is_private() {
+            return self.pause_private_peer_delegate(j, d, planned);
+        }
+        self.dispatch_planned_delegation(j, d, planned)
+    }
+
+    pub(super) fn dispatch_delegation(&mut self, j: &mut Job, proposal: &Value) -> Result<()> {
+        let assignments = proposal["assignments"]
+            .as_array()
+            .ok_or("missing assignments")?;
+        let mut planned = Vec::with_capacity(assignments.len());
+        for item in assignments {
+            let target = item["target"].as_str().ok_or("missing target")?.to_owned();
+            let objective = item["objective"]
+                .as_str()
+                .ok_or("missing objective")?
+                .to_owned();
+            let required = item["required"].as_bool().unwrap_or(true);
+            let choose_workspace = item["choose_workspace"].as_bool().unwrap_or(false);
+            planned.push((target, objective, required, choose_workspace));
+        }
+        self.dispatch_planned_delegation(j, proposal, planned)
+    }
+
+    fn dispatch_planned_delegation(
+        &mut self,
+        j: &mut Job,
+        d: &Value,
+        planned: Vec<(String, String, bool, bool)>,
+    ) -> Result<()> {
+        let mut children = Vec::with_capacity(planned.len());
+        for (target, objective, required, choose_workspace) in planned {
+            let child =
+                self.prepare_assignment(j, &target, objective, (!choose_workspace).then_some(j))?;
+            children.push((child, required));
         }
         j.plan_reports(d, children.len());
         j.audit.push(json!({"action":"review_plan","at":now(),"report_first":j.report_first,
@@ -344,11 +412,13 @@ impl Account {
             call["client_sandbox"] = json!(true);
         }
         let live = self.active(&j.task.bot_id)?;
-        if !j.permits_tool(live, name) {
+        if !self.permits_tool_for(j, live, name) {
             return Err("tool grant revoked".into());
         }
         let read = is_workspace_read(name);
-        let pinned = if j.autonomous() {
+        let pinned = if j.room_unified_policy && !name.starts_with("mcp__") {
+            self.room_tool_pinned(j, name, &tool["binding"])
+        } else if j.autonomous() {
             j.binding_matches(name, &tool["binding"])
         } else {
             self.approvals
@@ -363,11 +433,17 @@ impl Account {
                 })
         };
         let external = name.starts_with("mcp__") || name == "bash" && j.config.allow_network;
+        let private_external = j.is_private() && external;
+        let live_preapproved = if j.room_unified_policy {
+            self.room_tool_auto_allowed(j, name)
+        } else {
+            j.autonomous() || live.preapproved.iter().any(|x| x == name)
+        };
         let allowed = read
-            || !(j.tainted_for_tool() || external && j.context.guarded)
+            || !(j.tainted_for_tool() || external && j.context.guarded || private_external)
                 && pinned
                 && j.config.preapproved.iter().any(|x| x == name)
-                && (j.autonomous() || live.preapproved.iter().any(|x| x == name));
+                && live_preapproved;
         call["automatic"] = json!(allowed && !read);
         self.announce_step(j, d);
         if allowed {
@@ -385,7 +461,7 @@ impl Account {
         }
         Ok(())
     }
-    fn announce_step(&mut self, j: &mut Job, d: &Value) {
+    pub(super) fn announce_step(&mut self, j: &mut Job, d: &Value) {
         let announce = d["announce"].as_bool().unwrap_or(j.steps == 1);
         self.progress(j, d["text"].as_str().unwrap_or_default(), announce);
     }
@@ -415,10 +491,36 @@ impl Account {
         j.task.tokens = j.task.tokens.saturating_add(used);
         let action = match d["action"].as_str() {
             Some(
-                a @ ("answer" | "repository_review" | "continue" | "draft" | "read_evidence"
-                | "ask" | "fail" | "delegate" | "message" | "tool" | "append" | "status"
-                | "cancel" | "steer" | "update" | "wait" | "read_history" | "read_material"
-                | "schedule" | "propose_memory" | "select_workspace"),
+                a @ ("answer"
+                | "repository_review"
+                | "continue"
+                | "draft"
+                | "read_evidence"
+                | "ask"
+                | "fail"
+                | "delegate"
+                | "message"
+                | "tool"
+                | "append"
+                | "status"
+                | "cancel"
+                | "steer"
+                | "update"
+                | "wait"
+                | "spawn_child"
+                | "cancel_child"
+                | "cancel_and_redelegate"
+                | "retry_child"
+                | "answer_child"
+                | "read_history"
+                | "read_material"
+                | "schedule"
+                | "propose_memory"
+                | "select_workspace"
+                | "team_action"
+                | "post_to_group"
+                | "room_action"
+                | "memory_action"),
             ) => a,
             _ => {
                 j.audit
@@ -426,6 +528,19 @@ impl Account {
                 return Err("invalid or missing decision".into());
             }
         };
+        if matches!(
+            action,
+            "spawn_child"
+                | "cancel_child"
+                | "cancel_and_redelegate"
+                | "retry_child"
+                | "answer_child"
+        ) && j.phase != Phase::Observe
+        {
+            j.audit
+                .push(json!({"action":"invalid_observe_action","usage":used,"at":now()}));
+            return Err("Decision not available for this phase".into());
+        }
         let checking = j.check_prior_work();
         if checking
             && (!matches!(
@@ -513,6 +628,11 @@ impl Account {
             "schedule" => self.schedule_reminder(j, d)?,
             "propose_memory" => self.propose_preference(j, d)?,
             "answer"
+                if (j.room_round_sequential || j.room_goal_check) && rooms::is_pass_reply(text) =>
+            {
+                self.finish(j, BotState::Completed, "[PASS]");
+            }
+            "answer"
                 if d["verified"] == true
                     && !text.trim().is_empty()
                     && d["verification"]
@@ -563,6 +683,10 @@ impl Account {
             "fail" => self.finish_decision_failure(j, text),
             "delegate" | "message" => self.delegate(j, d)?,
             "tool" => self.tool(j, d, tools)?,
+            "team_action" => self.team_action(j, d)?,
+            "post_to_group" => self.post_to_group(j, d)?,
+            "room_action" => self.room_action(j, d)?,
+            "memory_action" => self.memory_action(j, d)?,
             "append" | "status" | "cancel" => self.route_control(j, action, d)?,
             _ => return Err("invalid or unverified decision".into()),
         }

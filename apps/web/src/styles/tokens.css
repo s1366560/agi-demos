@@ -91,6 +91,20 @@
   --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'PingFang SC',
     'Microsoft YaHei', 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'SFMono-Regular', 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+  --bot-ink-blue: #60a5fa;
+  --bot-ink-cyan: #22d3ee;
+  --bot-ink-green: #34d399;
+  --bot-ink-orange: #fb923c;
+  --bot-ink-red: #f87171;
+  --bot-ink-violet: #a78bfa;
+  --bot-ink-magenta: #f472b6;
+  --bot-ink-yellow: #fbbf24;
+  --bot-ink-brown: #c28e63;
+  --bot-ink-gray: #9ca3af;
+  --bot-ink-black: #e4e4e7;
+  --bot-ink-aurora: #2ee6e0;
+  --bot-ink-aurora-bg: linear-gradient(135deg, #a4ffb0 0%, #00f0e4 42%, #2e9ef7 100%);
+  --bot-ink-aurora-fg: #0b1220;
 }
 
 :root[data-theme='light'] {
@@ -166,6 +180,20 @@
   --shadow-popover: 0 12px 28px rgba(0, 0, 0, 0.14);
   --shadow-modal: 0 20px 56px rgba(0, 0, 0, 0.2);
   --shadow-thumb: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --bot-ink-blue: #2563eb;
+  --bot-ink-cyan: #0891b2;
+  --bot-ink-green: #059669;
+  --bot-ink-orange: #ea580c;
+  --bot-ink-red: #dc2626;
+  --bot-ink-violet: #7c3aed;
+  --bot-ink-magenta: #db2777;
+  --bot-ink-yellow: #d97706;
+  --bot-ink-brown: #8b5a2b;
+  --bot-ink-gray: #6b7280;
+  --bot-ink-black: #18181b;
+  --bot-ink-aurora: #0097b2;
+  --bot-ink-aurora-bg: linear-gradient(135deg, #34d399 0%, #06b6d4 45%, #2563eb 100%);
+  --bot-ink-aurora-fg: #ffffff;
 }
 
 * {
