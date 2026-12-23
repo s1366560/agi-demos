@@ -362,3 +362,66 @@ fn resolver_marks_desktop_only_on_cloud_and_missing_os_arch_mcp_as_unsupported()
     );
     assert!(disjoint_vers[0].hard_blocked);
 }
+
+#[test]
+fn prerelease_only_and_prerelease_installed_packages_resolve_numeric_updates_while_stable_stays_isolated(
+) {
+    let host = HostCapabilitiesSnapshot::new(
+        "0.2.0",
+        "0.2.0",
+        "desktop",
+        "macos-aarch64",
+        vec!["execution:process".into()],
+        BTreeMap::new(),
+    );
+    let v_rc2 = version_entry("0.1.0-rc.2", MarketVersionContracts::default());
+    let v_rc10 = version_entry("0.1.0-rc.10", MarketVersionContracts::default());
+
+    // Prerelease-only package (e.g. local market prerelease builds) resolves to 0.1.0-rc.10.
+    let mut pre_only = empty_summary(
+        "demo.local",
+        "0.1.0-rc.10",
+        vec![v_rc10.clone(), v_rc2.clone()],
+    );
+    pre_only.installed = true;
+    pre_only.installed_version = Some("0.1.0-rc.2".into());
+    let (res_pre, _) = resolve_market_item(&pre_only, &host, &[], "stable");
+    assert_eq!(res_pre.status, MarketResolutionStatus::Installable);
+    assert_eq!(
+        res_pre.latest_installable_version.as_deref(),
+        Some("0.1.0-rc.10")
+    );
+
+    // When a stable release exists and user is NOT on a prerelease, stable channel
+    // must keep prereleases excluded.
+    let v_stable = version_entry("0.1.0", MarketVersionContracts::default());
+    let v_next_rc = version_entry("0.2.0-rc.1", MarketVersionContracts::default());
+    let mixed = empty_summary(
+        "demo.mixed",
+        "0.1.0",
+        vec![v_next_rc.clone(), v_stable.clone()],
+    );
+    let (res_stable, _) = resolve_market_item(&mixed, &host, &[], "stable");
+    assert_eq!(
+        res_stable.latest_installable_version.as_deref(),
+        Some("0.1.0")
+    );
+
+    // If the user explicitly installed 0.2.0-rc.1, prerelease updates stay visible on that track.
+    let mut mixed_pre_installed = empty_summary(
+        "demo.mixed",
+        "0.2.0-rc.2",
+        vec![
+            version_entry("0.2.0-rc.2", MarketVersionContracts::default()),
+            v_next_rc,
+            v_stable,
+        ],
+    );
+    mixed_pre_installed.installed = true;
+    mixed_pre_installed.installed_version = Some("0.2.0-rc.1".into());
+    let (res_optin, _) = resolve_market_item(&mixed_pre_installed, &host, &[], "stable");
+    assert_eq!(
+        res_optin.latest_installable_version.as_deref(),
+        Some("0.2.0-rc.2")
+    );
+}

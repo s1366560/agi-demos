@@ -211,13 +211,16 @@ pub fn resolve_market_item(
         .map(|entry| evaluate_version_entry(entry, item, host, host_releases, channel))
         .collect();
 
-    let channel_allows = |entry: &MarketVersionEntry| {
-        if channel.eq_ignore_ascii_case("beta") || channel.eq_ignore_ascii_case("prerelease") {
-            true
-        } else {
-            !entry.prerelease
-        }
-    };
+    let installed_is_prerelease = item
+        .installed_version
+        .as_deref()
+        .is_some_and(|v| v.contains('-'));
+    let has_any_stable = item.versions.iter().any(|v| !v.prerelease);
+    let allow_prerelease = channel.eq_ignore_ascii_case("beta")
+        || channel.eq_ignore_ascii_case("prerelease")
+        || installed_is_prerelease
+        || !has_any_stable;
+    let channel_allows = |entry: &MarketVersionEntry| allow_prerelease || !entry.prerelease;
 
     let mut latest_installable: Option<(SemVer, &str)> = None;
     let mut latest_upgrade: Option<(SemVer, &str, &ResolvedVersionCompatibility)> = None;
