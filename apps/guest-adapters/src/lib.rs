@@ -364,5 +364,24 @@ mod bot_contract_tests {
             .preflight_guest_service_with_contracts(&v038, &explicit_20)
             .unwrap();
         assert_eq!(loads.load(Ordering::SeqCst), 0);
+
+        // Recording verified explicit contracts preserves runtime service lookups
+        // (`retains_policy`, `policy_journal`) for 0.3.8 without weakening
+        // undeclared `preflight_guest_service(&v038)` or allowing tampering.
+        kernel
+            .record_verified_package_contracts(&v038, &explicit_20)
+            .unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
+        assert!(kernel.preflight_guest_service(&v038).is_err());
+        assert!(kernel.retains_policy(&v038).is_ok());
+        assert!(kernel.policy_journal(&v038).is_ok());
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+        let mut tampered_038 = v038.clone();
+        tampered_038
+            .permissions
+            .required
+            .push("sandbox:exec".into());
+        assert!(kernel.retains_policy(&tampered_038).is_err());
     }
 }

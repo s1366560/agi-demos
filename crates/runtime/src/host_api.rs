@@ -72,7 +72,11 @@ pub struct HostKernel {
     active_sandbox_provider: Arc<Registry<Option<HostSandboxProviderBinding>>>,
     pub(crate) settings_default_overlays: Arc<RwLock<BTreeMap<String, Value>>>,
     pub(crate) host_capabilities: Arc<RwLock<BTreeSet<String>>>,
+    pub(crate) verified_package_contracts: VerifiedContractsMap,
 }
+
+pub(crate) type VerifiedContractsMap =
+    Arc<RwLock<BTreeMap<(String, String, String), crate::CompatibilityContracts>>>;
 
 impl std::fmt::Debug for HostKernel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -120,6 +124,7 @@ impl HostKernel {
             host_capabilities: Arc::new(RwLock::new(BTreeSet::from([
                 "execution:process".to_owned()
             ]))),
+            verified_package_contracts: Arc::new(RwLock::new(BTreeMap::new())),
         }
     }
 
