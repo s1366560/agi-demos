@@ -412,6 +412,7 @@ export function buildReleasePlan({
     const readiness = evaluatePluginsClientReadiness({
       items,
       inventory,
+      changesets,
       clientReleases,
       trustedKeys: trustedClientKeys ?? {},
     });

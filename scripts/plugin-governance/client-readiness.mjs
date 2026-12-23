@@ -341,6 +341,7 @@ export function findReadyClientRelease({
 export function evaluatePluginsClientReadiness({
   items,
   inventory,
+  changesets = null,
   clientReleases = [],
   trustedKeys = {},
 }) {
@@ -376,7 +377,10 @@ export function evaluatePluginsClientReadiness({
     deferredPluginIds.add(item.plugin_id);
   }
 
-  // Pass 2: fixed-point transitive deferral for plugins depending on a deferred plugin's new version.
+  // Pass 2: fixed-point propagation for (a) plugins depending on a deferred plugin's
+  // new version and (b) sibling plugins co-declared in the same multi-plugin changeset
+  // file so every changeset is consumed atomically without leaving stale bump entries.
+  const csFiles = Array.isArray(changesets?.files) ? changesets.files : [];
   let changed = true;
   while (changed) {
     changed = false;
@@ -384,6 +388,7 @@ export function evaluatePluginsClientReadiness({
       if (item.action !== 'publish') continue;
       const plugin = inventory.byId.get(item.plugin_id);
       if (!plugin) continue;
+      let deferredByDep = null;
       for (const dep of plugin.dependencies ?? []) {
         if (dep.optional || !deferredPluginIds.has(dep.target)) continue;
         const depItem = byId.get(dep.target);
@@ -391,19 +396,40 @@ export function evaluatePluginsClientReadiness({
         const satisfiedByCurrent = currentDepVer
           && (!dep.version_range || satisfiesRange(currentDepVer, dep.version_range));
         if (!satisfiedByCurrent) {
-          item.deferred_target_version = item.to_version;
-          item.action = 'deferred_waiting_for_client';
-          item.verdict = 'DEFERRED_WAITING_FOR_CLIENT';
-          item.to_version = item.from_version;
-          item.blocked_by_dependency = dep.target;
-          item.trigger_reasons = [
-            ...(item.trigger_reasons ?? []),
-            `waiting_for_deferred_dependency:${dep.target}`,
-          ];
-          deferredPluginIds.add(item.plugin_id);
-          changed = true;
+          deferredByDep = dep.target;
           break;
         }
+      }
+      if (deferredByDep) {
+        item.deferred_target_version = item.to_version;
+        item.action = 'deferred_waiting_for_client';
+        item.verdict = 'DEFERRED_WAITING_FOR_CLIENT';
+        item.to_version = item.from_version;
+        item.blocked_by_dependency = deferredByDep;
+        item.trigger_reasons = [
+          ...(item.trigger_reasons ?? []),
+          `waiting_for_deferred_dependency:${deferredByDep}`,
+        ];
+        deferredPluginIds.add(item.plugin_id);
+        changed = true;
+        continue;
+      }
+
+      const sharedCs = csFiles.find((cs) => Array.isArray(cs.changes)
+        && cs.changes.some((c) => c.plugin_id === item.plugin_id && c.bump !== 'none')
+        && cs.changes.some((c) => deferredPluginIds.has(c.plugin_id)));
+      if (sharedCs) {
+        item.deferred_target_version = item.to_version;
+        item.action = 'deferred_waiting_for_client';
+        item.verdict = 'DEFERRED_WAITING_FOR_CLIENT';
+        item.to_version = item.from_version;
+        item.blocked_by_shared_changeset = sharedCs.id;
+        item.trigger_reasons = [
+          ...(item.trigger_reasons ?? []),
+          `waiting_for_shared_changeset:${sharedCs.id}`,
+        ];
+        deferredPluginIds.add(item.plugin_id);
+        changed = true;
       }
     }
   }

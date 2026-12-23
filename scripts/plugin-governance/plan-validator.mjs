@@ -225,30 +225,33 @@ export function verifyReleasePlan({
     targetVersions.set(plugin.id, item.to_version);
 
     // 4) Version parity across agistack-plugin.toml, backend/Cargo.toml, ui/package.json, Cargo.lock
+    const isDeferredUnpublishedInitial = item.action === 'deferred_waiting_for_client' && item.from_version === null;
     for (const err of plugin.versionParityErrors) {
       issues.push({ code: 'BLOCK_VERSION_PARITY_SKEW', plugin_id: plugin.id, message: err });
     }
-    const versionMatches = plugin.origin === 'curated'
-      ? (plugin.exportedVersions ?? [plugin.version]).includes(item.to_version)
-      : plugin.version === item.to_version;
-    if (!versionMatches) {
-      issues.push({
-        code: 'BLOCK_VERSION_PARITY_SKEW',
-        plugin_id: plugin.id,
-        message: `Manifest version '${plugin.version}' does not match planned to_version '${item.to_version}'`,
-      });
-    }
-    if (
-      plugin.origin === 'official'
-      && plugin.backendPackageName
-      && cargoLockVersions?.has(plugin.backendPackageName)
-      && cargoLockVersions.get(plugin.backendPackageName) !== item.to_version
-    ) {
-      issues.push({
-        code: 'BLOCK_VERSION_PARITY_SKEW',
-        plugin_id: plugin.id,
-        message: `Cargo.lock version '${cargoLockVersions.get(plugin.backendPackageName)}' for ${plugin.backendPackageName} does not match '${item.to_version}'`,
-      });
+    if (!isDeferredUnpublishedInitial) {
+      const versionMatches = plugin.origin === 'curated'
+        ? (plugin.exportedVersions ?? [plugin.version]).includes(item.to_version)
+        : plugin.version === item.to_version;
+      if (!versionMatches) {
+        issues.push({
+          code: 'BLOCK_VERSION_PARITY_SKEW',
+          plugin_id: plugin.id,
+          message: `Manifest version '${plugin.version}' does not match planned to_version '${item.to_version}'`,
+        });
+      }
+      if (
+        plugin.origin === 'official'
+        && plugin.backendPackageName
+        && cargoLockVersions?.has(plugin.backendPackageName)
+        && cargoLockVersions.get(plugin.backendPackageName) !== item.to_version
+      ) {
+        issues.push({
+          code: 'BLOCK_VERSION_PARITY_SKEW',
+          plugin_id: plugin.id,
+          message: `Cargo.lock version '${cargoLockVersions.get(plugin.backendPackageName)}' for ${plugin.backendPackageName} does not match '${item.to_version}'`,
+        });
+      }
     }
 
     // 5) Version-stripped content_digest must match the merged tree
@@ -298,6 +301,16 @@ export function verifyReleasePlan({
 
     // 7) Live published baseline verification (drift, trust, corruption)
     const livePkg = livePackages[plugin.id] ?? null;
+    if (isDeferredUnpublishedInitial) {
+      if (livePkg) {
+        issues.push({
+          code: 'PUBLISHED_VERSION_DRIFT_REPLAN_REQUIRED',
+          plugin_id: plugin.id,
+          message: `Deferred initial plugin ${plugin.id} now exists in live published baseline (replan required)`,
+        });
+      }
+      continue;
+    }
     if (item.action === 'reuse' || item.action === 'deferred_waiting_for_client') {
       if (!livePkg) {
         issues.push({

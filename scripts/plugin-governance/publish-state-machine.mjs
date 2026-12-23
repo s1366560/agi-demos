@@ -167,7 +167,7 @@ export function runPublishStateMachine({
     .filter((item) => item.action === 'publish')
     .sort((a, b) => a.plugin_id.localeCompare(b.plugin_id));
   const reuseItems = plan.items
-    .filter((item) => item.action === 'reuse' || item.action === 'deferred_waiting_for_client')
+    .filter((item) => item.action === 'reuse' || (item.action === 'deferred_waiting_for_client' && item.from_version !== null))
     .sort((a, b) => a.plugin_id.localeCompare(b.plugin_id));
 
   // 1.5) CHECK_CLIENT_READINESS — fail-closed gate before any build or publish
