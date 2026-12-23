@@ -54,6 +54,7 @@ export const EN_DICTIONARY = {
   'shell.online': 'online',
   'shell.offline': 'offline',
   'shell.noActiveView': 'No active view selected. Enable or install plugins in the Plugin Hub.',
+  'shell.noActiveViewMember': 'No active view is available yet. Ask a platform administrator to enable plugins.',
   'shell.panelUnavailable': 'This tab is unavailable. Check the workspace panels and the plugin providing the tab.',
   'shell.viewIsolated': 'Plugin View Isolated',
   'shell.reconnectingWorkspace': 'Reconnecting workspace...',
