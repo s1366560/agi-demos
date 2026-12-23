@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod reconcile_server;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 

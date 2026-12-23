@@ -109,6 +109,21 @@ fn sandbox_matches_pending_intent(
     req: &WorkspaceReconcileRequest,
     intent: &PendingCreateIntent,
 ) -> bool {
+    let scope_compatible = sbx
+        .metadata
+        .get(META_TENANT_ID)
+        .is_none_or(|t| t == &req.tenant_id)
+        && sbx
+            .metadata
+            .get(META_PROJECT_ID)
+            .is_none_or(|p| p == &req.project_id)
+        && sbx
+            .metadata
+            .get(META_VOLUME_ID)
+            .is_none_or(|v| v == &req.volume_id);
+    if !scope_compatible {
+        return false;
+    }
     if let Some(meta_intent) = sbx.metadata.get(META_CREATE_INTENT_ID) {
         return meta_intent == &intent.intent_id;
     }
@@ -155,13 +170,18 @@ fn sandbox_should_terminate(sbx: &SandboxInstance, req: &WorkspaceReconcileReque
     }
 
     // Catch still-creating (`unknown`) sandboxes whose `volumeMounts` may not yet be populated
-    // while `metadata` already tags the workspace or volume.
-    let tagged_same_workspace = sbx.metadata.get(META_WORKSPACE_ID).map(String::as_str)
-        == Some(req.workspace_id.as_str())
+    // while `metadata` already tags the full `(tenant_id, project_id, workspace_id)` identity
+    // or the unique scoped `volume_id`. Require exact tenant+project match on workspace identity
+    // so sibling projects sharing a workspace ID are never terminated.
+    let tagged_same_workspace = sbx.metadata.get(META_TENANT_ID).map(String::as_str)
+        == Some(req.tenant_id.as_str())
+        && sbx.metadata.get(META_PROJECT_ID).map(String::as_str) == Some(req.project_id.as_str())
+        && sbx.metadata.get(META_WORKSPACE_ID).map(String::as_str)
+            == Some(req.workspace_id.as_str())
         && sbx
             .metadata
-            .get(META_TENANT_ID)
-            .is_none_or(|t| t == &req.tenant_id);
+            .get(META_VOLUME_ID)
+            .is_none_or(|v| v == &req.volume_id);
     let tagged_same_volume =
         sbx.metadata.get(META_VOLUME_ID).map(String::as_str) == Some(req.volume_id.as_str());
     if tagged_same_workspace || tagged_same_volume {
@@ -254,7 +274,7 @@ pub async fn reconcile_workspace_attachments(
         });
     }
 
-    if req.provider_enforced_fencing {
+    if req.provider_enforced_fencing && intent.lease_epoch < req.current_lease_epoch {
         return Ok(WorkspaceReconcileOutcome::Cleared {
             destroyed_sandbox_ids: destroyed_ids,
             reason: ReconcileClearReason::ProviderEnforcedFencing,
@@ -262,12 +282,21 @@ pub async fn reconcile_workspace_attachments(
     }
 
     // CRITICAL (delayed-create-after-empty-list): An empty `GET /sandboxes` list does NOT prove
-    // an in-flight timed-out `POST /sandboxes` won't complete later on standard CubeSandbox v0.9.1.
-    Ok(WorkspaceReconcileOutcome::HoldReconciling {
-        reason: format!(
+    // an in-flight timed-out `POST /sandboxes` won't complete later unless provider-enforced
+    // fencing is active AND `intent.lease_epoch < current_lease_epoch`.
+    let detail = if req.provider_enforced_fencing {
+        format!(
+            "pending create intent '{}' epoch {} is not strictly older than current lease epoch {}; holding fail-closed reconciling until provider confirms termination",
+            intent.intent_id, intent.lease_epoch, req.current_lease_epoch
+        )
+    } else {
+        format!(
             "pending create intent '{}' (epoch {}) was not observed on provider and provider-enforced fencing is disabled; holding fail-closed reconciling to prevent delayed dual RW mount",
             intent.intent_id, intent.lease_epoch
-        ),
+        )
+    };
+    Ok(WorkspaceReconcileOutcome::HoldReconciling {
+        reason: detail,
         destroyed_sandbox_ids: destroyed_ids,
         remaining_sandbox_ids: Vec::new(),
     })

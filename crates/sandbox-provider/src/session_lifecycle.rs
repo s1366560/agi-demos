@@ -17,7 +17,7 @@ use crate::provider_workspace::{
 };
 use crate::session_fallback::{
     combine_dual_failure_error, is_degradable_error, EphemeralSandboxGuard, FallbackCircuitState,
-    SessionSandboxConfig, SessionSandboxLease,
+    SandboxLifecycleMode, SessionSandboxConfig, SessionSandboxLease,
 };
 use crate::session_manager::{CreateSpecParams, SessionSandboxManager};
 
@@ -35,6 +35,11 @@ impl SessionSandboxManager {
                 "provider '{}' does not support durable cross-node workspaces",
                 initial_provider.provider_id()
             )));
+        }
+        if config.lifecycle == SandboxLifecycleMode::Ephemeral {
+            return Err(SandboxProviderError::DurabilityViolation(
+                "DurableVolume mode requires SandboxLifecycleMode::PerSession; ephemeral per-command lifecycle is forbidden to preserve single-writer volume fencing".into(),
+            ));
         }
         config.fallback_enabled = false;
         config.fallback_provider = None;
@@ -129,6 +134,11 @@ impl SessionSandboxManager {
                     active.provider_id()
                 )));
             }
+            if self.config().lifecycle == SandboxLifecycleMode::Ephemeral {
+                return Err(SandboxProviderError::DurabilityViolation(
+                    "cannot enable DurableVolume mode while SandboxLifecycleMode::Ephemeral is configured; switch to PerSession first".into(),
+                ));
+            }
             if *guard != WorkspacePersistenceMode::DurableVolume {
                 let active_leases = self.leases.read().map(|g| g.len()).unwrap_or(0);
                 if active_leases > 0 {
@@ -160,6 +170,11 @@ impl SessionSandboxManager {
                 )));
             }
             if let Some(ref mut cfg) = new_config {
+                if cfg.lifecycle == SandboxLifecycleMode::Ephemeral {
+                    return Err(SandboxProviderError::DurabilityViolation(
+                        "cannot configure SandboxLifecycleMode::Ephemeral while DurableVolume mode is active".into(),
+                    ));
+                }
                 cfg.fallback_enabled = false;
                 cfg.fallback_provider = None;
             }
@@ -417,14 +432,9 @@ impl SessionSandboxManager {
         req: SandboxExecRequest,
         cfg: &SessionSandboxConfig,
     ) -> SandboxProviderResult<SandboxExecResult> {
-        let require_durable = self.persistence_mode() == WorkspacePersistenceMode::DurableVolume;
-        let bound_mounts = effective_session
-            .as_deref()
-            .map(|sid| self.session_volume_mounts(tenant_id, sid))
-            .unwrap_or_default();
-        if require_durable && bound_mounts.is_empty() {
+        if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
             return Err(SandboxProviderError::DurabilityViolation(
-                "DurableVolume mode requires a persistent volume mount bound to the session before ephemeral execution".into(),
+                "ephemeral execution (anonymous session or SandboxLifecycleMode::Ephemeral) is forbidden under DurableVolume mode to enforce single-writer workspace fencing".into(),
             ));
         }
 
@@ -437,7 +447,6 @@ impl SessionSandboxManager {
             .is_some_and(|s| !s.trim().is_empty())
         {
             let provider = self.resolve_provider(req.provider.as_deref())?;
-            self.enforce_provider_durability(&provider)?;
             let spec = Self::build_create_spec(CreateSpecParams {
                 tenant_id,
                 session_id: &ephemeral_session,
@@ -445,14 +454,13 @@ impl SessionSandboxManager {
                 allow_network: req.allow_network,
                 cfg,
                 is_fallback: false,
-                require_durable_volume: require_durable,
-                volume_mounts: bound_mounts,
+                require_durable_volume: false,
+                volume_mounts: Vec::new(),
             });
             return Self::exec_ephemeral_on(provider, spec, req).await;
         }
 
         let primary = self.active_provider();
-        self.enforce_provider_durability(&primary)?;
         let primary_id = primary.provider_id().to_string();
         let fallback = self.resolve_fallback_provider(&primary_id, cfg);
 
@@ -479,8 +487,8 @@ impl SessionSandboxManager {
             allow_network: req.allow_network,
             cfg,
             is_fallback: false,
-            require_durable_volume: require_durable,
-            volume_mounts: bound_mounts,
+            require_durable_volume: false,
+            volume_mounts: Vec::new(),
         });
         match Self::exec_ephemeral_on(Arc::clone(&primary), primary_spec, req.clone()).await {
             Ok(out) => {

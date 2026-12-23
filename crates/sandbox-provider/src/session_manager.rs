@@ -365,7 +365,11 @@ impl SessionSandboxManager {
         let existing = self.leases.read().ok().and_then(|g| g.get(key).cloned());
         if let Some(ref lease) = existing {
             if lease.provider_id == provider.provider_id() {
-                let live_opt = provider.get_sandbox(&lease.sandbox_id).await.ok().flatten();
+                let live_opt = if require_durable {
+                    provider.get_sandbox(&lease.sandbox_id).await?
+                } else {
+                    provider.get_sandbox(&lease.sandbox_id).await.ok().flatten()
+                };
                 let mounts_compatible = !require_durable
                     || live_opt
                         .as_ref()
@@ -437,10 +441,22 @@ impl SessionSandboxManager {
         provider_override: Option<&str>,
         template_override: Option<&str>,
     ) -> SandboxProviderResult<(Arc<dyn CloudSandboxProvider>, SessionSandboxLease)> {
+        let cfg = self.config();
+        if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+            if cfg.lifecycle == SandboxLifecycleMode::Ephemeral {
+                return Err(SandboxProviderError::DurabilityViolation(
+                    "SandboxLifecycleMode::Ephemeral is forbidden under DurableVolume mode".into(),
+                ));
+            }
+            if tenant_id.trim().is_empty() || session_id.trim().is_empty() {
+                return Err(SandboxProviderError::DurabilityViolation(
+                    "DurableVolume mode requires non-empty tenant_id and session_id".into(),
+                ));
+            }
+        }
         let key = (tenant_id.to_string(), session_id.to_string());
         let lock = self.session_lock(&key).await;
         let _guard = lock.lock().await;
-        let cfg = self.config();
 
         // Explicit provider override bypasses circuit breaker & fallback completely,
         // but still enforces DurableVolume mode fail-closed.
@@ -627,10 +643,20 @@ impl SessionSandboxManager {
         req: SandboxFsRequest,
     ) -> SandboxProviderResult<SandboxFsResult> {
         let cfg = self.config();
-        let sid = session_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("default");
+        let trimmed_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
+        if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+            if cfg.lifecycle == SandboxLifecycleMode::Ephemeral {
+                return Err(SandboxProviderError::DurabilityViolation(
+                    "SandboxLifecycleMode::Ephemeral is forbidden under DurableVolume mode".into(),
+                ));
+            }
+            if trimmed_sid.is_none() {
+                return Err(SandboxProviderError::DurabilityViolation(
+                    "DurableVolume mode requires an explicit non-empty session_id for fs operations".into(),
+                ));
+            }
+        }
+        let sid = trimmed_sid.unwrap_or("default");
         let key = (tenant_id.to_string(), sid.to_string());
         let has_override = req
             .provider

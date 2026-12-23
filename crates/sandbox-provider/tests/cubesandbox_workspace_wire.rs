@@ -13,9 +13,10 @@ use agistack_sandbox_provider::{
     ensure_durable_workdir_mount, generate_scoped_volume_id, validate_vm_snapshot_name,
     validate_volume_id, validate_volume_mount_path, validate_volume_private_data,
     volume_id_matches_scope, CloudSandboxProvider, CubeSandboxConfig, DockerCloudSandboxConfig,
-    DockerCloudSandboxProvider, MockCloudSandboxProvider, SandboxCreateSpec, SandboxProviderError,
-    SandboxProviderRegistry, SessionSandboxConfig, SessionSandboxManager, VolumeAttachSpec,
-    VolumeContentUrlSpec, VolumeCreateSpec, VolumeMountSpec, WorkspacePersistenceMode,
+    DockerCloudSandboxProvider, MockCloudSandboxProvider, SandboxCreateSpec, SandboxLifecycleMode,
+    SandboxProviderError, SandboxProviderRegistry, SessionSandboxConfig, SessionSandboxManager,
+    VolumeAttachSpec, VolumeContentUrlSpec, VolumeCreateSpec, VolumeMountSpec,
+    WorkspacePersistenceMode,
 };
 use base64::Engine;
 
@@ -583,6 +584,64 @@ async fn ws_v4_anti_dind_downgrade_and_legacy_cubeapi_fail_closed() {
                 .volume_id,
             s3_vol
         );
+
+        // 5. DurableVolume MUST reject SandboxLifecycleMode::Ephemeral at construction, mode switch,
+        //    provider switch, and execution (even with a bound durable volume), and reject empty session_id.
+        let eph_cfg = SessionSandboxConfig {
+            lifecycle: SandboxLifecycleMode::Ephemeral,
+            ..SessionSandboxConfig::cloud_durable_cubesandbox()
+        };
+        assert!(matches!(
+            SessionSandboxManager::new_durable(
+                SandboxProviderRegistry::new(),
+                Arc::clone(&cube) as Arc<dyn CloudSandboxProvider>,
+                eph_cfg.clone(),
+            ),
+            Err(SandboxProviderError::DurabilityViolation(_))
+        ));
+        let eph_mgr = SessionSandboxManager::new(
+            SandboxProviderRegistry::new(),
+            Arc::clone(&cube) as Arc<dyn CloudSandboxProvider>,
+            eph_cfg.clone(),
+        );
+        assert!(matches!(
+            eph_mgr.set_persistence_mode(WorkspacePersistenceMode::DurableVolume),
+            Err(SandboxProviderError::DurabilityViolation(_))
+        ));
+        assert!(matches!(
+            transitional_mgr.try_switch_provider(
+                Arc::clone(&cube) as Arc<dyn CloudSandboxProvider>,
+                Some(eph_cfg.clone()),
+            ),
+            Err(SandboxProviderError::DurabilityViolation(_))
+        ));
+        assert!(matches!(
+            transitional_mgr
+                .fs_op_for_session("t1", None, fs_read_req("/workspace/a"))
+                .await,
+            Err(SandboxProviderError::DurabilityViolation(_))
+        ));
+        // Defense-in-depth: even if legacy switch_provider sets Ephemeral, exec/fs fail closed.
+        let creates_before_eph = state.lock().await.create_sbx_calls;
+        transitional_mgr.switch_provider(
+            Arc::clone(&cube) as Arc<dyn CloudSandboxProvider>,
+            Some(eph_cfg),
+        );
+        assert!(matches!(
+            transitional_mgr
+                .exec_for_session(
+                    "t1",
+                    Some("s-trans"),
+                    SandboxExecRequest {
+                        command: "echo".into(),
+                        args: vec!["blocked".into()],
+                        ..Default::default()
+                    },
+                )
+                .await,
+            Err(SandboxProviderError::DurabilityViolation(_))
+        ));
+        assert_eq!(state.lock().await.create_sbx_calls, creates_before_eph);
     })
     .await;
 }
