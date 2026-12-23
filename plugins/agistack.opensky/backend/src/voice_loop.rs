@@ -514,11 +514,36 @@ async fn execute_voice_tool_call(
         });
     };
 
-    let display_id = arguments
+    if let Some(unsupported) = actions
+        .iter()
+        .find(|step| matches!(step.action.trim(), "zoom" | "screenshot"))
+    {
+        return json!({
+            "ok": false,
+            "error": format!(
+                "unsupported_in_voice_mode: action '{}' is not supported in live voice tool calls because voice mode does not return inline tool images",
+                unsupported.action.trim()
+            ),
+        });
+    }
+
+    let arg_display = arguments
         .get("display_id")
         .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| session_display_id.map(str::to_owned));
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let display_id = match (session_display_id, arg_display) {
+        (Some(bound), Some(arg)) if arg != bound => {
+            return json!({
+                "ok": false,
+                "error": format!(
+                    "display_scope_violation: requested display '{arg}' does not match voice session display '{bound}'"
+                ),
+            });
+        }
+        (Some(bound), _) => Some(bound.to_owned()),
+        (None, arg) => arg.map(str::to_owned),
+    };
 
     // Strictly monotonic window_only: model arguments may elevate to `true`, but NEVER
     // downgrade a session-level `window_only: true` lock to `false`.
@@ -592,7 +617,7 @@ pub(crate) fn build_voice_system_prompt(locale: &str) -> String {
         "You are Opensky Live Voice Desktop Assistant (locale: {locale}).\n\
          Operate the user's desktop strictly through the `{TOOL_DESKTOP}` tool.\n\
          Rules:\n\
-         1. Emit only validated closed-set actions (1..=16 steps) with mandatory `effect` and coordinates normalized to 0..=1000.\n\
+         1. Emit only validated closed-set actions (1..=16 steps; excluding `zoom`, `screenshot`, `key_down`, and `key_up`) with mandatory `effect` and coordinates normalized to 0..=1000.\n\
          2. Never attempt to approve security consent prompts by voice; physical click or keyboard confirmation is always required.\n\
          3. Never retry automatically after user denial, emergency stop, or focus/pixel drift."
     )

@@ -431,3 +431,121 @@ async fn tool_call_cancellation_aborts_matching_in_flight_tool_and_accepts_repla
     loop_handle.abort();
     let _ = loop_handle.await;
 }
+
+#[tokio::test]
+async fn voice_tool_call_rejects_unsupported_zoom_and_screenshot_and_cross_display_scope() {
+    let (notif_tx, _) = broadcast::channel(8);
+    let bridge = Arc::new(BlockingBridge {
+        consent_entered: Arc::new(Notify::new()),
+        cancel_seen: Arc::new(Notify::new()),
+        notif_tx,
+    });
+    let driver = Arc::new(FakeDesktopDriver::new());
+    let kernel = HostKernel::new("desktop");
+    kernel.attach_storage_port(Arc::new(InMemoryScopedStorage::new()));
+    let port = Arc::new(DesktopControlPort::new(
+        Arc::new(DesktopHardwareArbiter::new()),
+        Arc::new(ConsentTokenRegistry::new()),
+        driver as Arc<dyn DesktopNativeDriver>,
+        bridge as Arc<dyn SurfaceBridgeTransport>,
+    ));
+    kernel.attach_desktop_port(port as Arc<dyn ScopedDesktopPort>);
+
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let grants = crate::manifest().permissions.required;
+    kernel
+        .mount_plugin(
+            Arc::new(CaptureHostPlugin(Arc::clone(&slot))),
+            None,
+            Some(grants),
+        )
+        .await
+        .expect("mount capture host plugin");
+    let host = slot.lock().unwrap().take().expect("captured ScopedHostApi");
+    let state = Arc::new(OpenskyState::new(host, None));
+    let principal = PrincipalContext::local_desktop();
+
+    let zoom_out = execute_voice_tool_call(
+        &state,
+        &principal,
+        "voice-s1",
+        Some("display-2"),
+        None,
+        TOOL_DESKTOP,
+        json!({
+            "actions": [{
+                "action": "zoom",
+                "effect": "none",
+                "x": 100.0,
+                "y": 100.0,
+                "w": 300.0,
+                "h": 300.0
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(zoom_out["ok"], false, "zoom must fail closed in voice mode");
+    assert!(
+        zoom_out["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unsupported_in_voice_mode"),
+        "expected unsupported_in_voice_mode, got: {zoom_out}"
+    );
+
+    let shot_out = execute_voice_tool_call(
+        &state,
+        &principal,
+        "voice-s1",
+        Some("display-2"),
+        None,
+        TOOL_DESKTOP,
+        json!({
+            "actions": [{
+                "action": "screenshot",
+                "effect": "none"
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(
+        shot_out["ok"], false,
+        "screenshot must fail closed in voice mode"
+    );
+    assert!(
+        shot_out["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unsupported_in_voice_mode"),
+        "expected unsupported_in_voice_mode, got: {shot_out}"
+    );
+
+    let cross_display = execute_voice_tool_call(
+        &state,
+        &principal,
+        "voice-s1",
+        Some("display-2"),
+        None,
+        TOOL_DESKTOP,
+        json!({
+            "display_id": "display-1",
+            "actions": [{
+                "action": "wait",
+                "effect": "none",
+                "duration_ms": 10
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(
+        cross_display["ok"], false,
+        "mismatched display_id in voice mode must fail closed"
+    );
+    assert!(
+        cross_display["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("display_scope_violation"),
+        "expected display_scope_violation, got: {cross_display}"
+    );
+}

@@ -277,3 +277,224 @@ async fn opensky_guard_rejects_unsupported_key_down_and_key_up_before_dispatchin
         h.driver.recorded_actions()
     );
 }
+
+#[tokio::test]
+async fn command_turn_preserves_requested_display_and_rejects_cross_display_tool_calls() {
+    use agistack_agent_runtime_contracts::{tool_invoke_topic, TOPIC_AGENT_CMD_SEND};
+    use agistack_runtime::{
+        PluginManifestV2, PluginRuntimeKind, RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
+    };
+    use async_trait::async_trait;
+
+    struct DelegatingDisplayAgent {
+        cross_display_error: Arc<Mutex<Option<String>>>,
+    }
+
+    #[async_trait]
+    impl ZeroPrivilegePlugin for DelegatingDisplayAgent {
+        fn manifest(&self) -> PluginManifestV2 {
+            let mut m = PluginManifestV2::new(
+                "agistack.agent-runtime",
+                "Delegating Display Agent",
+                "0.2.0",
+                PluginRuntimeKind::NativeModule,
+            );
+            m.provides = vec!["capability:agent-runtime".into()];
+            m.permissions.required = vec![
+                format!("event:handle:{TOPIC_AGENT_CMD_SEND}"),
+                format!("event:request:{}", tool_invoke_topic("desktop")),
+            ];
+            m
+        }
+
+        async fn activate(&self, host: &ScopedHostApi) -> RuntimeResult<()> {
+            let api = host.clone();
+            let err_slot = Arc::clone(&self.cross_display_error);
+            host.events_handle(
+                TOPIC_AGENT_CMD_SEND,
+                Arc::new(move |env| {
+                    let api = api.clone();
+                    let err_slot = Arc::clone(&err_slot);
+                    Box::pin(async move {
+                        let session_id = env.payload["session_id"]
+                            .as_str()
+                            .unwrap_or("default")
+                            .to_string();
+                        let principal = env.to_principal();
+
+                        // 1. Model omits display_id -> MUST inherit /command's requested display-2.
+                        api.events_request(
+                            &principal,
+                            &tool_invoke_topic("desktop"),
+                            json!({
+                                "session_id": session_id,
+                                "arguments": {
+                                    "actions": [{
+                                        "action": "click",
+                                        "effect": "none",
+                                        "x": 500.0,
+                                        "y": 500.0
+                                    }]
+                                }
+                            }),
+                        )
+                        .await?;
+
+                        // 2. Model attempts cross-display escape to display-1 -> MUST be rejected.
+                        let cross = api
+                            .events_request(
+                                &principal,
+                                &tool_invoke_topic("desktop"),
+                                json!({
+                                    "session_id": session_id,
+                                    "arguments": {
+                                        "display_id": "display-1",
+                                        "actions": [{
+                                            "action": "click",
+                                            "effect": "none",
+                                            "x": 500.0,
+                                            "y": 500.0
+                                        }]
+                                    }
+                                }),
+                            )
+                            .await;
+                        *err_slot.lock().unwrap() = cross.err().map(|e| e.to_string());
+
+                        Ok(json!({
+                            "session_id": session_id,
+                            "reason": "completed",
+                            "final_text": "done"
+                        }))
+                    })
+                }),
+            )?;
+            Ok(())
+        }
+    }
+
+    let h = setup_opensky(
+        Some(json!({ "review_mode": "every" })),
+        &["event:request:agent.command.send_message"],
+    )
+    .await;
+    h.bridge.set_handler(Arc::new(|method, _scope, _params| {
+        if method == "consent.request" {
+            return Ok(json!({ "approved": true }));
+        }
+        Ok(json!({ "ok": true }))
+    }));
+    h.driver.set_displays(vec![
+        DisplayInfo {
+            id: "display-1".into(),
+            name: "Primary".into(),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale_factor: 1.0,
+            primary: true,
+        },
+        DisplayInfo {
+            id: "display-2".into(),
+            name: "Secondary".into(),
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale_factor: 1.0,
+            primary: false,
+        },
+    ]);
+    // Global selection stays on display-1.
+    let sel = call_route(
+        &h.kernel,
+        "POST",
+        "/displays",
+        Some(json!({ "display_id": "display-1" })),
+    )
+    .await;
+    assert_eq!(sel.status, 200);
+
+    let cross_display_error = Arc::new(Mutex::new(None));
+    h.kernel
+        .mount_plugin(
+            Arc::new(DelegatingDisplayAgent {
+                cross_display_error: Arc::clone(&cross_display_error),
+            }),
+            None,
+            None,
+        )
+        .await
+        .expect("mount delegating display agent");
+
+    // Issue /command scoped specifically to display-2.
+    let resp = call_route(
+        &h.kernel,
+        "POST",
+        "/command",
+        Some(json!({
+            "text": "click center on secondary display",
+            "display_id": "display-2"
+        })),
+    )
+    .await;
+    assert_eq!(
+        resp.status,
+        200,
+        "command failed: {}",
+        String::from_utf8_lossy(resp.body.as_bytes().unwrap_or_default())
+    );
+
+    let clicks: Vec<(f64, f64)> = h
+        .driver
+        .recorded_actions()
+        .into_iter()
+        .filter_map(|a| match a {
+            FakeDesktopAction::MouseClick { x, y, .. } => Some((x, y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        clicks.len(),
+        1,
+        "only the display-2 click should execute; cross-display click must be blocked: {clicks:?}"
+    );
+    assert!(
+        (clicks[0].0 - 2880.0).abs() < 1.0 && (clicks[0].1 - 540.0).abs() < 1.0,
+        "delegated click must land on display-2 (2880, 540), got {:?}",
+        clicks[0]
+    );
+    let cross_err = cross_display_error
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("cross-display tool call during display-2 turn must be rejected");
+    assert!(
+        cross_err.contains("DISPLAY_SCOPE_VIOLATION"),
+        "expected DISPLAY_SCOPE_VIOLATION, got: {cross_err}"
+    );
+
+    // After /command completes, turn scope guard must release so direct tool calls use global display-1.
+    let mut after_click = make_action("click", "none");
+    after_click.x = Some(500.0);
+    after_click.y = Some(500.0);
+    invoke_desktop_tool(&h.kernel, vec![after_click])
+        .await
+        .expect("post-turn direct click should use global display-1");
+    let all_clicks: Vec<(f64, f64)> = h
+        .driver
+        .recorded_actions()
+        .into_iter()
+        .filter_map(|a| match a {
+            FakeDesktopAction::MouseClick { x, y, .. } => Some((x, y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(all_clicks.len(), 2);
+    assert!(
+        (all_clicks[1].0 - 960.0).abs() < 1.0,
+        "post-turn click should return to global display-1 (x=960), got {:?}",
+        all_clicks[1]
+    );
+}

@@ -206,7 +206,10 @@ pub async fn run_floating_bar_agent_turn(
 
     let display_id = req
         .display_id
-        .clone()
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
         .or_else(|| state.selected_display_id());
 
     let fg = query_foreground_identity(host, principal).await.ok();
@@ -216,9 +219,14 @@ pub async fn run_floating_bar_agent_turn(
         .unwrap_or("Unknown Window");
     let fg_app = fg.as_ref().map(|f| f.app_id.as_str()).unwrap_or("unknown");
 
-    let frame = query_capture_frame(host, principal, display_id, locked_window_id.clone())
-        .await
-        .ok();
+    let frame = query_capture_frame(
+        host,
+        principal,
+        display_id.clone(),
+        locked_window_id.clone(),
+    )
+    .await
+    .ok();
     let mut inline_attachments = Vec::new();
     if let Some(ref f) = frame {
         inline_attachments.push(json!({
@@ -243,6 +251,12 @@ pub async fn run_floating_bar_agent_turn(
 
     state.set_activity(true, "acting");
     state.broadcast_status_for_tenant(&principal.tenant_id);
+    let _turn_scope_guard = state.enter_session_turn_scope(
+        &principal.tenant_id,
+        &session_id,
+        display_id,
+        req.window_only,
+    );
     let escape_guard = state.enter_active_escape_scope().await;
 
     let payload = json!({

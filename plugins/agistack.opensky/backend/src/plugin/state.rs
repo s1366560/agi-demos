@@ -59,6 +59,34 @@ struct ActiveBadges {
     issued_at: Instant,
 }
 
+#[derive(Debug, Clone)]
+pub struct SessionTurnScope {
+    pub(super) guard_id: u64,
+    pub display_id: Option<String>,
+    pub window_only: Option<bool>,
+}
+
+/// RAII guard clearing a delegated `/command` turn's bound display/window scope
+/// when the turn completes, errors, or is cancelled.
+pub struct SessionTurnScopeGuard {
+    inner: Arc<StdMutex<OpenskyInner>>,
+    key: String,
+    guard_id: u64,
+}
+
+impl Drop for SessionTurnScopeGuard {
+    fn drop(&mut self) {
+        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if st
+            .session_turn_scopes
+            .get(&self.key)
+            .is_some_and(|scope| scope.guard_id == self.guard_id)
+        {
+            st.session_turn_scopes.remove(&self.key);
+        }
+    }
+}
+
 pub(super) struct OpenskyInner {
     mounted: bool,
     active: bool,
@@ -91,6 +119,8 @@ pub(super) struct OpenskyInner {
     badges: Option<ActiveBadges>,
     control_refs: ControlRefTable,
     zoom_crops: HashMap<String, usize>,
+    session_turn_scopes: HashMap<String, SessionTurnScope>,
+    next_turn_scope_id: u64,
     pub(super) lessons: HashMap<String, WorkflowLesson>,
     pub(super) active_escape_scopes: usize,
     pub(super) last_synced_hotkey: Option<String>,
@@ -133,6 +163,8 @@ impl Default for OpenskyInner {
             badges: None,
             control_refs: ControlRefTable::default(),
             zoom_crops: HashMap::new(),
+            session_turn_scopes: HashMap::new(),
+            next_turn_scope_id: 1,
             lessons: HashMap::new(),
             active_escape_scopes: 0,
             last_synced_hotkey: None,
@@ -557,6 +589,50 @@ impl OpenskyState {
         let prefix = format!("{exact}:");
         st.zoom_crops
             .retain(|k, _| k != &exact && !k.starts_with(&prefix));
+        st.session_turn_scopes.remove(&exact);
+    }
+
+    pub fn enter_session_turn_scope(
+        &self,
+        tenant_id: &str,
+        session_id: &str,
+        display_id: Option<String>,
+        window_only: Option<bool>,
+    ) -> SessionTurnScopeGuard {
+        let key = Self::session_zoom_key(tenant_id, session_id);
+        let guard_id = {
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let id = st.next_turn_scope_id;
+            st.next_turn_scope_id = st.next_turn_scope_id.saturating_add(1);
+            st.session_turn_scopes.insert(
+                key.clone(),
+                SessionTurnScope {
+                    guard_id: id,
+                    display_id,
+                    window_only,
+                },
+            );
+            id
+        };
+        SessionTurnScopeGuard {
+            inner: Arc::clone(&self.inner),
+            key,
+            guard_id,
+        }
+    }
+
+    pub fn session_turn_scope(
+        &self,
+        tenant_id: &str,
+        session_id: &str,
+    ) -> Option<SessionTurnScope> {
+        let key = Self::session_zoom_key(tenant_id, session_id);
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session_turn_scopes
+            .get(&key)
+            .cloned()
     }
 
     pub fn zoom_budget_entries(&self) -> usize {

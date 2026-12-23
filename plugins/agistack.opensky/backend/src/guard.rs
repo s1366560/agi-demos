@@ -707,11 +707,31 @@ pub async fn execute_desktop_tool(
         .unwrap_or("default");
     validate_session_id(session_id)
         .map_err(|_| env.reject_tool("INVALID_PARAMS: invalid session_id"))?;
-    let display_id = args
+    let bound_scope = state.session_turn_scope(&env.tenant_id, session_id);
+    let arg_display = args
         .get("display_id")
         .and_then(Value::as_str)
-        .map(str::to_owned);
-    let window_only = args.get("window_only").and_then(Value::as_bool);
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let display_id = match (
+        bound_scope.as_ref().and_then(|s| s.display_id.as_deref()),
+        arg_display,
+    ) {
+        (Some(bound), Some(arg)) if arg != bound => {
+            return Err(env.reject_tool(format!(
+                "DISPLAY_SCOPE_VIOLATION: requested display '{arg}' does not match delegated turn display '{bound}'"
+            )));
+        }
+        (Some(bound), _) => Some(bound.to_owned()),
+        (None, arg) => arg.map(str::to_owned),
+    };
+    let arg_window_only = args.get("window_only").and_then(Value::as_bool);
+    let bound_window_only = bound_scope.as_ref().and_then(|s| s.window_only);
+    let window_only = if bound_window_only == Some(true) || arg_window_only == Some(true) {
+        Some(true)
+    } else {
+        bound_window_only.or(arg_window_only)
+    };
 
     let actions: Vec<DesktopActionDto> = if let Some(arr) = args.get("actions") {
         serde_json::from_value(arr.clone())
