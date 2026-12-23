@@ -249,3 +249,47 @@ test('orchestrateReleasePr rejects dirty worktrees before mutating git state so 
   );
   assert.equal(readFileSync(path.join(fx.root, 'README.md'), 'utf8'), '# Caller uncommitted draft\n');
 });
+
+test('orchestrateReleasePr resolves existing Release PR branches in fresh clones without local release branch', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13' });
+  const baseline = fx.buildBaseline();
+  const bareDir = initGitWithBareRemote(t, fx.root);
+  const prClient = createInMemoryPrClient();
+
+  fx.write('plugins/agistack.agent-runtime/backend/src/lib.rs', 'pub fn run_agent() -> u32 { 55 }\n');
+  fx.writeChangeset('fresh-clone.json', {
+    schema_version: 1,
+    id: 'fresh-clone',
+    summary: 'Patch agent',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+  git(fx.root, ['add', '-A']);
+  git(fx.root, ['commit', '-m', 'feat: patch agent']);
+  git(fx.root, ['push', 'origin', 'main']);
+
+  const first = orchestrateReleasePr({
+    repoRoot: fx.root,
+    baseBranch: 'main',
+    remote: 'origin',
+    liveBaseline: baseline,
+    prClient,
+  });
+  assert.equal(first.action, 'CREATED_PR');
+  assert.equal(first.pr.number, 1);
+
+  // Simulate a fresh CI runner clone containing ONLY local `main` (no local release/plugins/* branch)
+  const freshDir = mkdtempSync(path.join(tmpdir(), 'agistack-fresh-clone-'));
+  t.after(() => rmSync(freshDir, { recursive: true, force: true }));
+  git(freshDir, ['clone', '--single-branch', '--branch', 'main', bareDir, '.']);
+
+  const rerun = orchestrateReleasePr({
+    repoRoot: freshDir,
+    baseBranch: 'main',
+    remote: 'origin',
+    liveBaseline: baseline,
+    prClient,
+  });
+  assert.equal(rerun.action, 'NOOP_EXISTING_PR');
+  assert.equal(rerun.pr.number, 1);
+  assert.equal(prClient.listOpenReleasePrs().length, 1);
+});

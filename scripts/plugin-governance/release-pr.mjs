@@ -26,7 +26,7 @@ function isGitRepo(cwd) {
   return existsSync(path.join(cwd, '.git'));
 }
 
-function nextMonotonicBranchName(cwd, shortSha, prClient) {
+function nextMonotonicBranchName(cwd, shortSha, prClient, remote = null) {
   let maxSeq = 0;
   const recordSeq = (name) => {
     const match = RELEASE_BRANCH_RE.exec(String(name ?? ''));
@@ -46,6 +46,16 @@ function nextMonotonicBranchName(cwd, shortSha, prClient) {
     for (const line of refs.split(/\r?\n/)) {
       if (line.includes('release/plugins/')) recordSeq(line.trim());
     }
+    if (remote) {
+      try {
+        const remoteRefs = runGit(cwd, ['ls-remote', '--heads', remote, 'release/plugins/*']);
+        for (const line of remoteRefs.split(/\r?\n/)) {
+          if (line.includes('release/plugins/')) recordSeq(line.trim());
+        }
+      } catch {
+        // Offline or unreachable remote: fall back to local refs and PR client records
+      }
+    }
   }
   const allPrs = typeof prClient?.listAllPrs === 'function'
     ? prClient.listAllPrs()
@@ -55,15 +65,32 @@ function nextMonotonicBranchName(cwd, shortSha, prClient) {
   return `release/plugins/${shortSha}-${maxSeq + 1}`;
 }
 
-function branchMatchesPlanSha(cwd, branchName, expectedPlanSha) {
-  if (!isGitRepo(cwd)) return true;
+function readPlanFromRef(cwd, refName) {
   try {
-    const raw = runGit(cwd, ['show', `${branchName}:market/release-plan.json`]);
-    const parsed = JSON.parse(raw);
-    return parsed?.plan_sha256 === expectedPlanSha;
+    const raw = runGit(cwd, ['show', `${refName}:market/release-plan.json`]);
+    return JSON.parse(raw);
   } catch {
-    return false;
+    return null;
   }
+}
+
+function branchMatchesPlanSha(cwd, branchName, expectedPlanSha, remote = null) {
+  if (!isGitRepo(cwd)) return true;
+  const direct = readPlanFromRef(cwd, branchName);
+  if (direct) return direct.plan_sha256 === expectedPlanSha;
+  if (remote) {
+    const trackingRef = `${remote}/${branchName}`;
+    const tracked = readPlanFromRef(cwd, trackingRef);
+    if (tracked) return tracked.plan_sha256 === expectedPlanSha;
+    try {
+      runGit(cwd, ['fetch', '--no-tags', remote, `refs/heads/${branchName}:refs/remotes/${remote}/${branchName}`]);
+      const fetched = readPlanFromRef(cwd, trackingRef);
+      if (fetched) return fetched.plan_sha256 === expectedPlanSha;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function formatReleasePrTitle(plan) {
@@ -126,7 +153,7 @@ export function orchestrateReleasePr({
 
   // Idempotency: reuse open Release PR with identical content-addressed plan_sha256
   const matchingPr = openPrs.find(
-    (pr) => pr.plan_sha256 === plan.plan_sha256 && branchMatchesPlanSha(root, pr.branch, plan.plan_sha256),
+    (pr) => pr.plan_sha256 === plan.plan_sha256 && branchMatchesPlanSha(root, pr.branch, plan.plan_sha256, remote),
   );
   if (matchingPr) {
     const closedPrs = [];
@@ -140,7 +167,7 @@ export function orchestrateReleasePr({
     return { action: 'NOOP_EXISTING_PR', pr: matchingPr, plan, closed_prs: closedPrs };
   }
 
-  const branchName = nextMonotonicBranchName(root, shortSha, prClient);
+  const branchName = nextMonotonicBranchName(root, shortSha, prClient, remote);
   const prTitle = formatReleasePrTitle(plan);
   const prBody = [
     formatPlanMarkdown(plan).trim(),

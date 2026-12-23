@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { resolvePluginGraph } from './dependency-graph.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
-import { compareSemver, maxSemver, satisfiesRange } from './semver.mjs';
+import { compareSemver, isPrerelease, maxSemver, satisfiesRange } from './semver.mjs';
 import { parseCargoLock } from './toml.mjs';
 import { computePlanSha256 } from './version-planner.mjs';
 
@@ -266,11 +266,16 @@ export function verifyReleasePlan({
         livePkg.latest_prerelease_version,
         ...(Array.isArray(livePkg.exported_versions) ? livePkg.exported_versions : []),
       ]);
-      if (liveFloor !== item.to_version) {
+      const liveReusable = livePkg.validated_version
+        ?? (isPrerelease(plugin.version)
+          ? (livePkg.latest_prerelease_version ?? livePkg.latest_stable_version)
+          : (livePkg.latest_stable_version ?? livePkg.latest_prerelease_version))
+        ?? liveFloor;
+      if (liveReusable !== item.to_version) {
         issues.push({
           code: 'PUBLISHED_VERSION_DRIFT_REPLAN_REQUIRED',
           plugin_id: plugin.id,
-          message: `Live published floor for reused ${plugin.id} drifted (${String(liveFloor)} != ${item.to_version})`,
+          message: `Live published version for reused ${plugin.id} drifted (${String(liveReusable)} != ${item.to_version})`,
         });
       }
       if (

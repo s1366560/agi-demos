@@ -294,3 +294,32 @@ test('explicit curated plugin bump passes verifyReleasePlan immediately after ap
   assert.equal(verified.valid, true, `Expected curated transaction to verify cleanly, got: ${JSON.stringify(verified.issues)}`);
   assert.equal(verified.status, 'VALID');
 });
+
+test('verifyReleasePlan validates reused plugin against selected reusable track even when a higher prerelease exists', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6' });
+  const baseline = fx.buildBaseline({
+    'agistack.agent-runtime': {
+      latest_stable_version: '0.3.13',
+      latest_prerelease_version: '0.4.0-rc.1',
+      exported_versions: ['0.3.13', '0.4.0-rc.1'],
+    },
+  });
+
+  // Unrelated bot-only patch while agent-runtime has stable 0.3.13 + prerelease 0.4.0-rc.1
+  fx.write('plugins/agistack.bot/backend/src/lib.rs', 'pub fn run_bot() -> u32 { 44 }\n');
+  fx.writeChangeset('bot-only.json', {
+    schema_version: 1,
+    id: 'bot-only',
+    summary: 'Bot patch only',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'patch' }],
+  });
+
+  const { inventory, plan } = planWorkspace(fx.root, baseline);
+  assert.equal(plan.status, 'READY');
+  assert.equal(plan.items.find((i) => i.plugin_id === 'agistack.agent-runtime').to_version, '0.3.13');
+
+  applyReleasePlanTransaction({ repoRoot: fx.root, plan, inventory });
+  const verified = verifyReleasePlan({ repoRoot: fx.root, liveBaseline: baseline });
+  assert.equal(verified.valid, true, `Expected VALID, got: ${JSON.stringify(verified.issues)}`);
+  assert.equal(verified.status, 'VALID');
+});
