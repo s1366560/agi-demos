@@ -31,7 +31,10 @@ pub struct ReconcileWireState {
     pub volumes: HashMap<String, MockVol>,
     pub sandboxes: HashMap<String, MockSbx>,
     pub fail_list_503: bool,
+    pub fail_create_503: bool,
+    pub fail_health_503: bool,
     pub fail_delete_503: bool,
+    pub create_calls: usize,
     pub stuck_sandbox_ids: HashSet<String>,
     pub delayed_visible_sandbox: Option<MockSbx>,
     pub list_calls: usize,
@@ -80,7 +83,7 @@ pub async fn spawn_reconcile_server() -> (String, u16, Arc<Mutex<ReconcileWireSt
         .route("/volumes/{id}", delete(h_delete_vol))
         .route("/sandboxes", get(h_list_sbx).post(h_create_sbx))
         .route("/sandboxes/{id}", delete(h_delete_sbx))
-        .route("/health", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/health", get(h_health))
         .route("/files", get(h_envd_read).post(h_envd_write))
         .with_state(Arc::clone(&state));
 
@@ -165,6 +168,13 @@ async fn h_create_sbx(
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     let mut g = st.lock().await;
+    g.create_calls += 1;
+    if g.fail_create_503 {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "message": "ambiguous create 503" })),
+        );
+    }
     let mounts = body
         .get("volumeMounts")
         .and_then(Value::as_array)
@@ -243,6 +253,14 @@ async fn h_delete_sbx(
         StatusCode::NO_CONTENT
     } else {
         StatusCode::NOT_FOUND
+    }
+}
+
+async fn h_health(State(st): State<Arc<Mutex<ReconcileWireState>>>) -> StatusCode {
+    if st.lock().await.fail_health_503 {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::NO_CONTENT
     }
 }
 

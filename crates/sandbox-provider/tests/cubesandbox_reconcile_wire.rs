@@ -512,3 +512,129 @@ async fn ws_v2_de_delayed_create_after_empty_list_holds_reconciling_and_provider
     })
     .await;
 }
+
+#[tokio::test]
+async fn ws_v2_f_durable_manager_blocks_ambiguous_create_retries_until_reconciled() {
+    with_global_policy_async(GlobalNetworkPolicyConfig::unrestricted(), || async {
+        let (api_url, port, state) = spawn_reconcile_server().await;
+        let cube = Arc::new(make_provider(api_url, port));
+        let vol_id = generate_scoped_volume_id("t1", "p-ambig").unwrap();
+        cube.create_volume(VolumeCreateSpec {
+            name: vol_id.clone(),
+            driver: Some("juicefs".into()),
+            private_data: None,
+        })
+        .await
+        .unwrap();
+
+        let mgr = SessionSandboxManager::new_durable(
+            SandboxProviderRegistry::new(),
+            Arc::clone(&cube) as Arc<dyn CloudSandboxProvider>,
+            SessionSandboxConfig::cloud_durable_cubesandbox(),
+        )
+        .unwrap();
+        mgr.bind_session_volume_mounts(
+            "t1",
+            "s-ambig",
+            vec![VolumeMountSpec {
+                volume_id: vol_id.clone(),
+                mount_path: "/workspace".into(),
+                read_only: false,
+            }],
+        )
+        .unwrap();
+
+        // Case A: Ambiguous POST /sandboxes 503 with empty GET /sandboxes retains pending create
+        // and blocks subsequent ensure_session_sandbox retries with Conflict (WORKSPACE_RECONCILING)
+        // WITHOUT issuing another POST /sandboxes!
+        state.lock().await.fail_create_503 = true;
+        assert!(matches!(
+            mgr.ensure_session_sandbox("t1", "s-ambig", None, None)
+                .await,
+            Err(SandboxProviderError::Unavailable(_, _))
+        ));
+        assert!(mgr.has_pending_durable_create("t1", "s-ambig"));
+        state.lock().await.fail_create_503 = false;
+
+        let creates_after_first = state.lock().await.create_calls;
+        let retry_res = mgr
+            .ensure_session_sandbox("t1", "s-ambig", None, None)
+            .await;
+        assert!(matches!(
+            retry_res,
+            Err(SandboxProviderError::Conflict(ref m)) if m.contains("WORKSPACE_RECONCILING")
+        ));
+        assert_eq!(
+            state.lock().await.create_calls,
+            creates_after_first,
+            "ambiguous retry MUST NOT call POST /sandboxes while pending create is unresolved"
+        );
+
+        // Explicit reconcile with provider_enforced_fencing=true (Condition B) clears cleanly.
+        let fenced_clear = mgr
+            .reconcile_pending_durable_create("t1", "s-ambig", true)
+            .await
+            .unwrap();
+        assert!(matches!(
+            fenced_clear,
+            WorkspaceReconcileOutcome::Cleared {
+                reason: ReconcileClearReason::ProviderEnforcedFencing,
+                ..
+            }
+        ));
+        assert!(!mgr.has_pending_durable_create("t1", "s-ambig"));
+
+        // Case B: POST /sandboxes succeeds (201) creating an orphan VM, then envd /health fails!
+        // Pending create MUST stay recorded; next ensure_session_sandbox reconciles & deletes the
+        // orphan via GET /sandboxes before provisioning a clean replacement VM.
+        state.lock().await.fail_health_503 = true;
+        assert!(matches!(
+            mgr.ensure_session_sandbox("t1", "s-ambig", None, None)
+                .await,
+            Err(SandboxProviderError::Unavailable(_, _))
+        ));
+        assert!(mgr.has_pending_durable_create("t1", "s-ambig"));
+        assert_eq!(state.lock().await.sandboxes.len(), 1);
+        let orphan_id = state.lock().await.sandboxes.keys().next().cloned().unwrap();
+
+        // While DELETE fails (503), retry MUST fail closed without launching a second VM.
+        state.lock().await.fail_health_503 = false;
+        state.lock().await.fail_delete_503 = true;
+        let creates_before_orphan_retry = state.lock().await.create_calls;
+        assert!(matches!(
+            mgr.ensure_session_sandbox("t1", "s-ambig", None, None)
+                .await,
+            Err(SandboxProviderError::Unavailable(_, _))
+        ));
+        assert_eq!(state.lock().await.create_calls, creates_before_orphan_retry);
+        assert!(mgr.has_pending_durable_create("t1", "s-ambig"));
+
+        // Once DELETE recovers, retry terminates orphan (Condition A), clears pending create,
+        // and provisions a healthy replacement VM.
+        state.lock().await.fail_delete_503 = false;
+        let (_p, recovered) = mgr
+            .ensure_session_sandbox("t1", "s-ambig", None, None)
+            .await
+            .unwrap();
+        assert_ne!(recovered.sandbox_id, orphan_id);
+        assert!(!state.lock().await.sandboxes.contains_key(&orphan_id));
+        assert!(!mgr.has_pending_durable_create("t1", "s-ambig"));
+
+        // Case C: Audited operator escape hatch clears a stuck pending create explicitly.
+        mgr.destroy_sandbox_by_id("t1", &recovered.sandbox_id)
+            .await
+            .unwrap();
+        state.lock().await.fail_create_503 = true;
+        assert!(mgr
+            .ensure_session_sandbox("t1", "s-ambig", None, None)
+            .await
+            .is_err());
+        state.lock().await.fail_create_503 = false;
+        assert!(
+            mgr.force_clear_pending_durable_create_after_audit("t1", "s-ambig")
+                .await
+        );
+        assert!(!mgr.has_pending_durable_create("t1", "s-ambig"));
+    })
+    .await;
+}

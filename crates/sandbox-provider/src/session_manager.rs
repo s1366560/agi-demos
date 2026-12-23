@@ -3,6 +3,7 @@
 //! RAII ephemeral cleanup, and lock pruning.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use crate::provider_workspace::{VolumeMountSpec, WorkspacePersistenceMode};
 use crate::session_fallback::{
     combine_dual_failure_error, is_degradable_error, is_forbidden_fallback_id, FallbackCircuitState,
 };
+use crate::session_lifecycle::PendingDurableCreate;
 
 pub use crate::session_fallback::{
     DegradationCallback, DegradationEvent, SandboxFallbackStatus, SandboxLifecycleMode,
@@ -55,6 +57,8 @@ pub struct SessionSandboxManager {
     pub(crate) config: RwLock<SessionSandboxConfig>,
     pub(crate) leases: RwLock<HashMap<SessionKey, SessionSandboxLease>>,
     pub(crate) session_volume_mounts: RwLock<HashMap<SessionKey, Vec<VolumeMountSpec>>>,
+    pub(crate) pending_durable_creates: RwLock<HashMap<SessionKey, PendingDurableCreate>>,
+    pub(crate) durable_epoch: AtomicI64,
     pub(crate) session_locks: SessionLockMap,
     pub(crate) circuit: RwLock<FallbackCircuitState>,
     pub(crate) on_degraded: RwLock<Option<DegradationCallback>>,
@@ -74,6 +78,8 @@ impl SessionSandboxManager {
             config: RwLock::new(config),
             leases: RwLock::new(HashMap::new()),
             session_volume_mounts: RwLock::new(HashMap::new()),
+            pending_durable_creates: RwLock::new(HashMap::new()),
+            durable_epoch: AtomicI64::new(1),
             session_locks: Mutex::new(HashMap::new()),
             circuit: RwLock::new(FallbackCircuitState::default()),
             on_degraded: RwLock::new(None),
@@ -265,7 +271,7 @@ impl SessionSandboxManager {
         self.active_provider().health_check().await
     }
 
-    async fn session_lock(&self, key: &(String, String)) -> Arc<Mutex<()>> {
+    pub(crate) async fn session_lock(&self, key: &(String, String)) -> Arc<Mutex<()>> {
         let mut locks = self.session_locks.lock().await;
         Arc::clone(
             locks
@@ -361,6 +367,10 @@ impl SessionSandboxManager {
                 key.0, key.1
             )));
         }
+        if require_durable {
+            self.ensure_no_unresolved_durable_create_locked(key, &mounts)
+                .await?;
+        }
 
         let existing = self.leases.read().ok().and_then(|g| g.get(key).cloned());
         if let Some(ref lease) = existing {
@@ -409,7 +419,7 @@ impl SessionSandboxManager {
             }
         }
 
-        let spec = Self::build_create_spec(CreateSpecParams {
+        let mut spec = Self::build_create_spec(CreateSpecParams {
             tenant_id: &key.0,
             session_id: &key.1,
             template_override,
@@ -419,7 +429,12 @@ impl SessionSandboxManager {
             require_durable_volume: require_durable,
             volume_mounts: mounts,
         });
-        let created = provider.create_sandbox(spec).await?;
+        let created = if require_durable {
+            self.create_durable_sandbox_tracked(key, provider, &mut spec)
+                .await?
+        } else {
+            provider.create_sandbox(spec).await?
+        };
         let lease = SessionSandboxLease::from(&created);
         let superseded = self
             .leases

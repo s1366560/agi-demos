@@ -2,6 +2,7 @@
 //! `reap_idle`) for [`crate::SessionSandboxManager`].
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -20,6 +21,29 @@ use crate::session_fallback::{
     SandboxLifecycleMode, SessionSandboxConfig, SessionSandboxLease,
 };
 use crate::session_manager::{CreateSpecParams, SessionSandboxManager};
+use crate::workspace_reconcile::{
+    apply_workspace_create_metadata, reconcile_workspace_attachments, PendingCreateIntent,
+    ReconcileClearReason, WorkspaceReconcileOutcome, WorkspaceReconcileRequest,
+};
+
+const SESSION_MANAGER_PROJECT_SCOPE: &str = "_session";
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingDurableCreate {
+    pub provider_id: String,
+    pub primary_volume_id: String,
+    pub intent: PendingCreateIntent,
+}
+
+fn is_definite_non_creating_error(err: &SandboxProviderError) -> bool {
+    matches!(
+        err,
+        SandboxProviderError::InvalidConfig(_)
+            | SandboxProviderError::DurabilityViolation(_)
+            | SandboxProviderError::Conflict(_)
+            | SandboxProviderError::Unsupported(_, _)
+    )
+}
 
 impl SessionSandboxManager {
     /// Construct a Cloud durable [`SessionSandboxManager`] locked to
@@ -50,6 +74,8 @@ impl SessionSandboxManager {
             config: RwLock::new(config),
             leases: RwLock::new(HashMap::new()),
             session_volume_mounts: RwLock::new(HashMap::new()),
+            pending_durable_creates: RwLock::new(HashMap::new()),
+            durable_epoch: AtomicI64::new(1),
             session_locks: Mutex::new(HashMap::new()),
             circuit: RwLock::new(FallbackCircuitState::default()),
             on_degraded: RwLock::new(None),
@@ -241,6 +267,216 @@ impl SessionSandboxManager {
             .unwrap_or_default()
     }
 
+    pub fn has_pending_durable_create(&self, tenant_id: &str, session_id: &str) -> bool {
+        self.pending_durable_creates
+            .read()
+            .map(|g| g.contains_key(&(tenant_id.to_string(), session_id.to_string())))
+            .unwrap_or(false)
+    }
+
+    /// Reconcile an unresolved durable sandbox creation attempt for `(tenant_id, session_id)`.
+    /// Clears the pending state ONLY when Condition A (provider confirmed terminal deletion) or
+    /// Condition B (`provider_enforced_fencing == true` at a strictly newer epoch) succeeds.
+    pub async fn reconcile_pending_durable_create(
+        &self,
+        tenant_id: &str,
+        session_id: &str,
+        provider_enforced_fencing: bool,
+    ) -> SandboxProviderResult<WorkspaceReconcileOutcome> {
+        let key = (tenant_id.to_string(), session_id.to_string());
+        let lock = self.session_lock(&key).await;
+        let _guard = lock.lock().await;
+        self.reconcile_pending_durable_create_locked(&key, provider_enforced_fencing)
+            .await
+    }
+
+    /// Explicit audited operator escape hatch to clear an unresolved pending create after
+    /// verifying on CubeAPI/CubeMaster that no in-flight creation remains (RFC 0002 section 5.1).
+    pub async fn force_clear_pending_durable_create_after_audit(
+        &self,
+        tenant_id: &str,
+        session_id: &str,
+    ) -> bool {
+        let key = (tenant_id.to_string(), session_id.to_string());
+        let lock = self.session_lock(&key).await;
+        let _guard = lock.lock().await;
+        self.pending_durable_creates
+            .write()
+            .ok()
+            .and_then(|mut g| g.remove(&key))
+            .is_some()
+    }
+
+    pub(crate) async fn reconcile_pending_durable_create_locked(
+        &self,
+        key: &(String, String),
+        provider_enforced_fencing: bool,
+    ) -> SandboxProviderResult<WorkspaceReconcileOutcome> {
+        let pending = self
+            .pending_durable_creates
+            .read()
+            .ok()
+            .and_then(|g| g.get(key).cloned());
+        let Some(pending) = pending else {
+            return Ok(WorkspaceReconcileOutcome::Cleared {
+                destroyed_sandbox_ids: Vec::new(),
+                reason: ReconcileClearReason::NoPendingIntentAndClean,
+            });
+        };
+        let provider = self.registry.get(&pending.provider_id).ok_or_else(|| {
+            SandboxProviderError::Unavailable(
+                pending.provider_id.clone(),
+                format!(
+                    "cannot reconcile pending durable create '{}' because provider '{}' is not registered",
+                    pending.intent.intent_id, pending.provider_id
+                ),
+            )
+        })?;
+        let current_lease_epoch = if provider_enforced_fencing {
+            self.durable_epoch.fetch_add(1, Ordering::SeqCst)
+        } else {
+            pending.intent.lease_epoch
+        };
+        let req = WorkspaceReconcileRequest {
+            tenant_id: key.0.clone(),
+            project_id: SESSION_MANAGER_PROJECT_SCOPE.into(),
+            workspace_id: key.1.clone(),
+            volume_id: pending.primary_volume_id.clone(),
+            known_active_sandbox_id: None,
+            current_lease_epoch,
+            pending_intent: Some(pending.intent.clone()),
+            provider_enforced_fencing,
+            include_readonly_mounts: false,
+        };
+        let outcome = reconcile_workspace_attachments(provider.as_ref(), &req).await?;
+        if matches!(outcome, WorkspaceReconcileOutcome::Cleared { .. }) {
+            if let Ok(mut g) = self.pending_durable_creates.write() {
+                if g.get(key)
+                    .is_some_and(|p| p.intent.intent_id == pending.intent.intent_id)
+                {
+                    g.remove(key);
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
+    pub(crate) async fn ensure_no_unresolved_durable_create_locked(
+        &self,
+        key: &(String, String),
+        mounts: &[VolumeMountSpec],
+    ) -> SandboxProviderResult<()> {
+        if self.has_pending_durable_create(&key.0, &key.1) {
+            match self
+                .reconcile_pending_durable_create_locked(key, false)
+                .await?
+            {
+                WorkspaceReconcileOutcome::Cleared { .. } => {}
+                WorkspaceReconcileOutcome::HoldReconciling { reason, .. } => {
+                    return Err(SandboxProviderError::Conflict(format!(
+                        "WORKSPACE_RECONCILING: {reason}"
+                    )));
+                }
+            }
+        }
+        // Also block if another session on this manager holds an unresolved pending create
+        // targeting any of the same persistent volumes.
+        let conflict = self.pending_durable_creates.read().ok().and_then(|g| {
+            g.iter().find_map(|(other_key, pending)| {
+                if other_key != key
+                    && mounts
+                        .iter()
+                        .any(|m| m.volume_id == pending.primary_volume_id)
+                {
+                    Some((other_key.1.clone(), pending.primary_volume_id.clone()))
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some((other_session, vol_id)) = conflict {
+            return Err(SandboxProviderError::Conflict(format!(
+                "WORKSPACE_RECONCILING: volume '{vol_id}' has an unresolved pending durable create in session '{other_session}'"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn create_durable_sandbox_tracked(
+        &self,
+        key: &(String, String),
+        provider: &Arc<dyn CloudSandboxProvider>,
+        spec: &mut SandboxCreateSpec,
+    ) -> SandboxProviderResult<SandboxInstance> {
+        let (primary_vol_id, primary_ro) = spec
+            .volume_mounts
+            .iter()
+            .find(|m| !m.read_only)
+            .or_else(|| spec.volume_mounts.first())
+            .map(|m| (m.volume_id.clone(), m.read_only))
+            .ok_or_else(|| {
+                SandboxProviderError::DurabilityViolation(format!(
+                    "DurableVolume mode requires a persistent volume mount bound to session ({}, {})",
+                    key.0, key.1
+                ))
+            })?;
+        let intent_id = format!("mgr-intent-{}", uuid::Uuid::new_v4().simple());
+        let lease_epoch = self.durable_epoch.fetch_add(1, Ordering::SeqCst);
+        apply_workspace_create_metadata(
+            spec,
+            SESSION_MANAGER_PROJECT_SCOPE,
+            &key.1,
+            &primary_vol_id,
+            &intent_id,
+            lease_epoch,
+            primary_ro,
+        );
+        let pending = PendingDurableCreate {
+            provider_id: provider.provider_id().to_string(),
+            primary_volume_id: primary_vol_id,
+            intent: PendingCreateIntent {
+                intent_id: intent_id.clone(),
+                lease_epoch,
+                started_at_ms: now_ms(),
+            },
+        };
+        // Persist unresolved intent BEFORE awaiting `create_sandbox` so timeouts, post-201
+        // `wait_envd_ready` failures, and cancelled futures all fail closed on subsequent retries.
+        {
+            let mut guard = self.pending_durable_creates.write().map_err(|_| {
+                SandboxProviderError::Execution("pending_durable_creates lock poisoned".into())
+            })?;
+            guard.insert(key.clone(), pending);
+        }
+
+        match provider.create_sandbox(spec.clone()).await {
+            Ok(created) => {
+                if let Ok(mut guard) = self.pending_durable_creates.write() {
+                    if guard
+                        .get(key)
+                        .is_some_and(|p| p.intent.intent_id == intent_id)
+                    {
+                        guard.remove(key);
+                    }
+                }
+                Ok(created)
+            }
+            Err(err) => {
+                if is_definite_non_creating_error(&err) {
+                    if let Ok(mut guard) = self.pending_durable_creates.write() {
+                        if guard
+                            .get(key)
+                            .is_some_and(|p| p.intent.intent_id == intent_id)
+                        {
+                            guard.remove(key);
+                        }
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
     pub fn list_leases(&self, tenant_id: Option<&str>) -> Vec<SessionSandboxLease> {
         self.leases
             .read()
@@ -354,6 +590,9 @@ impl SessionSandboxManager {
         if let Ok(mut mounts) = self.session_volume_mounts.write() {
             mounts.clear();
         }
+        if let Ok(mut pending) = self.pending_durable_creates.write() {
+            pending.clear();
+        }
         self.session_locks.lock().await.clear();
         destroyed
     }
@@ -368,6 +607,9 @@ impl SessionSandboxManager {
             .unwrap_or_default();
         if let Ok(mut mounts) = self.session_volume_mounts.write() {
             mounts.clear();
+        }
+        if let Ok(mut pending) = self.pending_durable_creates.write() {
+            pending.clear();
         }
         self.session_locks.lock().await.clear();
         drained
