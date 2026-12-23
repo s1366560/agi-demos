@@ -485,6 +485,10 @@ struct ParsedSemVer {
 
 impl ParsedSemVer {
     fn parse(raw: &str) -> Result<Self, String> {
+        Self::parse_partial(raw).map(|(v, _)| v)
+    }
+
+    fn parse_partial(raw: &str) -> Result<(Self, u8), String> {
         let trimmed = raw.trim().trim_start_matches('v');
         if trimmed.is_empty() {
             return Err("empty version".into());
@@ -527,12 +531,15 @@ impl ParsedSemVer {
         } else {
             0
         };
-        Ok(Self {
-            major,
-            minor,
-            patch,
-            pre,
-        })
+        Ok((
+            Self {
+                major,
+                minor,
+                patch,
+                pre,
+            },
+            parts.len() as u8,
+        ))
     }
 }
 
@@ -668,49 +675,67 @@ fn same_core_prerelease(ver: &ParsedSemVer, base: &ParsedSemVer) -> bool {
         && ver.patch == base.patch
 }
 
+fn next_bound(base: &ParsedSemVer, precision: u8) -> ParsedSemVer {
+    match precision {
+        1 => ParsedSemVer {
+            major: base.major + 1,
+            minor: 0,
+            patch: 0,
+            pre: None,
+        },
+        2 => ParsedSemVer {
+            major: base.major,
+            minor: base.minor + 1,
+            patch: 0,
+            pre: None,
+        },
+        _ => ParsedSemVer {
+            major: base.major,
+            minor: base.minor,
+            patch: base.patch + 1,
+            pre: None,
+        },
+    }
+}
+
 fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), String> {
     if matches!(comp, "*" | "x" | "X") {
         return Ok((true, false));
     }
     if let Some(rest) = comp.strip_prefix(">=") {
-        let base = ParsedSemVer::parse(rest)?;
+        let (base, _) = ParsedSemVer::parse_partial(rest)?;
         return Ok((ver >= &base, same_core_prerelease(ver, &base)));
     }
     if let Some(rest) = comp.strip_prefix("<=") {
-        let base = ParsedSemVer::parse(rest)?;
-        return Ok((ver <= &base, same_core_prerelease(ver, &base)));
+        let (base, prec) = ParsedSemVer::parse_partial(rest)?;
+        let ok = if prec < 3 {
+            ver < &next_bound(&base, prec)
+        } else {
+            ver <= &base
+        };
+        return Ok((ok, same_core_prerelease(ver, &base)));
     }
     if let Some(rest) = comp.strip_prefix('>') {
-        let base = ParsedSemVer::parse(rest)?;
-        return Ok((ver > &base, same_core_prerelease(ver, &base)));
+        let (base, prec) = ParsedSemVer::parse_partial(rest)?;
+        let ok = if prec < 3 {
+            ver >= &next_bound(&base, prec)
+        } else {
+            ver > &base
+        };
+        return Ok((ok, same_core_prerelease(ver, &base)));
     }
     if let Some(rest) = comp.strip_prefix('<') {
-        let base = ParsedSemVer::parse(rest)?;
+        let (base, _) = ParsedSemVer::parse_partial(rest)?;
         return Ok((ver < &base, same_core_prerelease(ver, &base)));
     }
     if let Some(rest) = comp.strip_prefix('^') {
-        let base = ParsedSemVer::parse(rest)?;
-        let upper = if base.major > 0 {
-            ParsedSemVer {
-                major: base.major + 1,
-                minor: 0,
-                patch: 0,
-                pre: None,
-            }
-        } else if base.minor > 0 {
-            ParsedSemVer {
-                major: 0,
-                minor: base.minor + 1,
-                patch: 0,
-                pre: None,
-            }
+        let (base, prec) = ParsedSemVer::parse_partial(rest)?;
+        let upper = if base.major > 0 || prec == 1 {
+            next_bound(&base, 1)
+        } else if base.minor > 0 || prec == 2 {
+            next_bound(&base, 2)
         } else {
-            ParsedSemVer {
-                major: 0,
-                minor: 0,
-                patch: base.patch + 1,
-                pre: None,
-            }
+            next_bound(&base, 3)
         };
         return Ok((
             ver >= &base && ver < &upper,
@@ -718,21 +743,21 @@ fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), St
         ));
     }
     if let Some(rest) = comp.strip_prefix('~') {
-        let base = ParsedSemVer::parse(rest)?;
-        let upper = ParsedSemVer {
-            major: base.major,
-            minor: base.minor + 1,
-            patch: 0,
-            pre: None,
-        };
+        let (base, prec) = ParsedSemVer::parse_partial(rest)?;
+        let upper = next_bound(&base, if prec == 1 { 1 } else { 2 });
         return Ok((
             ver >= &base && ver < &upper,
             same_core_prerelease(ver, &base),
         ));
     }
     let rest = comp.strip_prefix('=').unwrap_or(comp);
-    let base = ParsedSemVer::parse(rest)?;
-    Ok((ver == &base, same_core_prerelease(ver, &base)))
+    let (base, prec) = ParsedSemVer::parse_partial(rest)?;
+    let ok = if prec < 3 {
+        ver >= &base && ver < &next_bound(&base, prec)
+    } else {
+        ver == &base
+    };
+    Ok((ok, same_core_prerelease(ver, &base)))
 }
 
 fn is_valid_service_name(name: &str) -> bool {
