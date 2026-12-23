@@ -1,5 +1,6 @@
-//! Group Goal prompt injection (`<group_goal>`), idle auto-advance, stagnation `waiting_user`,
-//! and primary Main Bot completion summary delivery.
+//! Group Goal prompt injection (`<group_goal>`), idle auto-advance, circuit-breaker trigger
+//! for Agent-First goal stagnation review, and primary Main Bot completion summary delivery.
+use super::goal_verdict::{GoalCheckSample, GOAL_REVIEW_TIMEOUT_MS, MAX_GOAL_CHECK_SAMPLES};
 use super::*;
 
 pub(super) const GOAL_STAGNANT_CHECK_LIMIT: u32 = 2;
@@ -27,6 +28,7 @@ fn job_made_goal_progress(j: &Job) -> bool {
 impl Account {
     pub(crate) fn clear_room_goal_waiting(&mut self, room_id: &str) {
         self.room_goal_stagnant.remove(room_id);
+        self.room_goal_review.remove(room_id);
         if let Some(room) = self.rooms.get_mut(room_id) {
             if let Some(goal) = room.goal.as_mut() {
                 if goal.waiting_user {
@@ -36,6 +38,27 @@ impl Account {
                 }
             }
         }
+    }
+
+    pub(crate) fn has_pending_goal_stagnation_review(&self, room_id: &str) -> bool {
+        self.room_goal_review
+            .get(room_id)
+            .is_some_and(|r| r.review_pending && !r.review_in_flight)
+    }
+
+    fn has_active_goal_review(&self, room_id: &str, now_ms: i64) -> bool {
+        self.room_goal_review
+            .get(room_id)
+            .is_some_and(|r| (r.review_pending || r.review_in_flight) && now_ms < r.review_deadline)
+    }
+
+    pub(super) fn has_active_room_job(&self, room_id: &str, exclude_task_id: Option<&str>) -> bool {
+        let conv = format!("room:{room_id}");
+        self.jobs.values().any(|other| {
+            other.task.conversation_id == conv
+                && Some(other.task.task_id.as_str()) != exclude_task_id
+                && !other.task.state.terminal()
+        })
     }
 
     pub(super) fn inject_room_goal_context(
@@ -109,70 +132,45 @@ impl Account {
         }
     }
 
-    pub(crate) fn on_room_goal_job_finished(
+    pub(super) fn enqueue_room_goal_check(&mut self, room_id: &str, auth: Value) -> bool {
+        self.enqueue_room_goal_check_excluding(room_id, auth, None)
+    }
+
+    fn enqueue_room_goal_check_excluding(
         &mut self,
         room_id: &str,
-        j: &Job,
-        state: BotState,
-        text: &str,
-    ) {
-        if !state.terminal() || state == BotState::Cancelled {
-            return;
+        auth: Value,
+        exclude_task_id: Option<&str>,
+    ) -> bool {
+        let now_ms = now();
+        if self.has_active_room_job(room_id, exclude_task_id)
+            || self.has_active_goal_review(room_id, now_ms)
+            || self.room_stagnation.get(room_id).is_some_and(|t| {
+                (t.review_pending || t.review_in_flight) && now_ms < t.review_deadline
+            })
+        {
+            return false;
         }
-        let made_progress = job_made_goal_progress(j);
-        if made_progress {
-            self.room_goal_stagnant.remove(room_id);
-        }
-
-        let conv = format!("room:{room_id}");
-        let has_active_room_job = self.jobs.values().any(|other| {
-            other.task.conversation_id == conv
-                && other.task.task_id != j.task.task_id
-                && !other.task.state.terminal()
-        });
-        if has_active_room_job {
-            return;
-        }
-
         let Some(room) = self
             .rooms
             .get(room_id)
             .filter(|r| !r.archived && r.idle_paused != Some(true))
             .cloned()
         else {
-            return;
+            return false;
         };
         let Some(goal) = room
             .goal
             .as_ref()
             .filter(|g| g.status == BotGoalStatus::Active && !g.waiting_user)
         else {
-            return;
+            return false;
         };
         if !self.room_has_active_admin(&room) {
-            return;
+            return false;
         }
-
-        if j.room_goal_check {
-            if state == BotState::Completed && rooms::is_pass_reply(text) {
-                self.mark_goal_waiting_user(room_id);
-                return;
-            }
-            if !made_progress {
-                let streak = self
-                    .room_goal_stagnant
-                    .entry(room_id.to_owned())
-                    .and_modify(|n| *n = n.saturating_add(1))
-                    .or_insert(1);
-                if *streak >= GOAL_STAGNANT_CHECK_LIMIT {
-                    self.mark_goal_waiting_user(room_id);
-                    return;
-                }
-            }
-        }
-
         let Ok(admin_cfg) = self.active(&room.host_id).cloned() else {
-            return;
+            return false;
         };
         let stage_label = goal
             .stages
@@ -186,7 +184,8 @@ impl Account {
             goal.stages.len().max(1),
             stage_label,
         );
-        let mut next = self.new_job(admin_cfg, j.auth.clone(), conv, check_prompt.clone());
+        let conv = format!("room:{room_id}");
+        let mut next = self.new_job(admin_cfg, auth, conv, check_prompt.clone());
         next.room_goal_check = true;
         next.history_before = self.seq.saturating_add(1);
         let to = next.task.target.clone();
@@ -198,10 +197,104 @@ impl Account {
         }
         self.emit(&mut next, BotKind::Accepted, "");
         self.save(next);
+        true
     }
 
-    fn mark_goal_waiting_user(&mut self, room_id: &str) {
+    pub(crate) fn on_room_goal_job_finished(
+        &mut self,
+        room_id: &str,
+        j: &Job,
+        state: BotState,
+        text: &str,
+    ) {
+        if !state.terminal() || state == BotState::Cancelled {
+            return;
+        }
+        let made_progress = job_made_goal_progress(j);
+        if made_progress {
+            self.room_goal_stagnant.remove(room_id);
+            self.room_goal_review.remove(room_id);
+        }
+
+        if self.has_active_room_job(room_id, Some(&j.task.task_id)) {
+            return;
+        }
+
+        let Some(room) = self
+            .rooms
+            .get(room_id)
+            .filter(|r| !r.archived && r.idle_paused != Some(true))
+            .cloned()
+        else {
+            return;
+        };
+        if room
+            .goal
+            .as_ref()
+            .is_none_or(|g| g.status != BotGoalStatus::Active || g.waiting_user)
+            || !self.room_has_active_admin(&room)
+        {
+            return;
+        }
+
+        if j.room_goal_check {
+            if state == BotState::Completed && rooms::is_pass_reply(text) {
+                self.mark_goal_waiting_user(room_id);
+                return;
+            }
+            if !made_progress {
+                let err_code = j
+                    .task
+                    .failure
+                    .as_ref()
+                    .map(|f| f.code.clone())
+                    .unwrap_or_default();
+                let sample = GoalCheckSample {
+                    task_id: j.task.task_id.clone(),
+                    bot_id: j.task.bot_id.clone(),
+                    state,
+                    summary: clip(text.trim(), 240),
+                    made_progress: false,
+                    error_code: err_code,
+                };
+                let streak = {
+                    let entry = self
+                        .room_goal_stagnant
+                        .entry(room_id.to_owned())
+                        .and_modify(|n| *n = n.saturating_add(1))
+                        .or_insert(1);
+                    *entry
+                };
+                let now_ms = now();
+                let rev = self.room_goal_review.entry(room_id.to_owned()).or_default();
+                rev.recent_checks.push(sample);
+                if rev.recent_checks.len() > MAX_GOAL_CHECK_SAMPLES {
+                    let drop_n = rev.recent_checks.len() - MAX_GOAL_CHECK_SAMPLES;
+                    rev.recent_checks.drain(..drop_n);
+                }
+                if streak >= GOAL_STAGNANT_CHECK_LIMIT {
+                    let active_review = (rev.review_pending || rev.review_in_flight)
+                        && now_ms < rev.review_deadline;
+                    if !active_review {
+                        rev.review_pending = true;
+                        rev.review_in_flight = false;
+                        rev.review_epoch = rev.review_epoch.saturating_add(1);
+                        rev.review_deadline = now_ms.saturating_add(GOAL_REVIEW_TIMEOUT_MS);
+                        rev.streak = streak;
+                        rev.trigger_task_id = Some(j.task.task_id.clone());
+                        rev.trigger_request_id = Some(j.task.request_id.clone());
+                    }
+                    return;
+                }
+            }
+        }
+
+        self.enqueue_room_goal_check_excluding(room_id, j.auth.clone(), Some(&j.task.task_id));
+    }
+
+    pub(super) fn mark_goal_waiting_user(&mut self, room_id: &str) {
         self.room_goal_stagnant.remove(room_id);
+        self.room_goal_review.remove(room_id);
         if let Some(room) = self.rooms.get_mut(room_id) {
             if let Some(goal) = room.goal.as_mut() {
                 if goal.status == BotGoalStatus::Active && !goal.waiting_user {

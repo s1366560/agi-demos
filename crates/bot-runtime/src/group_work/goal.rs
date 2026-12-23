@@ -280,6 +280,7 @@ impl Account {
         &mut self,
         actor: &RoomActor,
         current_job: Option<&Job>,
+        caller: Option<&Caller>,
         cmd: &BotGroupGoalCommand,
     ) -> Result<Option<BotGroupGoal>> {
         let room_id = normalize_room_id(&cmd.room_id)?;
@@ -696,7 +697,31 @@ impl Account {
         let result = updated_room.goal.clone();
         self.rooms.insert(room_id.clone(), updated_room);
         self.room_goal_stagnant.remove(&room_id);
+        self.room_goal_review.remove(&room_id);
         self.tick();
+
+        if matches!(action, "pause" | "stop" | "cancel" | "clear") {
+            let conv = format!("room:{room_id}");
+            let current_id = current_job.map(|j| j.task.task_id.as_str());
+            let stale_checks: Vec<String> = self
+                .jobs
+                .values()
+                .filter(|other| {
+                    other.room_goal_check
+                        && other.task.conversation_id == conv
+                        && Some(other.task.task_id.as_str()) != current_id
+                        && !other.task.state.terminal()
+                })
+                .map(|other| other.task.task_id.clone())
+                .collect();
+            for tid in stale_checks {
+                self.cancel(&tid);
+            }
+        } else if actor.is_user() && action == "resume" {
+            if let Some(c) = caller {
+                self.enqueue_room_goal_check(&room_id, c.auth.clone());
+            }
+        }
 
         if let Some(finished_goal) = notify_finished {
             self.notify_main_bot_goal_finished(&room_id, &finished_goal, current_job);

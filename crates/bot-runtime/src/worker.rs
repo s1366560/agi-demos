@@ -684,11 +684,21 @@ impl Runtime {
                     .strip_prefix("room:")
                     .filter(|rid| a.has_pending_stagnation_review(rid))
                     .map(str::to_owned);
-                Ok(((a.events.len() != before).then_some(a.seq), review_room))
+                let goal_review_room = j
+                    .task
+                    .conversation_id
+                    .strip_prefix("room:")
+                    .filter(|rid| a.has_pending_goal_stagnation_review(rid))
+                    .map(str::to_owned);
+                Ok((
+                    (a.events.len() != before).then_some(a.seq),
+                    review_room,
+                    goal_review_room,
+                ))
             })
             .await;
         match committed {
-            Ok((revision, review_room)) => {
+            Ok((revision, review_room, goal_review_room)) => {
                 if let Some(revision) = revision {
                     self.notify.notify_one();
                     let _ = tokio::time::timeout(
@@ -699,6 +709,9 @@ impl Runtime {
                 }
                 if let Some(room_id) = review_room {
                     self.judge_room_stagnation(&c, &room_id).await;
+                }
+                if let Some(room_id) = goal_review_room {
+                    self.judge_room_goal_stagnation(&c, &room_id).await;
                 }
             }
             Err(error) if error != "stale lease" => {

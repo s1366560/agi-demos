@@ -1,0 +1,381 @@
+use super::*;
+
+#[tokio::test]
+async fn goal_stagnation_continue_verdict_recovers_from_transient_check_failures() {
+    let ports = Arc::new(GroupWorkPorts::default());
+    let (_dir, rt) = new_runtime(ports.clone());
+    let c = caller();
+    let admin = define_bot(&rt, &c, "Lead", false).await;
+    let room = create_room(&rt, &c, "TransientRoom", &admin.id, vec![admin.id.clone()]).await;
+    let room_conv = format!("room:{}", room.id);
+
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "draft".into(),
+            title: Some("Transient Goal".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "start".into(),
+            acceptance: Some("Finished".into()),
+            stages: Some(vec![BotGoalStage {
+                title: "Ship".into(),
+                acceptance: "Verified".into(),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
+
+    // User turn -> Check #1 transient error -> Check #2 transient error ->
+    // agent verdict inspects failed checks and chooses "continue" -> Check #3 completes goal!
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Kickoff", "verified": true, "verification": "ok"}
+    })));
+    ports.push_llm(Err("upstream rate limited".into()));
+    ports.push_llm(Err("temporary gateway timeout".into()));
+    ports.push_llm(Ok(json!({
+        "tool": "bot_goal_advance_verdict",
+        "arguments": {
+            "verdict": "continue",
+            "reason": "Both prior checks failed transiently; retry advancement without waiting for user."
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "room_action",
+            "text": "",
+            "room_action": {
+                "kind": "goal",
+                "op": "complete",
+                "summary": "Recovered after transient failure",
+                "evidence": "Check 3 succeeded"
+            }
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Completed", "verified": true, "verification": "done"}
+    })));
+
+    rt.send(&c, msg(&room_conv, "Start work")).await.unwrap();
+
+    wait_until(|| {
+        let rt = rt.clone();
+        let key = c.owner.clone();
+        let rid = room.id.clone();
+        Box::pin(async move {
+            let snap = rt.snapshot(&key, 0).await.unwrap();
+            snap.rooms
+                .iter()
+                .find(|r| r.id == rid)
+                .and_then(|r| r.goal.as_ref())
+                .is_some_and(|g| g.status == BotGoalStatus::Complete)
+        })
+    })
+    .await;
+
+    let review_prompt = ports
+        .seen_prompts
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|p| p["mode"] == "room_goal_stagnation_review")
+        .cloned()
+        .expect("must invoke structured room_goal_stagnation_review");
+    let checks = review_prompt["recent_checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 2);
+    assert!(checks.iter().all(|ch| ch["state"] == "failed"));
+
+    let snap = rt.snapshot(&c.owner, 0).await.unwrap();
+    assert!(snap.messages.iter().any(|m| {
+        m.conversation_id == room_conv
+            && m.kind == BotKind::Progress
+            && m.payload
+                .text
+                .starts_with("Goal advancement verdict (continue):")
+    }));
+
+    runner.abort();
+}
+
+#[tokio::test]
+async fn goal_stagnation_unavailable_verdict_does_not_mark_waiting_user() {
+    let ports = Arc::new(GroupWorkPorts::default());
+    let (_dir, rt) = new_runtime(ports.clone());
+    let c = caller();
+    let admin = define_bot(&rt, &c, "Lead", false).await;
+    let room = create_room(&rt, &c, "UnavailRoom", &admin.id, vec![admin.id.clone()]).await;
+    let room_conv = format!("room:{}", room.id);
+
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "draft".into(),
+            title: Some("Resilient Goal".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "start".into(),
+            acceptance: Some("Done".into()),
+            stages: Some(vec![BotGoalStage {
+                title: "Step 1".into(),
+                acceptance: "OK".into(),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
+
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Kickoff", "verified": true, "verification": "ok"}
+    })));
+    ports.push_llm(Err("transient 502 #1".into()));
+    ports.push_llm(Err("transient 502 #2".into()));
+    // Verdict review itself fails transiently -> must log unavailable verdict and NOT set waiting_user!
+    ports.push_llm(Err("verdict model temporarily unavailable".into()));
+
+    rt.send(&c, msg(&room_conv, "Begin")).await.unwrap();
+
+    wait_until(|| {
+        let rt = rt.clone();
+        let key = c.owner.clone();
+        let conv = room_conv.clone();
+        Box::pin(async move {
+            let snap = rt.snapshot(&key, 0).await.unwrap();
+            snap.messages.iter().any(|m| {
+                m.conversation_id == conv
+                    && m.kind == BotKind::Progress
+                    && m.payload
+                        .text
+                        .starts_with("Goal advancement verdict (unavailable):")
+            })
+        })
+    })
+    .await;
+
+    let snap = rt.snapshot(&c.owner, 0).await.unwrap();
+    let goal = snap
+        .rooms
+        .iter()
+        .find(|r| r.id == room.id)
+        .and_then(|r| r.goal.as_ref())
+        .unwrap();
+    assert!(
+        !goal.waiting_user,
+        "unavailable verdict must never unilaterally mark goal waiting_user"
+    );
+    assert_eq!(ports.llm_calls.load(Ordering::SeqCst), 4);
+
+    runner.abort();
+}
+
+#[tokio::test]
+async fn resuming_paused_idle_goal_enqueues_single_admin_check_without_duplicates() {
+    let ports = Arc::new(GroupWorkPorts::default());
+    let (_dir, rt) = new_runtime(ports.clone());
+    let c = caller();
+    let admin = define_bot(&rt, &c, "Lead", false).await;
+    let coder = define_bot(&rt, &c, "Coder", false).await;
+    let room = create_room(
+        &rt,
+        &c,
+        "ResumeRoom",
+        &admin.id,
+        vec![admin.id.clone(), coder.id.clone()],
+    )
+    .await;
+    let room_conv = format!("room:{}", room.id);
+
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "draft".into(),
+            title: Some("Resumable Goal".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "start".into(),
+            acceptance: Some("Done".into()),
+            stages: Some(vec![BotGoalStage {
+                title: "Phase 1".into(),
+                acceptance: "Ready".into(),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Part A: Pause while a member job is running; let it finish so the room is completely idle.
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
+    ports.hold_request("@Coder finish draft");
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Draft ready", "verified": true, "verification": "ok"}
+    })));
+    let coder_job = rt
+        .send(&c, msg(&room_conv, "@Coder finish draft"))
+        .await
+        .unwrap();
+    ports.wait_hold_entered().await;
+
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "pause".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    ports.hold_release.notify_waiters();
+    wait_until(|| {
+        let rt = rt.clone();
+        let key = c.owner.clone();
+        let tid = coder_job.task_id.clone();
+        Box::pin(async move {
+            let snap = rt.snapshot(&key, 0).await.unwrap();
+            snap.tasks
+                .iter()
+                .any(|t| t.task_id == tid && t.state == BotState::Completed)
+        })
+    })
+    .await;
+    // Room is now idle and goal is Paused. Resume MUST immediately enqueue an Admin check!
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "room_action",
+            "text": "",
+            "room_action": {"kind": "goal", "op": "pause"}
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Check ran after resume", "verified": true, "verification": "ok"}
+    })));
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "resume".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    wait_until(|| {
+        let rt = rt.clone();
+        let key = c.owner.clone();
+        let rid = room.id.clone();
+        Box::pin(async move {
+            let snap = rt.snapshot(&key, 0).await.unwrap();
+            snap.rooms
+                .iter()
+                .find(|r| r.id == rid)
+                .and_then(|r| r.goal.as_ref())
+                .is_some_and(|g| g.status == BotGoalStatus::Paused)
+        })
+    })
+    .await;
+
+    // Part B: While another room job is already running, resuming MUST NOT enqueue a duplicate check.
+    ports.hold_request("@Coder active task");
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Active done", "verified": true, "verification": "ok"}
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "room_action",
+            "text": "",
+            "room_action": {
+                "kind": "goal",
+                "op": "complete",
+                "summary": "Completed on post-active check",
+                "evidence": "Verified"
+            }
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Done", "verified": true, "verification": "ok"}
+    })));
+    rt.send(&c, msg(&room_conv, "@Coder active task"))
+        .await
+        .unwrap();
+    ports.wait_hold_entered().await;
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "resume".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let snap_mid = rt.snapshot(&c.owner, 0).await.unwrap();
+    let active_in_room = snap_mid
+        .tasks
+        .iter()
+        .filter(|t| t.conversation_id == room_conv && !t.state.terminal())
+        .count();
+    assert_eq!(
+        active_in_room, 1,
+        "resuming while a room job is active must not enqueue a duplicate Admin check"
+    );
+    ports.hold_release.notify_waiters();
+    wait_until(|| {
+        let rt = rt.clone();
+        let key = c.owner.clone();
+        let rid = room.id.clone();
+        Box::pin(async move {
+            let snap = rt.snapshot(&key, 0).await.unwrap();
+            snap.rooms
+                .iter()
+                .find(|r| r.id == rid)
+                .and_then(|r| r.goal.as_ref())
+                .is_some_and(|g| g.status == BotGoalStatus::Complete)
+        })
+    })
+    .await;
+
+    runner.abort();
+}

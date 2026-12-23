@@ -218,6 +218,8 @@ struct Account {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     room_goal_stagnant: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    room_goal_review: BTreeMap<String, group_work::RoomGoalReview>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     side_chat_counts: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     side_chat_seqs: BTreeMap<String, i64>,

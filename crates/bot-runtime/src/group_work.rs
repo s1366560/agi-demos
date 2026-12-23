@@ -4,7 +4,10 @@ use super::*;
 mod board;
 mod goal;
 mod goal_advance;
+mod goal_verdict;
 mod todos;
+
+pub(crate) use goal_verdict::RoomGoalReview;
 
 #[derive(Clone, Debug)]
 pub(crate) enum RoomActor {
@@ -305,7 +308,7 @@ impl Account {
             "goal" => {
                 let cmd = goal::parse_goal_action(ra, room_id.clone(), op)?;
                 let mutated = cmd.action != "show";
-                let current_goal = self.apply_room_goal(&actor, Some(j), &cmd)?;
+                let current_goal = self.apply_room_goal(&actor, Some(j), None, &cmd)?;
                 (json!({"goal": current_goal}), mutated)
             }
             _ => return Err("invalid room_action kind".into()),
@@ -364,13 +367,16 @@ impl Runtime {
         caller: &Caller,
         cmd: BotGroupGoalCommand,
     ) -> Result<Option<BotGroupGoal>> {
-        let goal = self
+        let (goal, rev) = self
             .store
             .update(&caller.owner, |a| {
-                a.apply_room_goal(&RoomActor::User, None, &cmd)
+                let g = a.apply_room_goal(&RoomActor::User, None, Some(caller), &cmd)?;
+                Ok((g, a.seq))
             })
             .await?;
         self.notify.notify_one();
+        let _ =
+            tokio::time::timeout(Duration::from_millis(200), self.ports.changed(caller, rev)).await;
         Ok(goal)
     }
 }

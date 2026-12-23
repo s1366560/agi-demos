@@ -20,6 +20,8 @@ mod sqlite;
 mod goal_advance;
 #[path = "group_work/goal_engine.rs"]
 mod goal_engine;
+#[path = "group_work/goal_verdict_and_resume.rs"]
+mod goal_verdict_and_resume;
 #[path = "group_work/review_fixes.rs"]
 mod review_fixes;
 #[path = "group_work/todos_board.rs"]
