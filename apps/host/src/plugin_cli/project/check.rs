@@ -13,11 +13,20 @@ const SCHEMA: &str = include_str!(concat!(
     "/../../schemas/agistack-plugin.schema.json"
 ));
 
+#[cfg(test)]
 pub(super) fn source(
     dir: &Path,
     strict: bool,
     enforce_version_parity: bool,
 ) -> Result<PluginManifestV2, String> {
+    source_with_contracts(dir, strict, enforce_version_parity).map(|(manifest, _)| manifest)
+}
+
+pub(super) fn source_with_contracts(
+    dir: &Path,
+    strict: bool,
+    enforce_version_parity: bool,
+) -> Result<(PluginManifestV2, agistack_runtime::CompatibilityContracts), String> {
     static VALIDATOR: LazyLock<Result<jsonschema::Validator, String>> = LazyLock::new(|| {
         let schema: Value = serde_json::from_str(SCHEMA).map_err(io)?;
         jsonschema::draft202012::new(&schema).map_err(io)
@@ -38,6 +47,7 @@ pub(super) fn source(
                 e.instance_path, e.schema_path
             )
         })?;
+    let contracts = agistack_runtime::CompatibilityContracts::from_manifest_value(&data)?;
     let manifest = agistack_plugins::parse_manifest_value(data)?.into_wasm_module();
     if !manifest.supports_portable_runtime() {
         return Err("standalone builds require a Schema 2.1+ source manifest".into());
@@ -63,7 +73,7 @@ pub(super) fn source(
     if enforce_version_parity {
         check_version_parity(dir, &manifest.version)?;
     }
-    Ok(manifest)
+    Ok((manifest, contracts))
 }
 
 fn check_version_parity(dir: &Path, manifest_version: &str) -> Result<(), String> {

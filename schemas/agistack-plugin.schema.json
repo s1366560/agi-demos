@@ -199,12 +199,41 @@
       "properties": {
         "host_api": {
           "type": ["string", "null"],
-          "description": "SemVer range required for AGI Stack Host API (e.g. '^2.0.0')."
+          "description": "SemVer range required for AGI Stack Host API (e.g. '^0.2.0')."
         },
         "platforms": {
           "type": "array",
           "items": { "type": "string" },
           "default": ["*"]
+        },
+        "service_contracts": {
+          "type": "object",
+          "description": "Independent SemVer ranges required for host service contracts (e.g. {\"bot\": \"^2.1.0\"}).",
+          "propertyNames": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "profiles": {
+          "type": "array",
+          "description": "Allowed host runtime profiles. Empty or omitted allows all profiles.",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["*", "desktop", "cloud", "headless", "acp"]
+          }
+        },
+        "required_capabilities": {
+          "type": "array",
+          "description": "Explicit host runtime capabilities required by this plugin (e.g. 'execution:process').",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9:._-]{0,127}$"
+          }
         }
       }
     },
