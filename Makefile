@@ -126,7 +126,7 @@ test-web:
 	pnpm --filter @agistack/web test
 
 test-desktop:
-	pnpm --filter @agistack/desktop test && node --test scripts/desktop-update-manifest.test.mjs scripts/desktop-stage-resources.test.mjs
+	pnpm --filter @agistack/desktop test && node --test scripts/desktop-update-manifest.test.mjs scripts/desktop-stage-resources.test.mjs scripts/desktop-verify-os-signature.test.mjs
 
 .PHONY: plugin-test-host plugin-test-web
 plugin-test-host:

@@ -94,9 +94,10 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
     channel: 'latest-arm64',
   });
   assert.equal('useMultipleRangeRequest' in winArm64Signed.publish, false);
+  assert.equal(winArm64Signed.forceCodeSigning, true);
   assert.deepEqual(winArm64Signed.win, { signtoolOptions: { publisherName: ['AGI Stack Inc.'] } });
 
-  // Windows arm64 unsigned must NOT set win.signtoolOptions.publisherName.
+  // Windows arm64 unsigned must NOT set win.signtoolOptions.publisherName or forceCodeSigning.
   const winArm64Unsigned = buildElectronBuilderOverride({
     releaseRepo: 'acme/agi-releases',
     platform: 'win32',
@@ -105,9 +106,10 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
     windowsPublisherName: 'AGI Stack Inc.',
   });
   assert.equal(winArm64Unsigned.publish.channel, 'latest-arm64');
+  assert.equal(winArm64Unsigned.forceCodeSigning, undefined);
   assert.equal(winArm64Unsigned.win, undefined);
 
-  // Windows x64 signed sets publisherName, must NOT set channel.
+  // Windows x64 signed sets publisherName and forceCodeSigning, must NOT set channel.
   const winX64Signed = buildElectronBuilderOverride({
     releaseRepo: 'acme/agi-releases',
     platform: 'win32',
@@ -116,9 +118,28 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
     windowsPublisherName: 'AGI Stack Inc.',
   });
   assert.equal(winX64Signed.publish.channel, undefined);
+  assert.equal(winX64Signed.forceCodeSigning, true);
   assert.deepEqual(winX64Signed.win, { signtoolOptions: { publisherName: ['AGI Stack Inc.'] } });
 
-  // macOS and Linux (x64 & arm64) must NOT set channel or win; linux/x64 pins literal x64 artifactName.
+  // macOS unsigned explicitly enables ad-hoc signing with timestamp=none and notarize=false
+  // so top-level _CodeSignature/CodeResources is sealed instead of skipped.
+  const macUnsigned = buildElectronBuilderOverride({
+    releaseRepo: 'acme/agi-releases',
+    platform: 'darwin',
+    arch: 'arm64',
+    osSigned: false,
+  });
+  assert.equal(macUnsigned.forceCodeSigning, undefined);
+  assert.deepEqual(macUnsigned.mac, {
+    identity: '-',
+    hardenedRuntime: false,
+    timestamp: 'none',
+    notarize: false,
+    strictVerify: true,
+  });
+  assert.deepEqual(macUnsigned.dmg, { sign: false });
+
+  // macOS and Linux (x64 & arm64) must NOT set channel or win; macOS signed enables forceCodeSigning + dmg.sign.
   for (const [platform, arch] of [
     ['darwin', 'arm64'],
     ['darwin', 'x64'],
@@ -134,9 +155,15 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
     });
     assert.equal(cfg.publish.channel, undefined, `${platform}/${arch} must not set publish.channel`);
     assert.equal(cfg.win, undefined, `${platform}/${arch} must not set win override`);
-    if (platform === 'linux' && arch === 'x64') {
+    if (platform === 'darwin') {
+      assert.equal(cfg.forceCodeSigning, true);
+      assert.deepEqual(cfg.mac, { strictVerify: true });
+      assert.deepEqual(cfg.dmg, { sign: true });
+    } else if (platform === 'linux' && arch === 'x64') {
+      assert.equal(cfg.forceCodeSigning, undefined);
       assert.deepEqual(cfg.linux, { artifactName: 'AGI-Stack-${version}-linux-x64.${ext}' });
     } else {
+      assert.equal(cfg.forceCodeSigning, undefined);
       assert.equal(cfg.linux, undefined, `${platform}/${arch} must not set linux override`);
     }
     assert.equal(cfg.publish.owner, 'acme');
@@ -183,6 +210,23 @@ test('buildElectronBuilderOverride merges cleanly with apps/desktop/electron-bui
     const merged = await getConfig(tmpDesktop, overrideRel, null);
     await validateConfiguration(merged, { isEnabled: false, add() {} });
 
+    if (platform === 'darwin') {
+      assert.deepEqual(merged.mac.target, ['dmg', 'zip']);
+      assert.equal(merged.dmg.writeUpdateInfo, false);
+      assert.equal(merged.mac.strictVerify, true);
+      if (osSigned) {
+        assert.equal(merged.forceCodeSigning, true);
+        assert.equal(merged.mac.hardenedRuntime, true);
+        assert.equal(merged.mac.identity, undefined);
+        assert.equal(merged.dmg.sign, true);
+      } else {
+        assert.equal(merged.mac.identity, '-');
+        assert.equal(merged.mac.hardenedRuntime, false);
+        assert.equal(merged.mac.timestamp, 'none');
+        assert.equal(merged.mac.notarize, false);
+        assert.equal(merged.dmg.sign, false);
+      }
+    }
     if (platform === 'linux') {
       assert.equal(merged.linux.executableName, 'agi-stack');
       assert.deepEqual(merged.linux.target, ['AppImage']);
