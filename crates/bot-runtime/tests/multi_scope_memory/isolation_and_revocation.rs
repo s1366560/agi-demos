@@ -546,3 +546,161 @@ async fn personal_memory_undo_add_and_edit_revoke_inflight_dm_turns() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn model_personal_memory_edit_and_forget_revoke_other_inflight_dm_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("model_revoke.sqlite");
+    let ports = Arc::new(MemoryTestPorts::default());
+    let rt = Runtime::new(sqlite::open(&db).unwrap(), ports.clone());
+    let c = caller();
+
+    let helper = rt
+        .define(
+            &c.owner,
+            BotDefinition {
+                name: "Helper".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let room = rt
+        .save_room(
+            &c,
+            BotRoom {
+                name: "SyncRoom".into(),
+                host_id: helper.id.clone(),
+                members: vec![helper.id.clone()],
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let dm_conv = format!("bot:{}", helper.id);
+    let room_conv = format!("room:{}", room.id);
+
+    let server = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
+
+    // Part A: Model memory_action(op="remember", memory_id=...) edit from a room turn
+    // revokes another in-flight personal DM turn that consumed the prior memory version,
+    // without cancelling the acting room turn.
+    let mem = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: helper.id.clone(),
+                action: BotMemoryAction::Add,
+                text: Some("Prefer YAML config".into()),
+                scope: Some(BotMemoryScope::Bot),
+                scope_id: Some(helper.id.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    ports.hold_request("dm-uses-old-version");
+    let inflight_dm_edit = rt
+        .send(&c, msg(&dm_conv, "dm-uses-old-version"))
+        .await
+        .unwrap();
+    ports.wait_hold_entered().await;
+
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "memory_action",
+            "text": "",
+            "memory_action": {
+                "op": "remember",
+                "scope": "bot",
+                "scope_id": helper.id,
+                "memory_id": mem.id,
+                "text": "Prefer TOML config"
+            }
+        }
+    })));
+    ports.push_llm(answer_ok("Updated personal memory to TOML"));
+    let acting_edit = rt
+        .send(&c, msg(&room_conv, "@Helper update your config preference"))
+        .await
+        .unwrap();
+    let edit_actor_done = wait_task_terminal(&rt, &c.owner, &acting_edit.task_id).await;
+    assert_eq!(
+        edit_actor_done.state,
+        BotState::Completed,
+        "Acting turn performing personal memory edit must not cancel itself"
+    );
+    assert_eq!(
+        rt.memories(&c.owner, &helper.id)
+            .await
+            .unwrap()
+            .iter()
+            .find(|m| m.id == mem.id)
+            .map(|m| m.text.as_str()),
+        Some("Prefer TOML config")
+    );
+    ports.push_llm(answer_ok("Stale DM response"));
+    ports.hold_release.notify_waiters();
+    let revoked_dm_edit = wait_task_terminal(&rt, &c.owner, &inflight_dm_edit.task_id).await;
+    assert_eq!(
+        revoked_dm_edit.state,
+        BotState::Cancelled,
+        "Model personal memory edit must cancel other in-flight DM turns that consumed the superseded memory"
+    );
+
+    // Part B: Model memory_action(op="forget") from a room turn revokes another in-flight
+    // personal DM turn that consumed the deleted memory without cancelling the acting turn.
+    ports.hold_request("dm-uses-deleted-memory");
+    let inflight_dm_forget = rt
+        .send(&c, msg(&dm_conv, "dm-uses-deleted-memory"))
+        .await
+        .unwrap();
+    ports.wait_hold_entered().await;
+
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "memory_action",
+            "text": "",
+            "memory_action": {
+                "op": "forget",
+                "scope": "bot",
+                "scope_id": helper.id,
+                "memory_id": mem.id
+            }
+        }
+    })));
+    ports.push_llm(answer_ok("Forgot personal config preference"));
+    let acting_forget = rt
+        .send(&c, msg(&room_conv, "@Helper forget your config preference"))
+        .await
+        .unwrap();
+    let forget_actor_done = wait_task_terminal(&rt, &c.owner, &acting_forget.task_id).await;
+    assert_eq!(
+        forget_actor_done.state,
+        BotState::Completed,
+        "Acting turn performing personal memory forget must not cancel itself"
+    );
+    assert!(
+        rt.memories(&c.owner, &helper.id)
+            .await
+            .unwrap()
+            .iter()
+            .all(|m| m.id != mem.id),
+        "forgotten personal memory must be removed"
+    );
+    ports.push_llm(answer_ok("Stale DM response after forget"));
+    ports.hold_release.notify_waiters();
+    let revoked_dm_forget = wait_task_terminal(&rt, &c.owner, &inflight_dm_forget.task_id).await;
+    assert_eq!(
+        revoked_dm_forget.state,
+        BotState::Cancelled,
+        "Model personal memory forget must cancel other in-flight DM turns that consumed the deleted memory"
+    );
+
+    server.abort();
+}

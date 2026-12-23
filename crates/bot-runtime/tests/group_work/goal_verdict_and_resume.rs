@@ -641,3 +641,119 @@ async fn main_bot_cross_room_goal_start_and_resume_schedule_idle_target_room_adm
 
     runner.abort();
 }
+
+#[tokio::test]
+async fn cross_room_main_bot_revise_on_waiting_goal_schedules_admin_check() {
+    let ports = Arc::new(GroupWorkPorts::default());
+    let (_dir, rt) = new_runtime(ports.clone());
+    let c = caller();
+    let chief = define_bot(&rt, &c, "Chief", true).await;
+    let lead = define_bot(&rt, &c, "Lead", false).await;
+    let room = create_room(&rt, &c, "ReviseTarget", &lead.id, vec![lead.id.clone()]).await;
+    let chief_dm = format!("bot:{}", chief.id);
+
+    // Start goal via user, then let the scheduled Admin check return [PASS] so the goal enters waiting_user.
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "[PASS]", "verified": true, "verification": "waiting"}
+    })));
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "draft".into(),
+            title: Some("Revise Target".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    rt.mutate_room_goal(
+        &c,
+        BotGroupGoalCommand {
+            room_id: room.id.clone(),
+            action: "start".into(),
+            acceptance: Some("Ready".into()),
+            stages: Some(vec![BotGoalStage {
+                title: "Verify".into(),
+                acceptance: "Done".into(),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
+    wait_until(|| {
+        let rt = rt.clone();
+        let key = c.owner.clone();
+        let rid = room.id.clone();
+        Box::pin(async move {
+            let snap = rt.snapshot(&key, 0).await.unwrap();
+            snap.rooms
+                .iter()
+                .find(|r| r.id == rid)
+                .and_then(|r| r.goal.as_ref())
+                .is_some_and(|g| g.waiting_user)
+        })
+    })
+    .await;
+
+    // Outside Main Bot revises the waiting_user active goal from DM -> once Chief finishes,
+    // idle target room automatically schedules Lead's check and completes the goal.
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "room_action",
+            "text": "",
+            "room_action": {
+                "kind": "goal",
+                "op": "revise",
+                "room_id": room.id,
+                "constraints": ["Use revised spec v2"]
+            }
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Revised goal constraints", "verified": true, "verification": "ok"}
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "room_action",
+            "text": "",
+            "room_action": {
+                "kind": "goal",
+                "op": "complete",
+                "summary": "Completed after cross-room revise",
+                "evidence": "Spec v2 verified"
+            }
+        }
+    })));
+    ports.push_llm(Ok(json!({
+        "arguments": {"action": "answer", "text": "Done", "verified": true, "verification": "ok"}
+    })));
+
+    let dm_revise = rt
+        .send(&c, msg(&chief_dm, "Revise ReviseTarget goal constraints"))
+        .await
+        .unwrap();
+    wait_task(&rt, &c.owner, &dm_revise.task_id, BotState::Completed).await;
+    wait_until(|| {
+        let rt = rt.clone();
+        let key = c.owner.clone();
+        let rid = room.id.clone();
+        Box::pin(async move {
+            let snap = rt.snapshot(&key, 0).await.unwrap();
+            snap.rooms
+                .iter()
+                .find(|r| r.id == rid)
+                .and_then(|r| r.goal.as_ref())
+                .is_some_and(|g| g.status == BotGoalStatus::Complete)
+        })
+    })
+    .await;
+
+    runner.abort();
+}

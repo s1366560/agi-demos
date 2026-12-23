@@ -309,8 +309,10 @@ impl Account {
                 let cmd = goal::parse_goal_action(ra, room_id.clone(), op)?;
                 let mutated = cmd.action != "show";
                 let current_goal = self.apply_room_goal(&actor, Some(j), None, &cmd)?;
-                if matches!(cmd.action.as_str(), "draft" | "start" | "resume")
-                    && j.task.conversation_id != format!("room:{room_id}")
+                if matches!(
+                    cmd.action.as_str(),
+                    "draft" | "start" | "resume" | "revise" | "pass" | "rework"
+                ) && j.task.conversation_id != format!("room:{room_id}")
                     && !j.cross_room_goal_rooms.contains(&room_id)
                 {
                     j.cross_room_goal_rooms.push(room_id.clone());

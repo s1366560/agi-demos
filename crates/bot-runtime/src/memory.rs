@@ -191,6 +191,16 @@ impl Account {
     }
 
     fn revoke_memory(&mut self, bot_id: &str, memory_id: &str, version: u32) {
+        self.revoke_memory_excluding(bot_id, memory_id, version, None);
+    }
+
+    pub(super) fn revoke_memory_excluding(
+        &mut self,
+        bot_id: &str,
+        memory_id: &str,
+        version: u32,
+        exclude_task_id: Option<&str>,
+    ) {
         let cutoff = self.tick();
         self.memories.entry(bot_id.into()).or_default().cutoff = cutoff;
         self.missions.remove(&bot(bot_id));
@@ -201,6 +211,9 @@ impl Account {
             .jobs
             .values()
             .filter(|j| {
+                if exclude_task_id == Some(j.task.task_id.as_str()) {
+                    return false;
+                }
                 let source = j
                     .task
                     .memory_receipt

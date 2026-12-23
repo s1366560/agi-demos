@@ -709,10 +709,16 @@ impl Account {
         }
         if actor.is_user() {
             if let Some(c) = caller {
-                if action == "draft" {
-                    self.enqueue_room_goal_draft_plan(&room_id, c.auth.clone());
-                } else if matches!(action, "start" | "resume") {
-                    self.enqueue_room_goal_check(&room_id, c.auth.clone());
+                match result.as_ref().map(|g| g.status) {
+                    Some(BotGoalStatus::Drafting) if matches!(action, "draft" | "revise") => {
+                        self.enqueue_room_goal_draft_plan(&room_id, c.auth.clone());
+                    }
+                    Some(BotGoalStatus::Active)
+                        if matches!(action, "start" | "resume" | "revise" | "pass" | "rework") =>
+                    {
+                        self.enqueue_room_goal_check(&room_id, c.auth.clone());
+                    }
+                    _ => {}
                 }
             }
         }

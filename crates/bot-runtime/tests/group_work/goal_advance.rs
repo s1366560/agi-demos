@@ -206,38 +206,8 @@ async fn group_goal_rejects_empty_evidence_auto_advances_on_idle_and_sets_waitin
         "[PASS] on Admin check #1 must immediately set waiting_user without scheduling check #2"
     );
 
-    // Goal edit (revise) clears waiting_user and removes GoalWaiting from inbox.
-    let revised = rt
-        .mutate_room_goal(
-            &c,
-            BotGroupGoalCommand {
-                room_id: room.id.clone(),
-                action: "revise".into(),
-                constraints: Some(vec!["Follow option A".into()]),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(!revised.waiting_user);
-    let snap = rt.snapshot(&c.owner, 0).await.unwrap();
-    assert!(!snap
-        .inbox
-        .unwrap()
-        .items
-        .iter()
-        .any(|i| i.kind == BotInboxKind::GoalWaiting));
-
-    // Check #1 passes stage 1 (goal mutation resets stagnant), Check #2 completes stage 2 -> notifies Main Bot!
-    ports.push_llm(Ok(json!({
-        "arguments": {
-            "action": "answer",
-            "text": "Stage 1 ready",
-            "verified": true,
-            "verification": "ready"
-        }
-    })));
+    // Goal edit (revise) clears waiting_user, removes GoalWaiting from inbox, and immediately
+    // schedules Admin advancement (Check #1 passes stage 1, Check #2 completes stage 2 -> notifies Main Bot!).
     ports.push_llm(Ok(json!({
         "arguments": {
             "action": "room_action",
@@ -278,9 +248,27 @@ async fn group_goal_rejects_empty_evidence_auto_advances_on_idle_and_sets_waitin
         }
     })));
 
-    rt.send(&c, msg(&room_conv, "@Coder finish build"))
+    let revised = rt
+        .mutate_room_goal(
+            &c,
+            BotGroupGoalCommand {
+                room_id: room.id.clone(),
+                action: "revise".into(),
+                constraints: Some(vec!["Follow option A".into()]),
+                ..Default::default()
+            },
+        )
         .await
+        .unwrap()
         .unwrap();
+    assert!(!revised.waiting_user);
+    let snap = rt.snapshot(&c.owner, 0).await.unwrap();
+    assert!(!snap
+        .inbox
+        .unwrap()
+        .items
+        .iter()
+        .any(|i| i.kind == BotInboxKind::GoalWaiting));
 
     wait_until(|| {
         let rt = rt.clone();

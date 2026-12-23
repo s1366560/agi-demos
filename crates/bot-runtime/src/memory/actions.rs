@@ -16,6 +16,14 @@ struct RememberInput<'a> {
     topic: Option<String>,
 }
 
+struct ForgetInput<'a> {
+    scope: BotMemoryScope,
+    scope_id: &'a str,
+    memory_id: Option<String>,
+    text: Option<String>,
+    query: Option<String>,
+}
+
 fn opt_str_field(obj: &Value, key: &str, max_chars: usize) -> Result<Option<String>> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -381,7 +389,17 @@ impl Account {
                     &scope_id,
                     true,
                 )?;
-                self.ma_forget(&actor, scope, &scope_id, memory_id, text, query)?
+                self.ma_forget(
+                    j,
+                    &actor,
+                    ForgetInput {
+                        scope,
+                        scope_id: &scope_id,
+                        memory_id,
+                        text,
+                        query,
+                    },
+                )?
             }
             "recall" => {
                 self.check_memory_action_access(
@@ -419,7 +437,7 @@ impl Account {
 
     fn ma_remember(
         &mut self,
-        j: &Job,
+        j: &mut Job,
         actor: &BotDefinition,
         input: RememberInput<'_>,
     ) -> Result<(Value, bool)> {
@@ -445,7 +463,7 @@ impl Account {
             if target_id == MANUAL {
                 return Err("edit the manual note in Bot settings".into());
             }
-            let (before_text, updated_id, updated_ver) = {
+            let (before_text, updated_id, prev_ver, updated_ver) = {
                 let book = self.book_mut(scope, scope_id);
                 let pos = book
                     .entries
@@ -464,6 +482,7 @@ impl Account {
                 }
                 let entry = &mut book.entries[pos];
                 let old_text = entry.text.clone();
+                let prev_ver = entry.version;
                 entry.version = entry
                     .version
                     .checked_add(1)
@@ -474,7 +493,7 @@ impl Account {
                 }
                 entry.author = Some(actor_ref.clone());
                 entry.updated_at = now();
-                (old_text, entry.id.clone(), entry.version)
+                (old_text, entry.id.clone(), prev_ver, entry.version)
             };
             self.record_memory_journal(MemoryJournalRecord {
                 scope,
@@ -485,6 +504,19 @@ impl Account {
                 after: Some(text),
                 actor: &actor_ref,
             })?;
+            if scope == BotMemoryScope::Bot {
+                self.revoke_memory_excluding(
+                    scope_id,
+                    &updated_id,
+                    prev_ver,
+                    Some(&j.task.task_id),
+                );
+                if j.task.bot_id == scope_id && j.task.conversation_id == bot(scope_id) {
+                    if let Some(pins) = j.memory_pins.as_mut() {
+                        pins.insert(updated_id.clone(), updated_ver);
+                    }
+                }
+            }
             return Ok((
                 json!({"id": updated_id, "version": updated_ver, "scope": scope, "scope_id": scope_id, "op": "edit"}),
                 true,
@@ -549,13 +581,17 @@ impl Account {
 
     fn ma_forget(
         &mut self,
+        j: &mut Job,
         actor: &BotDefinition,
-        scope: BotMemoryScope,
-        scope_id: &str,
-        memory_id: Option<String>,
-        text: Option<String>,
-        query: Option<String>,
+        input: ForgetInput<'_>,
     ) -> Result<(Value, bool)> {
+        let ForgetInput {
+            scope,
+            scope_id,
+            memory_id,
+            text,
+            query,
+        } = input;
         if memory_id.as_deref() == Some(MANUAL) {
             return Err("edit the manual note in Bot settings".into());
         }
@@ -612,10 +648,20 @@ impl Account {
             after: None,
             actor: &actor_ref,
         })?;
-        // For Private Bot own-scope forget, advance cutoff for future turns without cancelling `j`.
-        if scope == BotMemoryScope::Bot && actor.private == Some(true) && scope_id == actor.id {
-            let cutoff = self.tick();
-            self.memories.entry(actor.id.clone()).or_default().cutoff = cutoff;
+        // Personal Bot forget revokes other in-flight DM turns that consumed the deleted memory
+        // without cancelling the acting job `j`; Group & Team scopes remain non-cancelling.
+        if scope == BotMemoryScope::Bot {
+            self.revoke_memory_excluding(
+                scope_id,
+                &removed.id,
+                removed.version,
+                Some(&j.task.task_id),
+            );
+            if j.task.bot_id == scope_id && j.task.conversation_id == bot(scope_id) {
+                if let Some(pins) = j.memory_pins.as_mut() {
+                    pins.remove(&removed.id);
+                }
+            }
         }
         Ok((
             json!({"id": removed.id, "scope": scope, "scope_id": scope_id, "deleted": true}),
