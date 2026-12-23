@@ -234,14 +234,14 @@ flowchart LR
   - `signer_key_id`: 实际验签通过的发布者 key_id
   - `release_tag`: GitHub Release 标签 `<id>@<version>`
 
-#### 3) 绑定源 SHA 的发布计划（`market/release-plan.json`）
+#### 3) 内容寻址的发布计划（`market/release-plan.json`）
 
-由 Release PR 事务式写入，作为 Phase C 发布状态机的唯一输入：
+由 Release PR 事务式写入，作为 Phase C 发布状态机的唯一输入。**严格遵循 `AGENTS.md` 的可执行校验原则**：计划的有效性由可执行的输入指纹、清单一致性和受信发布基线实时重算决定，绝不将 git SHA 作为跳过可执行校验的静态证据；`base_source_sha` 仅作为并发协调与重复规划去重的游标元数据：
 
 - `schema_version`: `1`
-- `plan_id`: 确定性标识（基于 `base_source_sha` 与规范化计划摘要）
-- `base_source_sha`: 规划所基于的 `main` 源提交 SHA
-- `plan_sha256`: 规范化计划内容（不含动态时间戳）的 SHA-256
+- `plan_id`: 内容寻址的确定性标识（基于规范化计划内容摘要 `plan_sha256` 前缀）
+- `base_source_sha`: 规划发起时的 `main` 提交 SHA（并发协调与幂等去重游标，非静态放行证据）
+- `plan_sha256`: 规范化计划内容（仅包含插件动作、版本分配、输入指纹、消费 changeset 摘要，不含动态时间戳与 commit SHA）的 SHA-256
 - `consumed_changesets`: 本次消费的 changeset 文件名与内容 SHA-256 列表
 - `items[]`: 按 `plugin_id` 字典序排列，每项包含 `action`（`publish` | `reuse`）、`from_version`、`to_version`、`bump_source`（`changeset` | `transitive` | `initial` | `revert` | `none`）、`prerelease`（boolean）、`input_digest`、`expected_checksums_sha256`（可选，在本地/CI 预构建验证后填充）、`trigger_reasons[]`、`dependency_checks[]`。
 
@@ -306,10 +306,10 @@ stateDiagram-v2
 1. **无强推（Zero Force-Push）分支策略**：
    - 每次生成新 Release PR 时创建独立单调分支 `release/plugins/<short-base-sha>-<seq>`（常规 `git push`，绝不使用 `--force` / `--force-with-lease`）。
    - 若已存在旧的未合并 Release PR 且 `main` 新增了影响插件的提交或新 changeset：关闭旧 Release PR（附指向新 PR 的说明），基于最新 `main` 创建新 Release PR。
-2. **并发计划重校验（主线漂移防护 & Merge Queue 兼容）**：
-   - Release PR 上的 `verify-release-plan` 检查会拉取最新 `origin/main` 与在线受信发布状态：
-     - 若 `main` 领先于 `plan.base_source_sha` 且中间提交触及任一插件输入图或 `.changesets/` -> 返回 `STALE_PLAN_REPLAN_REQUIRED`，阻断合入，防止合并过时计划。
-     - 若外部 GitHub Releases 出现计划外新版本 -> 返回 `PUBLISHED_VERSION_DRIFT_REPLAN_REQUIRED`，阻断合入并要求重算。
+2. **并发计划重校验（基于可执行内容重算，兼顾主线漂移防护与 Merge Queue）**：
+   - Release PR 上的 `verify-release-plan` 检查不以静态 `base_source_sha` 比对替代可执行校验，而是直接在当前合并树（`merge(main, release-pr)`）与在线受信发布基线上**重新执行确定性规划计算**：
+     - 核对所有插件的当前 `input_digest`、三层清单版本、`Cargo.lock`、依赖约束以及未消费 `.changesets/` 是否与 `market/release-plan.json` 中内容寻址的 `plan_sha256` 一致；若并发合入的 `main` 提交改变了任一插件的输入或新增了 changeset，实时重算结果与 `plan_sha256` 不一致 -> 返回 `STALE_PLAN_REPLAN_REQUIRED`，阻断合入并要求重算（若 `main` 仅合入了与插件完全无关的文档提交，则可执行内容校验保持通过，不产生无意义的 SHA 误阻断）。
+     - 若外部 GitHub Releases 出现计划外新版本 -> 实时基线核验发现目标版本冲突 -> 返回 `PUBLISHED_VERSION_DRIFT_REPLAN_REQUIRED`，阻断合入并要求重算。
    - 当仓库后续经用户批准启用 GitHub Merge Queue 后，只需在同一工作流增加 `merge_group:` 触发器即可无缝适配入队复检，无需重构状态机。
 3. **All-or-Nothing 预检门禁**：
    - `VERIFY_ALL` 阶段必须在**任何一次** `gh release create` 执行前完成全部变更包的编译、签名、验签、已有资产 `--same-payload-as` 检查以及全部复用包的受信核验。
