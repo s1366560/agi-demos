@@ -41,12 +41,24 @@ test('resolvePluginGraph matches exact real-repo wasm32 and native MCP workspace
   const inv = loadWorkspaceInventory(REPO_ROOT);
   const graph = resolvePluginGraph(REPO_ROOT, inv);
 
-  // Verify exact blast radius for shared crates measured during audit
-  const abiImpact = affectedPluginsForFiles(graph, ['crates/plugin-abi/src/manifest.rs']);
-  assert.equal(abiImpact.size, 22);
-  assert.equal(abiImpact.has('agistack.browser'), false);
-  assert.equal(abiImpact.has('agistack.lsp'), false);
-  assert.equal(abiImpact.has('agistack.agent-runtime'), true);
+  // Verify exact blast radius for shared crates measured during audit:
+  // 1) Guest SDK/transport code affects only the 22 wasm_module plugins (not native MCP browser/lsp)
+  const sdkImpact = affectedPluginsForFiles(graph, ['crates/plugin-sdk/src/lib.rs']);
+  assert.equal(sdkImpact.size, 22);
+  assert.equal(sdkImpact.has('agistack.browser'), false);
+  assert.equal(sdkImpact.has('agistack.lsp'), false);
+  assert.equal(sdkImpact.has('agistack.agent-runtime'), true);
+
+  // 2) Manifest serialization (PluginManifestV2 -> agistack-plugin.json) affects ALL 28 packages including browser & lsp
+  const manifestImpact = affectedPluginsForFiles(graph, ['crates/plugin-abi/src/manifest.rs']);
+  assert.equal(manifestImpact.size, 28);
+  assert.equal(manifestImpact.has('agistack.browser'), true);
+  assert.equal(manifestImpact.has('agistack.lsp'), true);
+  assert.equal(manifestImpact.has('agistack.agent-runtime'), true);
+  const manifestSubImpact = affectedPluginsForFiles(graph, ['crates/plugin-abi/src/manifest/execution.rs']);
+  assert.equal(manifestSubImpact.size, 28);
+  assert.equal(manifestSubImpact.has('agistack.browser'), true);
+  assert.equal(manifestSubImpact.has('agistack.lsp'), true);
 
   const bundlerImpact = affectedPluginsForFiles(graph, ['packages/plugin-bundler/src/index.mjs']);
   assert.equal(bundlerImpact.size, 18);
