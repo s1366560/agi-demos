@@ -271,6 +271,9 @@ pub(crate) async fn stream(
         }
         _ => return Err(StatusCode::UNAUTHORIZED),
     };
+    if let Some(resp) = crate::governance::enforce_tenant_active(&state, &caller).await {
+        return Ok(resp);
+    }
     let patterns = parse_query_topic_patterns(query.topics.as_deref(), query.topic.as_deref())
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     let generation = state

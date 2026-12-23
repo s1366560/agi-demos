@@ -184,6 +184,11 @@ pub async fn dispatch_plugin_ws(
                     .into_response();
             }
         }
+        if matched.info.auth != RouteAuthMode::Public {
+            if let Some(resp) = crate::governance::enforce_tenant_active(&state, &principal).await {
+                return resp;
+            }
+        }
         let Ok(binding) = state
             .kernel
             .events()
@@ -273,6 +278,12 @@ pub async fn dispatch_plugin_ws(
                 Json(json!({ "error": "forbidden", "detail": reason })),
             )
                 .into_response();
+        }
+    }
+
+    if matched.auth != RouteAuthMode::Public {
+        if let Some(resp) = crate::governance::enforce_tenant_active(&state, &principal).await {
+            return resp;
         }
     }
 
@@ -474,6 +485,29 @@ async fn dispatch_plugin_route_inner(
         }
     }
 
+    if crate::governance::requires_cloud_platform_superadmin(
+        state.require_auth,
+        &plugin_id,
+        &method_str,
+        &relative_path,
+    ) && !principal.is_platform_superadmin()
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "message": "global cloud-sandbox provider configuration requires platform superadmin"
+            })),
+        )
+            .into_response();
+    }
+
+    if matched.info.auth != RouteAuthMode::Public {
+        if let Some(resp) = crate::governance::enforce_tenant_active(&state, &principal).await {
+            return resp;
+        }
+    }
+
     // The first match determined authentication. Admit the authenticated
     // principal before reading the body and resolve again inside its binding.
     let Ok(binding) = state
@@ -522,6 +556,27 @@ async fn dispatch_plugin_route_inner(
         ActivationResolution::Active(session) if unchanged => session,
         _ => return StatusCode::CONFLICT.into_response(),
     };
+    let mut turn_lease: Option<crate::governance::TurnReservationLease> = None;
+    if state.require_auth
+        && matched.info.auth != RouteAuthMode::Public
+        && crate::governance::is_turn_admission_route(&plugin_id, &method_str, &relative_path)
+    {
+        if let Some(ref guard) = state.governance_guard {
+            let idem = format!("turn_{}", uuid::Uuid::new_v4().simple());
+            match guard
+                .reserve_concurrent_turn(&principal.tenant_id, &relative_path, &idem)
+                .await
+            {
+                Ok(res_id) => {
+                    turn_lease = Some(crate::governance::TurnReservationLease::new(
+                        Arc::clone(guard),
+                        res_id,
+                    ));
+                }
+                Err(denial) => return crate::governance::denial_to_response(denial),
+            }
+        }
+    }
     let mut header_map = BTreeMap::new();
     for (k, v) in &headers {
         if let Ok(val) = v.to_str() {
@@ -583,6 +638,9 @@ async fn dispatch_plugin_route_inner(
             agistack_runtime::RouteResponseMode::DuplexWs => false,
         };
         if !valid {
+            if let Some(lease) = turn_lease.take() {
+                lease.release().await;
+            }
             return (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({"error":"plugin response mode mismatch"})),
@@ -608,11 +666,20 @@ async fn dispatch_plugin_route_inner(
         }
     }
     let body = match resp.body {
-        agistack_runtime::PluginHttpBody::Bytes(bytes) => Body::from(bytes),
-        agistack_runtime::PluginHttpBody::Stream(stream) => Body::from_stream(stream.map(|r| {
-            r.map(axum::body::Bytes::from)
-                .map_err(std::io::Error::other)
-        })),
+        agistack_runtime::PluginHttpBody::Bytes(bytes) => {
+            if let Some(lease) = turn_lease.take() {
+                lease.release().await;
+            }
+            Body::from(bytes)
+        }
+        agistack_runtime::PluginHttpBody::Stream(stream) => {
+            let held_lease = turn_lease.take();
+            Body::from_stream(stream.map(move |r| {
+                let _hold = &held_lease;
+                r.map(axum::body::Bytes::from)
+                    .map_err(std::io::Error::other)
+            }))
+        }
     };
     builder
         .body(body)

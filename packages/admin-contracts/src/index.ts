@@ -1,4 +1,5 @@
 export type { AdminApiKeyDto } from './generated/AdminApiKeyDto';
+export type { AdminApiKeyStatus } from './generated/AdminApiKeyStatus';
 export type { AdminLoginRequest } from './generated/AdminLoginRequest';
 export type { AdminLoginResponse } from './generated/AdminLoginResponse';
 export type { AdminLogoutResponse } from './generated/AdminLogoutResponse';

@@ -91,6 +91,9 @@ pub async fn ws_handler(
                 .into_response();
         }
     };
+    if let Some(resp) = crate::governance::enforce_tenant_active(&state, &principal).await {
+        return resp;
+    }
     ws.on_upgrade(move |socket| {
         handle_socket_with_ping_interval(
             socket,

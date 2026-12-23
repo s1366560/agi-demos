@@ -308,6 +308,9 @@ async fn auth_guard(
         )
             .into_response();
     };
+    if let Some(resp) = crate::governance::enforce_tenant_active(&state, &principal).await {
+        return resp;
+    }
     request.extensions_mut().insert(principal);
     next.run(request).await
 }

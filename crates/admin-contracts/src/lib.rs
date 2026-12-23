@@ -80,4 +80,42 @@ mod tests {
         assert_eq!(decoded, item);
         assert_eq!(decoded.support, QuotaMeteringSupport::Unsupported);
     }
+
+    #[test]
+    fn api_key_status_derivation_matches_identity_expiry_boundary() {
+        let now = 1_750_000_000_000_i64;
+        assert_eq!(
+            AdminApiKeyStatus::derive(None, None, now),
+            AdminApiKeyStatus::Active
+        );
+        assert!(AdminApiKeyStatus::Active.is_active());
+        assert_eq!(
+            AdminApiKeyStatus::derive(Some(now + 1), None, now),
+            AdminApiKeyStatus::Active
+        );
+        assert_eq!(
+            AdminApiKeyStatus::derive(Some(now), None, now),
+            AdminApiKeyStatus::Expired
+        );
+        assert!(!AdminApiKeyStatus::Expired.is_active());
+        assert_eq!(
+            AdminApiKeyStatus::derive(Some(now - 60_000), None, now),
+            AdminApiKeyStatus::Expired
+        );
+        assert_eq!(
+            AdminApiKeyStatus::derive(None, Some(now - 10), now),
+            AdminApiKeyStatus::Revoked
+        );
+        assert_eq!(
+            AdminApiKeyStatus::derive(Some(now - 60_000), Some(now - 10), now),
+            AdminApiKeyStatus::Revoked
+        );
+        for st in [
+            AdminApiKeyStatus::Active,
+            AdminApiKeyStatus::Expired,
+            AdminApiKeyStatus::Revoked,
+        ] {
+            assert_eq!(AdminApiKeyStatus::parse(st.as_str()), Some(st));
+        }
+    }
 }

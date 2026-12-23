@@ -291,6 +291,10 @@ pub async fn stream_events(
         }
     };
 
+    if let Some(resp) = crate::governance::enforce_tenant_active(&state, &principal).await {
+        return resp;
+    }
+
     let ui_only = uri.path() == "/api/v1/ui/stream";
     if ui_only {
         if query.topics.as_deref() != Some("host.ui.changed") || query.topic.is_some() {

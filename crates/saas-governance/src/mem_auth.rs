@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use agistack_admin_contracts::{
-    AdminApiKeyDto, AdminMembershipDto, AdminSessionSummaryDto, AdminTenantDto, AdminTenantStatus,
-    AdminUserDto, ClusterIsolationMode, PlatformRoleDto, TenantClusterBindingDto,
+    AdminApiKeyDto, AdminApiKeyStatus, AdminMembershipDto, AdminSessionSummaryDto, AdminTenantDto,
+    AdminTenantStatus, AdminUserDto, ClusterIsolationMode, PlatformRoleDto,
+    TenantClusterBindingDto,
 };
-use agistack_vault_auth::{hash_password, verify_password, TenantRole};
+use agistack_vault_auth::verify_password;
 use async_trait::async_trait;
 use uuid::Uuid;
 
@@ -15,7 +16,7 @@ use crate::auth_store::{PlatformAuthStore, PlatformRoleBinding, VerifiedIdentity
 use crate::error::{now_ms, GovernanceError, GovernanceResult};
 
 #[derive(Clone)]
-struct MemTenant {
+pub(crate) struct MemTenant {
     id: String,
     name: String,
     tier: String,
@@ -26,36 +27,36 @@ struct MemTenant {
 }
 
 #[derive(Clone)]
-struct MemUser {
-    id: String,
-    email: String,
-    display_name: String,
-    password_hash: String,
-    is_active: bool,
-    created_at_ms: i64,
+pub(crate) struct MemUser {
+    pub(crate) id: String,
+    pub(crate) email: String,
+    pub(crate) display_name: String,
+    pub(crate) password_hash: String,
+    pub(crate) is_active: bool,
+    pub(crate) created_at_ms: i64,
 }
 
 #[derive(Clone)]
-enum MemPlatformRoleState {
+pub(crate) enum MemPlatformRoleState {
     Active(PlatformRoleBinding),
     Revoked,
 }
 
 #[derive(Default)]
-struct MemAuthState {
-    tenants: BTreeMap<String, MemTenant>,
-    users: BTreeMap<String, MemUser>,
-    memberships: BTreeMap<(String, String), (String, i64)>,
-    api_keys: BTreeMap<String, AdminApiKeyDto>,
-    sessions: BTreeMap<String, AdminSessionSummaryDto>,
-    platform_roles: BTreeMap<String, MemPlatformRoleState>,
-    cluster_bindings: BTreeMap<String, TenantClusterBindingDto>,
+pub(crate) struct MemAuthState {
+    pub(crate) tenants: BTreeMap<String, MemTenant>,
+    pub(crate) users: BTreeMap<String, MemUser>,
+    pub(crate) memberships: BTreeMap<(String, String), (String, i64)>,
+    pub(crate) api_keys: BTreeMap<String, AdminApiKeyDto>,
+    pub(crate) sessions: BTreeMap<String, AdminSessionSummaryDto>,
+    pub(crate) platform_roles: BTreeMap<String, MemPlatformRoleState>,
+    pub(crate) cluster_bindings: BTreeMap<String, TenantClusterBindingDto>,
 }
 
 /// Thread-safe in-memory [`PlatformAuthStore`] for isolated unit, E2E, and synthetic tests.
 #[derive(Clone, Default)]
 pub struct InMemoryPlatformAuthStore {
-    state: Arc<RwLock<MemAuthState>>,
+    pub(crate) state: Arc<RwLock<MemAuthState>>,
 }
 
 impl InMemoryPlatformAuthStore {
@@ -70,11 +71,15 @@ impl InMemoryPlatformAuthStore {
     }
 
     fn build_tenant_dto(g: &MemAuthState, t: &MemTenant) -> AdminTenantDto {
+        let now = now_ms();
         let member_count = g.memberships.keys().filter(|(tid, _)| tid == &t.id).count() as u64;
         let active_api_key_count = g
             .api_keys
             .values()
-            .filter(|k| k.tenant_id == t.id && k.revoked_at_ms.is_none())
+            .filter(|k| {
+                k.tenant_id == t.id
+                    && AdminApiKeyStatus::derive(k.expires_at_ms, k.revoked_at_ms, now).is_active()
+            })
             .count() as u64;
         AdminTenantDto {
             id: t.id.clone(),
@@ -91,7 +96,7 @@ impl InMemoryPlatformAuthStore {
         }
     }
 
-    fn build_user_dto(g: &MemAuthState, u: &MemUser) -> AdminUserDto {
+    pub(crate) fn build_user_dto(g: &MemAuthState, u: &MemUser) -> AdminUserDto {
         let memberships: Vec<AdminMembershipDto> = g
             .memberships
             .iter()
@@ -263,19 +268,26 @@ impl PlatformAuthStore for InMemoryPlatformAuthStore {
         _token_hash: &str,
         expires_at_ms: i64,
     ) -> GovernanceResult<AdminSessionSummaryDto> {
-        let dto = AdminSessionSummaryDto {
-            session_id: format!("asess_{}", Uuid::new_v4().simple()),
-            user_id: user_id.to_string(),
-            tenant_id: tenant_id.to_string(),
-            created_at_ms: now_ms(),
-            expires_at_ms,
-            revoked_at_ms: None,
-            active: true,
-        };
         let mut guard = self
             .state
             .write()
             .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
+        if !guard.tenants.contains_key(tenant_id) {
+            return Err(GovernanceError::NotFound(format!("tenant '{tenant_id}'")));
+        }
+        if !guard.users.contains_key(user_id) {
+            return Err(GovernanceError::NotFound(format!("user '{user_id}'")));
+        }
+        let now = now_ms();
+        let dto = AdminSessionSummaryDto {
+            session_id: format!("asess_{}", Uuid::new_v4().simple()),
+            user_id: user_id.to_string(),
+            tenant_id: tenant_id.to_string(),
+            created_at_ms: now,
+            expires_at_ms,
+            revoked_at_ms: None,
+            active: expires_at_ms > now,
+        };
         guard.sessions.insert(dto.session_id.clone(), dto.clone());
         Ok(dto)
     }
@@ -499,23 +511,7 @@ impl PlatformAuthStore for InMemoryPlatformAuthStore {
     }
 
     async fn list_users(&self, tenant_filter: Option<&str>) -> GovernanceResult<Vec<AdminUserDto>> {
-        let guard = self
-            .state
-            .read()
-            .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        let mut out = Vec::new();
-        for user in guard.users.values() {
-            if let Some(tid) = tenant_filter {
-                if !guard
-                    .memberships
-                    .contains_key(&(tid.to_string(), user.id.clone()))
-                {
-                    continue;
-                }
-            }
-            out.push(Self::build_user_dto(&guard, user));
-        }
-        Ok(out)
+        self.mem_list_users(tenant_filter)
     }
 
     async fn create_user(
@@ -526,45 +522,7 @@ impl PlatformAuthStore for InMemoryPlatformAuthStore {
         tenant_id: &str,
         role: &str,
     ) -> GovernanceResult<AdminUserDto> {
-        let email_norm = email.trim().to_ascii_lowercase();
-        if !email_norm.contains('@') || password.trim().len() < 8 {
-            return Err(GovernanceError::Validation(
-                "valid email and password (>= 8 non-whitespace chars) are required".into(),
-            ));
-        }
-        let parsed_role = TenantRole::parse(role)
-            .ok_or_else(|| GovernanceError::Validation(format!("invalid role '{role}'")))?;
-        let hash = hash_password(password)
-            .map_err(|e| GovernanceError::Storage(format!("hash password: {e}")))?;
-
-        let mut guard = self
-            .state
-            .write()
-            .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        if !guard.tenants.contains_key(tenant_id) {
-            return Err(GovernanceError::NotFound(format!("tenant '{tenant_id}'")));
-        }
-        if guard.users.values().any(|u| u.email == email_norm) {
-            return Err(GovernanceError::Conflict(format!(
-                "user with email '{email_norm}' already exists"
-            )));
-        }
-        let now = now_ms();
-        let uid = format!("usr_{}", Uuid::new_v4().simple());
-        let u = MemUser {
-            id: uid.clone(),
-            email: email_norm,
-            display_name: display_name.trim().to_string(),
-            password_hash: hash,
-            is_active: true,
-            created_at_ms: now,
-        };
-        guard.users.insert(uid.clone(), u.clone());
-        guard.memberships.insert(
-            (tenant_id.to_string(), uid),
-            (parsed_role.as_str().to_string(), now),
-        );
-        Ok(Self::build_user_dto(&guard, &u))
+        self.mem_create_user(email, display_name, password, tenant_id, role)
     }
 
     async fn update_user(
@@ -573,61 +531,11 @@ impl PlatformAuthStore for InMemoryPlatformAuthStore {
         display_name: Option<&str>,
         is_active: Option<bool>,
     ) -> GovernanceResult<AdminUserDto> {
-        let mut guard = self
-            .state
-            .write()
-            .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        let mut deactivated = false;
-        let updated = {
-            let u = guard
-                .users
-                .get_mut(user_id)
-                .ok_or_else(|| GovernanceError::NotFound(format!("user '{user_id}'")))?;
-            if let Some(dn) = display_name.map(str::trim).filter(|s| !s.is_empty()) {
-                u.display_name = dn.to_string();
-            }
-            if let Some(active) = is_active {
-                if u.is_active && !active {
-                    deactivated = true;
-                }
-                u.is_active = active;
-            }
-            u.clone()
-        };
-        if deactivated {
-            let now = now_ms();
-            for s in guard.sessions.values_mut() {
-                if s.user_id == user_id && s.revoked_at_ms.is_none() {
-                    s.revoked_at_ms = Some(now);
-                    s.active = false;
-                }
-            }
-        }
-        Ok(Self::build_user_dto(&guard, &updated))
+        self.mem_update_user(user_id, display_name, is_active)
     }
 
     async fn list_memberships(&self, tenant_id: &str) -> GovernanceResult<Vec<AdminMembershipDto>> {
-        let guard = self
-            .state
-            .read()
-            .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        let mut out = Vec::new();
-        for ((tid, uid), (role, created_at_ms)) in &guard.memberships {
-            if tid != tenant_id {
-                continue;
-            }
-            if let Some(u) = guard.users.get(uid) {
-                out.push(AdminMembershipDto {
-                    tenant_id: tid.clone(),
-                    user_id: uid.clone(),
-                    email: u.email.clone(),
-                    display_name: u.display_name.clone(),
-                    role: role.clone(),
-                    created_at_ms: *created_at_ms,
-                });
-            }
-        }
-        Ok(out)
+        self.mem_list_memberships(tenant_id)
     }
 
     async fn assign_membership(
@@ -636,95 +544,26 @@ impl PlatformAuthStore for InMemoryPlatformAuthStore {
         user_id: &str,
         role: &str,
     ) -> GovernanceResult<AdminMembershipDto> {
-        let parsed = TenantRole::parse(role)
-            .ok_or_else(|| GovernanceError::Validation(format!("invalid role '{role}'")))?;
-        let mut guard = self
-            .state
-            .write()
-            .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        if !guard.tenants.contains_key(tenant_id) {
-            return Err(GovernanceError::NotFound(format!("tenant '{tenant_id}'")));
-        }
-        let user = guard
-            .users
-            .get(user_id)
-            .cloned()
-            .ok_or_else(|| GovernanceError::NotFound(format!("user '{user_id}'")))?;
-        let now = now_ms();
-        guard.memberships.insert(
-            (tenant_id.to_string(), user_id.to_string()),
-            (parsed.as_str().to_string(), now),
-        );
-        Ok(AdminMembershipDto {
-            tenant_id: tenant_id.to_string(),
-            user_id: user_id.to_string(),
-            email: user.email,
-            display_name: user.display_name,
-            role: parsed.as_str().to_string(),
-            created_at_ms: now,
-        })
+        self.mem_assign_membership(tenant_id, user_id, role)
     }
 
     async fn remove_membership(&self, tenant_id: &str, user_id: &str) -> GovernanceResult<bool> {
-        let mut guard = self
-            .state
-            .write()
-            .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        let removed = guard
-            .memberships
-            .remove(&(tenant_id.to_string(), user_id.to_string()))
-            .is_some();
-        if removed {
-            let now = now_ms();
-            for s in guard.sessions.values_mut() {
-                if s.user_id == user_id && s.tenant_id == tenant_id && s.revoked_at_ms.is_none() {
-                    s.revoked_at_ms = Some(now);
-                    s.active = false;
-                }
-            }
-        }
-        Ok(removed)
+        self.mem_remove_membership(tenant_id, user_id)
     }
 
     async fn list_api_keys(&self, tenant_id: &str) -> GovernanceResult<Vec<AdminApiKeyDto>> {
-        let guard = self
-            .state
-            .read()
-            .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        Ok(guard
-            .api_keys
-            .values()
-            .filter(|k| k.tenant_id == tenant_id)
-            .cloned()
-            .collect())
+        self.mem_list_api_keys(tenant_id)
     }
 
     async fn revoke_api_key(&self, tenant_id: &str, key_id: &str) -> GovernanceResult<bool> {
-        let mut guard = self
-            .state
-            .write()
-            .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        if let Some(k) = guard.api_keys.get_mut(key_id) {
-            if k.tenant_id == tenant_id && k.revoked_at_ms.is_none() {
-                k.revoked_at_ms = Some(now_ms());
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.mem_revoke_api_key(tenant_id, key_id)
     }
 
     async fn get_platform_role(
         &self,
         user_id: &str,
     ) -> GovernanceResult<Option<PlatformRoleBinding>> {
-        let guard = self
-            .state
-            .read()
-            .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        Ok(match guard.platform_roles.get(user_id) {
-            Some(MemPlatformRoleState::Active(b)) => Some(b.clone()),
-            _ => None,
-        })
+        self.mem_get_platform_role(user_id)
     }
 
     async fn set_platform_role(
@@ -734,54 +573,10 @@ impl PlatformAuthStore for InMemoryPlatformAuthStore {
         allowed_namespaces: Vec<String>,
         granted_by: &str,
     ) -> GovernanceResult<PlatformRoleBinding> {
-        let mut guard = self
-            .state
-            .write()
-            .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        if !guard.users.contains_key(user_id) {
-            return Err(GovernanceError::NotFound(format!("user '{user_id}'")));
-        }
-        let binding = PlatformRoleBinding {
-            user_id: user_id.to_string(),
-            role,
-            allowed_namespaces,
-            granted_by: granted_by.to_string(),
-            granted_at_ms: now_ms(),
-        };
-        guard.platform_roles.insert(
-            user_id.to_string(),
-            MemPlatformRoleState::Active(binding.clone()),
-        );
-        Ok(binding)
+        self.mem_set_platform_role(user_id, role, allowed_namespaces, granted_by)
     }
 
     async fn revoke_platform_role(&self, user_id: &str) -> GovernanceResult<bool> {
-        let mut guard = self
-            .state
-            .write()
-            .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        match guard.platform_roles.get(user_id) {
-            Some(MemPlatformRoleState::Active(_)) => {
-                guard
-                    .platform_roles
-                    .insert(user_id.to_string(), MemPlatformRoleState::Revoked);
-                Ok(true)
-            }
-            Some(MemPlatformRoleState::Revoked) => Ok(false),
-            None => {
-                let is_legacy_super = guard
-                    .memberships
-                    .iter()
-                    .any(|((_, uid), (role, _))| uid == user_id && role == "superadmin");
-                if is_legacy_super {
-                    guard
-                        .platform_roles
-                        .insert(user_id.to_string(), MemPlatformRoleState::Revoked);
-                    Ok(true)
-                } else {
-                    Ok(false)
-                }
-            }
-        }
+        self.mem_revoke_platform_role(user_id)
     }
 }

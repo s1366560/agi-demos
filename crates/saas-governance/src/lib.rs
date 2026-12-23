@@ -7,6 +7,9 @@ pub mod confirm;
 pub mod error;
 pub mod external_resources;
 pub mod mem_auth;
+mod mem_auth_users;
+#[cfg(test)]
+mod p3_parity_tests;
 pub mod pg_audit;
 pub mod pg_auth;
 mod pg_auth_users;

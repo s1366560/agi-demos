@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use agistack_admin_contracts::{AdminApiKeyDto, AdminMembershipDto, AdminUserDto, PlatformRoleDto};
+use agistack_admin_contracts::{
+    AdminApiKeyDto, AdminApiKeyStatus, AdminMembershipDto, AdminUserDto, PlatformRoleDto,
+};
 use agistack_vault_auth::{hash_password, TenantRole};
 use sqlx::Row;
 use uuid::Uuid;
@@ -278,8 +280,9 @@ impl PgPlatformAuthStore {
         &self,
         tenant_id: &str,
     ) -> GovernanceResult<Vec<AdminApiKeyDto>> {
+        let now = now_ms();
         let rows = sqlx::query(
-            "SELECT id, tenant_id, user_id, name, key_prefix, role, token_kind, device_id, created_at_ms, revoked_at_ms \
+            "SELECT id, tenant_id, user_id, name, key_prefix, role, token_kind, device_id, created_at_ms, expires_at_ms, revoked_at_ms \
              FROM api_keys WHERE tenant_id = $1 ORDER BY created_at_ms DESC",
         )
         .bind(tenant_id)
@@ -288,18 +291,26 @@ impl PgPlatformAuthStore {
         .map_err(|e| pg_err("list api keys", e))?;
         Ok(rows
             .into_iter()
-            .map(|r| AdminApiKeyDto {
-                id: r.get("id"),
-                tenant_id: r.get("tenant_id"),
-                user_id: r.get("user_id"),
-                name: r.get("name"),
-                key_prefix: r.get("key_prefix"),
-                role: r.get("role"),
-                token_kind: r.get("token_kind"),
-                device_id: r.get("device_id"),
-                created_at_ms: r.get("created_at_ms"),
-                last_used_at_ms: None,
-                revoked_at_ms: r.get("revoked_at_ms"),
+            .map(|r| {
+                let expires_at_ms: Option<i64> = r.get("expires_at_ms");
+                let revoked_at_ms: Option<i64> = r.get("revoked_at_ms");
+                let status = AdminApiKeyStatus::derive(expires_at_ms, revoked_at_ms, now);
+                AdminApiKeyDto {
+                    id: r.get("id"),
+                    tenant_id: r.get("tenant_id"),
+                    user_id: r.get("user_id"),
+                    name: r.get("name"),
+                    key_prefix: r.get("key_prefix"),
+                    role: r.get("role"),
+                    token_kind: r.get("token_kind"),
+                    device_id: r.get("device_id"),
+                    created_at_ms: r.get("created_at_ms"),
+                    last_used_at_ms: None,
+                    expires_at_ms,
+                    revoked_at_ms,
+                    active: status.is_active(),
+                    status,
+                }
             })
             .collect())
     }

@@ -37,12 +37,7 @@ pub(crate) fn rolling_30d_window_bounds(now_ms: i64) -> (i64, i64) {
 }
 
 fn pg_err(ctx: &str, err: sqlx::Error) -> GovernanceError {
-    if let sqlx::Error::Database(ref db_err) = err {
-        if db_err.code().as_deref() == Some("23505") {
-            return GovernanceError::Conflict(format!("{ctx}: duplicate record"));
-        }
-    }
-    GovernanceError::Storage(format!("{ctx}: {err}"))
+    crate::error::map_pg_err(ctx, err)
 }
 
 /// PostgreSQL-backed authoritative [`QuotaLedger`] with transactional `FOR UPDATE` locking.

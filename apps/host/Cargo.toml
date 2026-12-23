@@ -25,9 +25,11 @@ agistack-deliverables-contracts = { path = "../../plugins/agistack.deliverables/
 agistack-dev-workspace-contracts = { path = "../../plugins/agistack.dev-workspace/contracts", features = ["in-host"] }
 agistack-agent-runtime-contracts = { path = "../../plugins/agistack.agent-runtime/contracts", features = ["in-host"] }
 sha2.workspace = true
+agistack-admin-contracts = { path = "../../crates/admin-contracts" }
 agistack-api = { path = "../../crates/api" }
 agistack-contracts = { path = "../../crates/contracts", features = ["core-conversions"] }
 agistack-core = { path = "../../crates/core" }
+agistack-saas-governance = { path = "../../crates/saas-governance" }
 agistack-orchestration-contracts = { path = "../../plugins/agistack.orchestration/contracts", features = ["services"] }
 agistack-plan-todo-contracts = { path = "../../plugins/agistack.plan-todo/contracts" }
 agistack-workflows-contracts = { path = "../../plugins/agistack.workflows/contracts", features = ["services"] }

@@ -211,6 +211,8 @@ pub struct ApiState {
     /// When true (multi-replica Cloud mode), emits deterministic `det-{version}-{digest}`
     /// plugin generation tokens across pods instead of process-local `{BOOT}-{seq}`.
     pub deterministic_plugin_generations: bool,
+    /// Optional authoritative SaaS tenant suspension and concurrency quota guard.
+    pub governance_guard: Option<Arc<dyn crate::governance::TenantGovernanceGuard>>,
 }
 
 fn ephemeral_csprng_secret() -> Vec<u8> {
@@ -264,7 +266,16 @@ impl ApiState {
             require_plugin_bootstrap_ready: false,
             metrics: Arc::new(HostMetrics::new()),
             deterministic_plugin_generations: false,
+            governance_guard: None,
         }
+    }
+
+    pub fn with_governance_guard(
+        mut self,
+        guard: Arc<dyn crate::governance::TenantGovernanceGuard>,
+    ) -> Self {
+        self.governance_guard = Some(guard);
+        self
     }
 
     pub fn with_shutdown_token(mut self, shutdown: ShutdownSignal) -> Self {
