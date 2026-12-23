@@ -3,8 +3,12 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { detectChanges } from './change-detector.mjs';
+import { loadChangesets } from './changesets.mjs';
 import { affectedPluginsForFiles, resolvePluginGraph } from './dependency-graph.mjs';
+import { createSyntheticWorkspace } from './fixtures.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
+import { buildReleasePlan } from './version-planner.mjs';
 
 test('resolvePluginGraph resolves inherited { workspace = true } paths and features from [workspace.dependencies]', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'gov-ws-deps-'));
@@ -88,4 +92,66 @@ test('resolvePluginGraph resolves inherited { workspace = true } paths and featu
   const node3 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
   assert.notEqual(node3.contentDigest, node2.contentDigest);
   assert.notEqual(node3.inputDigest, node2.inputDigest);
+});
+
+test('supplied MCP binaries under programs/<os>-<arch>/ affect digests, changed-file impact, and release planning', (t) => {
+  const fx = createSyntheticWorkspace(t);
+  const binRel = 'plugins/agistack.lsp/programs/linux-x86_64/agistack-lsp-mcp';
+  const binAbs = path.join(fx.root, binRel);
+  mkdirSync(path.dirname(binAbs), { recursive: true });
+  writeFileSync(binAbs, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x01, 0x80]));
+
+  const inv1 = loadWorkspaceInventory(fx.root);
+  const graph1 = resolvePluginGraph(fx.root, inv1);
+  const baseline = fx.buildBaseline();
+  const lspNode1 = graph1.nodes.get('agistack.lsp');
+
+  assert.equal(affectedPluginsForFiles(graph1, [binRel]).has('agistack.lsp'), true);
+  assert.equal(affectedPluginsForFiles(graph1, [binRel]).has('agistack.agent-runtime'), false);
+
+  // Mutate the supplied binary bytes without touching Rust source
+  writeFileSync(binAbs, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x81]));
+  const inv2 = loadWorkspaceInventory(fx.root);
+  const graph2 = resolvePluginGraph(fx.root, inv2);
+  const lspNode2 = graph2.nodes.get('agistack.lsp');
+
+  assert.notEqual(lspNode2.contentDigest, lspNode1.contentDigest);
+  assert.notEqual(lspNode2.inputDigest, lspNode1.inputDigest);
+
+  // Without a changeset, direct supplied-binary change is detected (never silently REUSE_PUBLISHED)
+  const emptyChangesets = loadChangesets(fx.root, inv2);
+  const detNoCs = detectChanges({
+    inventory: inv2,
+    graph: graph2,
+    baseline,
+    changesets: emptyChangesets,
+  });
+  assert.notEqual(detNoCs.get('agistack.lsp').verdict, 'REUSE_PUBLISHED');
+
+  // With a patch changeset, planner schedules a clean release bump 0.3.6 -> 0.3.7
+  fx.writeChangeset('lsp-program-bin.json', {
+    schema_version: 1,
+    id: 'lsp-program-bin',
+    summary: 'Update supplied Linux LSP MCP binary',
+    changes: [{ plugin_id: 'agistack.lsp', bump: 'patch' }],
+  });
+  const changesets = loadChangesets(fx.root, inv2);
+  const detections = detectChanges({
+    inventory: inv2,
+    graph: graph2,
+    baseline,
+    changesets,
+  });
+  const plan = buildReleasePlan({
+    inventory: inv2,
+    graph: graph2,
+    baseline,
+    detections,
+    changesets,
+    mode: 'plan',
+  });
+  assert.equal(plan.status, 'READY');
+  const lspItem = plan.items.find((i) => i.plugin_id === 'agistack.lsp');
+  assert.equal(lspItem.action, 'publish');
+  assert.equal(lspItem.to_version, '0.3.7');
 });
