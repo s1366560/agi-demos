@@ -282,6 +282,8 @@ pub trait QuotaLedger: Send + Sync {
     async fn count_active_reservations_all(&self) -> GovernanceResult<u64>;
 }
 
+pub(crate) const THIRTY_DAYS_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
 #[derive(Default)]
 struct MemQuotaState {
     policies: BTreeMap<String, TenantQuotaPolicyDto>,
@@ -290,7 +292,26 @@ struct MemQuotaState {
     ledger: Vec<UsageLedgerEventDto>,
     idempotency_to_event: BTreeMap<String, UsageLedgerEventDto>,
     counters: BTreeMap<String, AuthoritativeCounters>,
-    monthly_token_signed_totals: BTreeMap<String, i128>,
+}
+
+impl MemQuotaState {
+    /// Returns authoritative counters for `tenant_id` at `now`, combining any injected
+    /// synthetic baseline with the signed rolling 30-day sum of recorded token ledger events.
+    fn effective_counters_at(&self, tenant_id: &str, now: i64) -> AuthoritativeCounters {
+        let mut counters = self.counters.get(tenant_id).cloned().unwrap_or_default();
+        let window_start = now.saturating_sub(THIRTY_DAYS_MS);
+        let mut signed_total = i128::from(counters.monthly_model_tokens);
+        for ev in &self.ledger {
+            if ev.tenant_id == tenant_id
+                && ev.dimension == QuotaDimension::MonthlyModelTokens
+                && ev.recorded_at_ms >= window_start
+            {
+                signed_total = signed_total.saturating_add(i128::from(ev.delta));
+            }
+        }
+        counters.monthly_model_tokens = signed_total.clamp(0, i128::from(u64::MAX)) as u64;
+        counters
+    }
 }
 
 /// Thread-safe in-memory [`QuotaLedger`] with strict mutex serialization for deterministic tests
@@ -307,10 +328,6 @@ impl InMemoryQuotaLedger {
 
     pub fn set_counters(&self, tenant_id: &str, counters: AuthoritativeCounters) {
         if let Ok(mut guard) = self.state.lock() {
-            guard.monthly_token_signed_totals.insert(
-                tenant_id.to_string(),
-                i128::from(counters.monthly_model_tokens),
-            );
             guard.counters.insert(tenant_id.to_string(), counters);
         }
     }
@@ -434,11 +451,7 @@ impl QuotaLedger for InMemoryQuotaLedger {
             .get(&input.tenant_id)
             .cloned()
             .unwrap_or_else(|| Self::default_policy(&input.tenant_id));
-        let counters = guard
-            .counters
-            .get(&input.tenant_id)
-            .cloned()
-            .unwrap_or_default();
+        let counters = guard.effective_counters_at(&input.tenant_id, now);
 
         let active_reserved: u64 = guard
             .reservations
@@ -601,16 +614,6 @@ impl QuotaLedger for InMemoryQuotaLedger {
             idempotency_key: input.idempotency_key.clone(),
             recorded_at_ms: now_ms(),
         };
-        if input.dimension == QuotaDimension::MonthlyModelTokens {
-            let state = &mut *guard;
-            let entry = state.counters.entry(input.tenant_id.clone()).or_default();
-            let signed = state
-                .monthly_token_signed_totals
-                .entry(input.tenant_id)
-                .or_insert_with(|| i128::from(entry.monthly_model_tokens));
-            *signed = signed.saturating_add(i128::from(input.delta));
-            entry.monthly_model_tokens = (*signed).clamp(0, i128::from(u64::MAX)) as u64;
-        }
         guard
             .idempotency_to_event
             .insert(input.idempotency_key, dto.clone());
@@ -649,7 +652,7 @@ impl QuotaLedger for InMemoryQuotaLedger {
             .get(tenant_id)
             .cloned()
             .unwrap_or_else(|| Self::default_policy(tenant_id));
-        let counters = guard.counters.get(tenant_id).cloned().unwrap_or_default();
+        let counters = guard.effective_counters_at(tenant_id, now);
         let mut active_reserved: BTreeMap<QuotaDimension, u64> = BTreeMap::new();
         for res in guard.reservations.values() {
             if res.tenant_id == tenant_id

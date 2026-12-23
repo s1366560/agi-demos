@@ -18,7 +18,7 @@ use crate::quota::{
     RecordUsageInput, ReserveOutcome, ReserveQuotaInput, DEFAULT_RESERVATION_TTL_MS,
 };
 
-pub(crate) const THIRTY_DAYS_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+pub(crate) use crate::quota::THIRTY_DAYS_MS;
 pub(crate) const HOUR_MS: i64 = 60 * 60 * 1000;
 
 /// Returns `(window_start_ms, full_buckets_start_ms)` for a rolling 30-day window ending at `now_ms`.
