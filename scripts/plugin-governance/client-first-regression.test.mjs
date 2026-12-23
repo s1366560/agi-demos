@@ -15,7 +15,7 @@ import {
 import { buildSnapshotBaseline, loadBaseline } from './baseline.mjs';
 import { detectChanges } from './change-detector.mjs';
 import { loadChangesets } from './changesets.mjs';
-import { DESKTOP_REQUIRED_PLATFORMS } from './client-readiness.mjs';
+import { DESKTOP_REQUIRED_PLATFORMS, verifyClientReleaseReadiness } from './client-readiness.mjs';
 import { auditPluginContractChange } from './contract-audit.mjs';
 import { resolvePluginGraph } from './dependency-graph.mjs';
 import { createSyntheticWorkspace, TRUSTED_KEY_ID } from './fixtures.mjs';
@@ -573,4 +573,40 @@ test('C6/C7 regression: shared multi-plugin changesets defer atomically and defe
   assert.deepEqual(v2Base.packages['agistack.bot'].service_contracts, { bot: '^2.0.0' });
   assert.equal(v2Base.packages['agistack.bot'].contract_fingerprint, `sha256:${'b'.repeat(64)}`);
   assert.deepEqual(v2Base.packages['agistack.bot'].required_capabilities, ['execution:process']);
+
+  // Mix-and-match attack: transplanting a validly signed 0.3.0 host-contracts.json + .sig
+  // onto a 0.2.0 Client release MUST fail closed with BLOCK_CLIENT_SIGNATURE_INVALID.
+  const gpuClient = makeSignedDesktopRelease({
+    version: '0.3.0',
+    botContracts: ['2.1.0', '2.0.0'],
+    capabilities: ['execution:process', 'desktop:gpu-accel'],
+  });
+  const sharedKeys = { ...oldClient.trustedKeys, ...gpuClient.trustedKeys };
+  const mixedRelease = {
+    ...oldClient.release,
+    assets: {
+      ...oldClient.release.assets,
+      'host-contracts.json': gpuClient.release.assets['host-contracts.json'],
+      'host-contracts.json.sig': gpuClient.release.assets['host-contracts.json.sig'],
+    },
+  };
+  const mixedCheck = verifyClientReleaseReadiness({
+    release: mixedRelease,
+    trustedKeys: sharedKeys,
+    requiredChannel: 'stable',
+    requiredCapabilities: ['desktop:gpu-accel'],
+  });
+  assert.equal(mixedCheck.ready, false);
+  assert.equal(mixedCheck.code, 'BLOCK_CLIENT_SIGNATURE_INVALID');
+
+  // Even when release.version is omitted, manifests and host-contracts.json must agree on version.
+  const versionlessMixed = { ...mixedRelease, version: undefined };
+  const versionlessCheck = verifyClientReleaseReadiness({
+    release: versionlessMixed,
+    trustedKeys: sharedKeys,
+    requiredChannel: 'stable',
+    requiredCapabilities: ['desktop:gpu-accel'],
+  });
+  assert.equal(versionlessCheck.ready, false);
+  assert.equal(versionlessCheck.code, 'BLOCK_CLIENT_SIGNATURE_INVALID');
 });

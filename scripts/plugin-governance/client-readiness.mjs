@@ -172,6 +172,9 @@ export function verifyClientReleaseReadiness({
   //    plus actual installer presence & SHA256SUMS.txt binding for all 6 platforms.
   const verifiedPlatforms = new Set();
   const missingInstallers = [];
+  let verifiedVersion = typeof release.version === 'string' && release.version.trim()
+    ? release.version.trim()
+    : null;
   try {
     for (const name of UNIFIED_MANIFEST_NAMES) {
       const payloadBuf = toUtf8Buffer(assets[name]);
@@ -180,11 +183,20 @@ export function verifyClientReleaseReadiness({
         : toUtf8Buffer(assets[`${name}.sig`])?.toString('utf8');
       verifyDetachedEd25519(payloadBuf, sigRaw, trustedKeys);
       const parsed = parseManifestYaml(payloadBuf.toString('utf8'));
-      if (release.version && parsed.version !== release.version) {
+      if (typeof parsed.version !== 'string' || !parsed.version.trim()) {
         return {
           ready: false,
           code: 'BLOCK_CLIENT_SIGNATURE_INVALID',
-          message: `Manifest ${name} version '${parsed.version}' mismatches release version '${release.version}'`,
+          message: `Manifest ${name} is missing a valid version`,
+        };
+      }
+      if (verifiedVersion === null) {
+        verifiedVersion = parsed.version.trim();
+      } else if (parsed.version.trim() !== verifiedVersion) {
+        return {
+          ready: false,
+          code: 'BLOCK_CLIENT_SIGNATURE_INVALID',
+          message: `Manifest ${name} version '${parsed.version}' mismatches release version '${verifiedVersion}'`,
         };
       }
       const presentFiles = [];
@@ -225,7 +237,8 @@ export function verifyClientReleaseReadiness({
     };
   }
 
-  // 7) Parse signed host-contracts.json and verify contract satisfaction.
+  // 7) Parse signed host-contracts.json, bind it to the verified release/manifest version,
+  //    and verify contract satisfaction.
   let hostContracts;
   try {
     hostContracts = JSON.parse(toUtf8Buffer(assets['host-contracts.json']).toString('utf8'));
@@ -234,6 +247,32 @@ export function verifyClientReleaseReadiness({
       ready: false,
       code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
       message: `Invalid host-contracts.json payload: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (typeof hostContracts?.host_version !== 'string' || hostContracts.host_version.trim() !== verifiedVersion) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_SIGNATURE_INVALID',
+      message: `Signed host-contracts.json host_version '${String(hostContracts?.host_version ?? 'missing')}' mismatches verified release version '${String(verifiedVersion)}'`,
+    };
+  }
+  if (
+    hostContracts?.client_version !== undefined
+    && hostContracts.client_version !== null
+    && String(hostContracts.client_version).trim() !== verifiedVersion
+  ) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_SIGNATURE_INVALID',
+      message: `Signed host-contracts.json client_version '${String(hostContracts.client_version)}' mismatches verified release version '${String(verifiedVersion)}'`,
+    };
+  }
+  if (requiredChannel === 'stable' && (hostContracts.channel === 'beta' || isPrerelease(verifiedVersion))) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_CHANNEL_MISMATCH',
+      message: `Prerelease/beta Client '${verifiedVersion}' cannot unlock stable plugin publication`,
     };
   }
 
