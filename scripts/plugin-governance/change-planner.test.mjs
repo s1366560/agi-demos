@@ -460,3 +460,36 @@ test('digestless DSH baseline with payloadProbe and no changedFilesImpact invoke
   assert.equal(agent.to_version, '0.3.14');
   assert.equal(plan.items.find((i) => i.plugin_id === 'agistack.bot').action, 'reuse');
 });
+
+test('schema version upgrade (2.1 -> 2.2) elevates both patch and prerelease target_level to at least minor', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13' });
+  const baseline = fx.buildBaseline();
+
+  // Upgrade schema_version from 2.1 -> 2.2 and request prerelease with default target_level ('patch')
+  fx.write('plugins/agistack.agent-runtime/agistack-plugin.toml', [
+    'schema_version = "2.2"',
+    'id = "agistack.agent-runtime"',
+    'name = "Agent Runtime"',
+    'version = "0.3.13"',
+    '[compatibility]',
+    'host_api = "^0.2.0"',
+    '[runtime]',
+    'kind = "wasm_module"',
+    'parallel = true',
+    'entry = "backend/plugin.wasm"',
+    '[assets]',
+    'ui_dir = "ui"',
+  ].join('\n'));
+  fx.writeChangeset('schema-pre.json', {
+    schema_version: 1,
+    id: 'schema-pre',
+    summary: 'Schema 2.2 prerelease',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'prerelease', prerelease_tag: 'rc', target_level: 'patch' }],
+  });
+
+  const { plan } = runPlan(fx.root, baseline);
+  assert.equal(plan.status, 'READY');
+  const agent = plan.items.find((i) => i.plugin_id === 'agistack.agent-runtime');
+  assert.equal(agent.to_version, '0.4.0-rc.1');
+  assert.equal(agent.prerelease, true);
+});
