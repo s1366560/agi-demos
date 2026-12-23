@@ -216,6 +216,7 @@ export function runPublishStateMachine({
       const check = verifyExistingReleaseForIdempotentReuse(existing, entry.built, trustedKeyIds);
       if (check.ok) {
         entry.alreadyPublishedIdempotent = true;
+        entry.existingRelease = existing;
       } else {
         blockers.push({
           code: check.code,
@@ -262,17 +263,19 @@ export function runPublishStateMachine({
   for (const entry of builtEntries) {
     const { built } = entry;
     if (entry.alreadyPublishedIdempotent) {
+      const actual = entry.existingRelease;
       skippedIdempotent.push({
         plugin_id: built.plugin_id,
         version: built.version,
         tag: built.tag,
+        signer_key_id: actual?.signer_key_id ?? built.signer_key_id,
         status: 'IDEMPOTENT_ALREADY_PUBLISHED',
       });
       publishedMap.set(built.plugin_id, {
         version: built.version,
-        signer_key_id: built.signer_key_id,
-        checksums_sha256: built.checksums_sha256,
-        variant_digests: built.variant_digests,
+        signer_key_id: actual?.signer_key_id ?? built.signer_key_id,
+        checksums_sha256: actual?.checksums_sha256 ?? built.checksums_sha256,
+        variant_digests: actual?.variant_digests ?? built.variant_digests,
       });
       continue;
     }
@@ -295,13 +298,14 @@ export function runPublishStateMachine({
               plugin_id: built.plugin_id,
               version: built.version,
               tag: built.tag,
+              signer_key_id: readBack.signer_key_id ?? built.signer_key_id,
               status: 'IDEMPOTENT_READBACK_AFTER_LOST_RECEIPT',
             });
             publishedMap.set(built.plugin_id, {
               version: built.version,
-              signer_key_id: built.signer_key_id,
-              checksums_sha256: built.checksums_sha256,
-              variant_digests: built.variant_digests,
+              signer_key_id: readBack.signer_key_id ?? built.signer_key_id,
+              checksums_sha256: readBack.checksums_sha256 ?? built.checksums_sha256,
+              variant_digests: readBack.variant_digests ?? built.variant_digests,
             });
             done = true;
             break;

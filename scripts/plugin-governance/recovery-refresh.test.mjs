@@ -355,3 +355,73 @@ test('adapter read failures during VERIFY_ALL or lost-receipt read-back return s
   assert.equal(market2.stats.indexGenerations, 0);
   assert.equal(market2.stats.pagesDeploys, 0);
 });
+
+test('idempotent reuse and lost-receipt read-back preserve actual remote publisher metadata across trusted key rotation', (t) => {
+  const ROTATED_TRUSTED_KEY_ID = '11111111111111111111111111111111';
+  const dualTrustPolicy = JSON.stringify({
+    [TRUSTED_KEY_ID]: { public_key_ed25519: 'AAAA', label: 'Key A' },
+    [ROTATED_TRUSTED_KEY_ID]: { public_key_ed25519: 'BBBB', label: 'Key B' },
+  }, null, 2);
+
+  // Case 1: Pre-existing immutable remote release signed by Key A, resumed publish signs candidates with rotated trusted Key B
+  const fx1 = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6', lspVersion: '0.3.6' });
+  fx1.write('market/trusted-publishers.json', dualTrustPolicy);
+  const base1 = fx1.buildBaseline();
+  initRepo(t, fx1.root);
+  const marketA = createMockMarketAdapter({ initialBaseline: base1, overrideBuildSignerKeyId: TRUSTED_KEY_ID });
+  prepareThreePluginRelease(t, fx1, marketA, createInMemoryPrClient());
+
+  // First run signed by Key A succeeds for agent-runtime, then fails on agistack.bot
+  const failMidA = createMockMarketAdapter({
+    initialBaseline: base1,
+    overrideBuildSignerKeyId: TRUSTED_KEY_ID,
+    failPublishAfterN: 1,
+    failPublishReason: { message: 'Interrupted after 1/3 publishes', retryable: true },
+  });
+  const firstRun = runPublishStateMachine({ repoRoot: fx1.root, adapter: failMidA });
+  assert.equal(firstRun.state, PUBLISH_STATE.FAILED_RETRYABLE);
+  const committedAgentRelease = failMidA.getExistingRelease(formatReleaseTag('agistack.agent-runtime', '0.3.14'));
+  assert.equal(committedAgentRelease.signer_key_id, TRUSTED_KEY_ID);
+
+  // Resume with rotated trusted Key B while sharing the same remote release store (agent-runtime still signed by Key A!)
+  const resumedB = createMockMarketAdapter({ initialBaseline: base1, overrideBuildSignerKeyId: ROTATED_TRUSTED_KEY_ID });
+  resumedB.releases.set(committedAgentRelease.tag, committedAgentRelease);
+  const secondRun = runPublishStateMachine({ repoRoot: fx1.root, adapter: resumedB });
+  assert.equal(secondRun.state, PUBLISH_STATE.COMPLETED);
+  assert.equal(secondRun.updated_release_state.packages['agistack.agent-runtime'].signer_key_id, TRUSTED_KEY_ID);
+  assert.equal(secondRun.updated_release_state.packages['agistack.bot'].signer_key_id, ROTATED_TRUSTED_KEY_ID);
+
+  // Case 2: Lost-receipt read-back sees remote release committed by Key A while candidate used Key B
+  const fx2 = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6', lspVersion: '0.3.6' });
+  fx2.write('market/trusted-publishers.json', dualTrustPolicy);
+  const base2 = fx2.buildBaseline();
+  initRepo(t, fx2.root);
+  const marketReadback = createMockMarketAdapter({
+    initialBaseline: base2,
+    overrideBuildSignerKeyId: ROTATED_TRUSTED_KEY_ID,
+    loseReceiptForPluginId: 'agistack.bot',
+  });
+  prepareThreePluginRelease(t, fx2, marketReadback, createInMemoryPrClient());
+
+  const rotatedReadbackAdapter = {
+    ...marketReadback,
+    publishRelease(built) {
+      if (built.plugin_id === 'agistack.bot') {
+        // Simulate remote commit carrying Key A before HTTP receipt drops
+        marketReadback.publishRelease({ ...built, signer_key_id: TRUSTED_KEY_ID });
+        return;
+      }
+      return marketReadback.publishRelease(built);
+    },
+  };
+  const readbackRun = runPublishStateMachine({
+    repoRoot: fx2.root,
+    adapter: rotatedReadbackAdapter,
+    maxTransientRetries: 1,
+  });
+  assert.equal(readbackRun.state, PUBLISH_STATE.COMPLETED);
+  assert.equal(readbackRun.skipped_idempotent.length, 1);
+  assert.equal(readbackRun.skipped_idempotent[0].status, 'IDEMPOTENT_READBACK_AFTER_LOST_RECEIPT');
+  assert.equal(readbackRun.updated_release_state.packages['agistack.bot'].signer_key_id, TRUSTED_KEY_ID);
+  assert.equal(readbackRun.updated_release_state.packages['agistack.agent-runtime'].signer_key_id, ROTATED_TRUSTED_KEY_ID);
+});
