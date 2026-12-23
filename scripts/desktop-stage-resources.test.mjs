@@ -102,7 +102,6 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
     signtoolOptions: {
       publisherName,
       signingHashAlgorithms: ['sha256'],
-      sign: '../../scripts/desktop-win-azure-sign.mjs',
     },
   });
 
@@ -166,7 +165,7 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
   assert.equal(winArm64Unsigned.forceCodeSigning, undefined);
   assert.equal(winArm64Unsigned.win, undefined);
 
-  // Windows x64 signed sets publisherName, signingHashAlgorithms, sign, and forceCodeSigning, must NOT set channel.
+  // Windows x64 signed sets publisherName, signingHashAlgorithms, and forceCodeSigning, must NOT set channel.
   const winX64Signed = buildElectronBuilderOverride({
     releaseRepo: 'acme/agi-releases',
     platform: 'win32',
@@ -248,8 +247,9 @@ test('buildElectronBuilderOverride merges cleanly with apps/desktop/electron-bui
   const matrix = [
     ['darwin', 'arm64', Platform.MAC, Arch.arm64, true, undefined],
     ['darwin', 'x64', Platform.MAC, Arch.x64, false, undefined],
+    ['win32', 'x64', Platform.WINDOWS, Arch.x64, false, undefined],
+    ['win32', 'arm64', Platform.WINDOWS, Arch.arm64, false, undefined],
     ['win32', 'x64', Platform.WINDOWS, Arch.x64, true, 'AGI Stack Inc.'],
-    ['win32', 'arm64', Platform.WINDOWS, Arch.arm64, true, 'AGI Stack Inc.'],
     ['linux', 'x64', Platform.LINUX, Arch.x64, false, undefined],
     ['linux', 'arm64', Platform.LINUX, Arch.arm64, false, undefined],
   ];
@@ -262,7 +262,7 @@ test('buildElectronBuilderOverride merges cleanly with apps/desktop/electron-bui
       osSigned,
       windowsPublisherName,
     });
-    const overrideRel = `staged/builder-override-${platform}-${arch}.json`;
+    const overrideRel = `staged/builder-override-${platform}-${arch}-${osSigned ? 'signed' : 'unsigned'}.json`;
     fs.writeFileSync(path.join(tmpDesktop, overrideRel), `${JSON.stringify(override, null, 2)}\n`, 'utf8');
 
     const merged = await getConfig(tmpDesktop, overrideRel, null);
@@ -286,9 +286,15 @@ test('buildElectronBuilderOverride merges cleanly with apps/desktop/electron-bui
       }
     }
     if (platform === 'win32') {
-      assert.equal(merged.win.signtoolOptions.sign, '../../scripts/desktop-win-azure-sign.mjs');
       assert.deepEqual(merged.win.signtoolOptions.signingHashAlgorithms, ['sha256']);
-      assert.deepEqual(merged.win.signtoolOptions.publisherName, ['AGI Stack Inc.']);
+      assert.equal(merged.win.signtoolOptions.sign, undefined);
+      if (osSigned) {
+        assert.equal(merged.forceCodeSigning, true);
+        assert.deepEqual(merged.win.signtoolOptions.publisherName, ['AGI Stack Inc.']);
+      } else {
+        assert.equal(merged.forceCodeSigning, undefined);
+        assert.equal(merged.win.signtoolOptions.publisherName, undefined);
+      }
     }
     if (platform === 'linux') {
       assert.equal(merged.linux.executableName, 'agi-stack');
@@ -411,7 +417,6 @@ test('stageDesktopResources stages binary with exec mode, copies web-dist, write
     signtoolOptions: {
       publisherName: ['AGI Stack Inc.'],
       signingHashAlgorithms: ['sha256'],
-      sign: '../../scripts/desktop-win-azure-sign.mjs',
     },
   });
 });

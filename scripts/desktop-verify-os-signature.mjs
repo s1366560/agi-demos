@@ -17,8 +17,8 @@ export const MACOS_OS_SIGNING_BLOCKERS = Object.freeze([
 ]);
 
 export const WINDOWS_OS_SIGNING_BLOCKERS = Object.freeze([
-  'Missing Azure Artifact Signing secrets/variables (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_ARTIFACT_SIGNING_ENDPOINT, AZURE_ARTIFACT_SIGNING_ACCOUNT, AZURE_ARTIFACT_SIGNING_CERT_PROFILE, plus OIDC or AZURE_CLIENT_SECRET)',
-  'Missing Windows publisher pin variable (DESKTOP_WINDOWS_PUBLISHER_NAME) for Authenticode DN/CN verification',
+  'Windows Authenticode code signing is not configured (Windows installers ship unsigned with Ed25519 manifest and SHA-512 verification)',
+  'Windows publisher pin variable (DESKTOP_WINDOWS_PUBLISHER_NAME) is required only when Windows Authenticode signing is enabled',
 ]);
 
 const REPEATABLE_CLI_FLAGS = new Set(['win-publisher']);

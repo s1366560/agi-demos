@@ -11,7 +11,6 @@ const VERSION_TUPLE_RE = /^\d+(?:\.\d+)+$/;
 const REPO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const YAML_KV_RE = /^([A-Za-z_][A-Za-z0-9_-]*):(?:\s(.*)|\s*)$/;
 const YAML_LIST_ITEM_RE = /^-(?:\s+(.*)|\s*)$/;
-const WIN_AZURE_SIGN_SCRIPT = '../../scripts/desktop-win-azure-sign.mjs';
 const SINGLE_QUOTED_RE = /^'((?:[^']|'')*)'(?:\s*(?:#.*)?)?$/;
 const DOUBLE_QUOTED_RE = /^"((?:\\.|[^"\\])*)"(?:\s*(?:#.*)?)?$/;
 const SUPPORTED_TARGETS = new Set([
@@ -172,7 +171,6 @@ export function buildElectronBuilderOverride({
       signtoolOptions: {
         publisherName: publishers,
         signingHashAlgorithms: ['sha256'],
-        sign: WIN_AZURE_SIGN_SCRIPT,
       },
     };
   }

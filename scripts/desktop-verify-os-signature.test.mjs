@@ -361,7 +361,7 @@ const DMG_DEVID_CODESIGN_DVV = [
   'TeamIdentifier=ABCDE12345',
 ].join('\n');
 
-test('blocker constants reference Developer ID API key and Azure Artifact Signing only', () => {
+test('blocker constants reference Developer ID API key and unsigned Windows mode cleanly', () => {
   const macText = MACOS_OS_SIGNING_BLOCKERS.join('\n');
   assert.match(macText, /Developer ID/);
   assert.match(macText, /APPLE_API_KEY_B64/);
@@ -370,8 +370,9 @@ test('blocker constants reference Developer ID API key and Azure Artifact Signin
   assert.doesNotMatch(macText, /APPLE_TEAM_ID/);
 
   const winText = WINDOWS_OS_SIGNING_BLOCKERS.join('\n');
-  assert.match(winText, /Azure Artifact Signing/i);
+  assert.match(winText, /Windows Authenticode/i);
   assert.match(winText, /DESKTOP_WINDOWS_PUBLISHER_NAME/);
+  assert.doesNotMatch(winText, /Azure/i);
   assert.doesNotMatch(winText, /WIN_CSC_CERT_B64/);
   assert.doesNotMatch(winText, /WIN_CSC_KEY_PASSWORD/);
 });
