@@ -6,7 +6,7 @@ import path from 'node:path';
 import {
   NATIVE_TARGET_PROFILES,
   WASM32_TARGET_PROFILE,
-  collectApplicableCargoDeps,
+  collectApplicableCargoDepsByKind,
 } from './cargo-cfg.mjs';
 import { parsePnpmLock, resolveUiLockSubgraph } from './pnpm-lock.mjs';
 import { parseCargoLock, parseToml } from './toml.mjs';
@@ -124,18 +124,21 @@ function resolveCargoClosureForTarget(
   repoRoot,
   crates,
   startDir,
-  { defaultFeatures, initialFeatures = [], targetProfile },
+  { defaultFeatures, initialFeatures = [], targetProfile, hostTargetProfiles = NATIVE_TARGET_PROFILES },
 ) {
   const crateStates = new Map();
   const externalRoots = new Set();
 
-  function activateCrate(crateDir, useDefaults, extraFeatures) {
+  function activateCrate(profile, crateDir, useDefaults, extraFeatures) {
     const crate = crates.byDir.get(crateDir);
     if (!crate) return false;
+    const stateKey = `${profile.triple}|${crateDir}`;
     let mutated = false;
-    let state = crateStates.get(crateDir);
+    let state = crateStates.get(stateKey);
     if (!state) {
       state = {
+        profile,
+        crateDir,
         useDefaults: false,
         pending: [],
         processedTokens: new Set(),
@@ -143,7 +146,7 @@ function resolveCargoClosureForTarget(
         activeOptionalDeps: new Set(),
         depExtraFeats: new Map(),
       };
-      crateStates.set(crateDir, state);
+      crateStates.set(stateKey, state);
       mutated = true;
     }
     const featsTable = crate.toml.features ?? {};
@@ -178,14 +181,16 @@ function resolveCargoClosureForTarget(
     return true;
   };
 
-  let changed = activateCrate(startDir, defaultFeatures, initialFeatures);
+  let changed = activateCrate(targetProfile, startDir, defaultFeatures, initialFeatures);
   while (changed) {
     changed = false;
-    for (const [crateDir, state] of [...crateStates.entries()]) {
+    for (const state of [...crateStates.values()]) {
+      const { profile, crateDir } = state;
       const crate = crates.byDir.get(crateDir);
       if (!crate) continue;
       const featsTable = crate.toml.features ?? {};
-      const allDeps = collectApplicableCargoDeps(crate.toml, targetProfile);
+      const { normalDeps, buildDeps } = collectApplicableCargoDepsByKind(crate.toml, profile);
+      const isOptionalDep = (depKey) => normalDeps[depKey]?.optional === true || buildDeps[depKey]?.optional === true;
 
       while (state.pending.length > 0) {
         const item = state.pending.pop();
@@ -211,7 +216,7 @@ function resolveCargoClosureForTarget(
               state.pending.push(depKey);
               changed = true;
             }
-            if (allDeps[depKey]?.optional === true && !state.activeOptionalDeps.has(depKey)) {
+            if (isOptionalDep(depKey) && !state.activeOptionalDeps.has(depKey)) {
               state.activeOptionalDeps.add(depKey);
               changed = true;
             }
@@ -230,34 +235,50 @@ function resolveCargoClosureForTarget(
               changed = true;
             }
           }
-        } else if (allDeps[item]?.optional === true && !state.activeOptionalDeps.has(item)) {
+        } else if (isOptionalDep(item) && !state.activeOptionalDeps.has(item)) {
           state.activeOptionalDeps.add(item);
           changed = true;
         }
       }
 
-      for (const [depKey, spec] of Object.entries(allDeps)) {
-        const isObj = spec && typeof spec === 'object';
-        if (isObj && spec.optional === true && !state.activeOptionalDeps.has(depKey)) continue;
-        const pkgName = (isObj && typeof spec.package === 'string') ? spec.package : depKey;
-        if (isObj && typeof spec.path === 'string') {
-          const resolved = toPosix(path.relative(repoRoot, path.resolve(repoRoot, crateDir, spec.path)));
-          const childDefaults = spec['default-features'] !== false;
-          const childFeats = [
-            ...(Array.isArray(spec.features) ? spec.features : []),
-            ...(state.depExtraFeats.get(depKey) ?? []),
-          ];
-          if (activateCrate(resolved, childDefaults, childFeats)) changed = true;
-        } else {
-          externalRoots.add(pkgName);
+      const propagateDeps = (depsTable, forceHostContext) => {
+        for (const [depKey, spec] of Object.entries(depsTable)) {
+          const isObj = spec && typeof spec === 'object';
+          if (isObj && spec.optional === true && !state.activeOptionalDeps.has(depKey)) continue;
+          const pkgName = (isObj && typeof spec.package === 'string') ? spec.package : depKey;
+          if (isObj && typeof spec.path === 'string') {
+            const resolved = toPosix(path.relative(repoRoot, path.resolve(repoRoot, crateDir, spec.path)));
+            const childCrate = crates.byDir.get(resolved);
+            const isProcMacro = childCrate?.toml?.lib?.['proc-macro'] === true;
+            const childDefaults = spec['default-features'] !== false;
+            const childFeats = [
+              ...(Array.isArray(spec.features) ? spec.features : []),
+              ...(state.depExtraFeats.get(depKey) ?? []),
+            ];
+            if (forceHostContext || isProcMacro) {
+              for (const hostProfile of hostTargetProfiles) {
+                if (activateCrate(hostProfile, resolved, childDefaults, childFeats)) changed = true;
+              }
+            } else if (activateCrate(profile, resolved, childDefaults, childFeats)) {
+              changed = true;
+            }
+          } else {
+            externalRoots.add(pkgName);
+          }
         }
-      }
+      };
+
+      propagateDeps(normalDeps, false);
+      propagateDeps(buildDeps, true);
     }
   }
 
-  const wsDirs = [...crateStates.keys()].filter((dir) => dir !== startDir);
+  const wsDirs = new Set();
+  for (const state of crateStates.values()) {
+    if (state.crateDir !== startDir) wsDirs.add(state.crateDir);
+  }
   return {
-    workspaceCrateDirs: wsDirs.sort(),
+    workspaceCrateDirs: [...wsDirs].sort(),
     externalRoots: [...externalRoots].sort(),
   };
 }

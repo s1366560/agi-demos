@@ -231,23 +231,33 @@ function mergeDepSpecs(prev, next) {
   };
 }
 
-export function collectApplicableCargoDeps(toml, targetProfile) {
-  const merged = {};
-  const addTable = (table) => {
+export function collectApplicableCargoDepsByKind(toml, targetProfile) {
+  const normalDeps = {};
+  const buildDeps = {};
+  const addTable = (dest, table) => {
     if (!table || typeof table !== 'object') return;
     for (const [depKey, spec] of Object.entries(table)) {
-      merged[depKey] = depKey in merged ? mergeDepSpecs(merged[depKey], spec) : spec;
+      dest[depKey] = depKey in dest ? mergeDepSpecs(dest[depKey], spec) : spec;
     }
   };
-  addTable(toml?.dependencies);
-  addTable(toml?.['build-dependencies']);
+  addTable(normalDeps, toml?.dependencies);
+  addTable(buildDeps, toml?.['build-dependencies']);
   if (targetProfile && toml?.target && typeof toml.target === 'object') {
     for (const [targetSpec, targetTable] of Object.entries(toml.target)) {
       if (!targetTable || typeof targetTable !== 'object') continue;
       if (!matchesCargoTargetSpec(targetSpec, targetProfile)) continue;
-      addTable(targetTable.dependencies);
-      addTable(targetTable['build-dependencies']);
+      addTable(normalDeps, targetTable.dependencies);
+      addTable(buildDeps, targetTable['build-dependencies']);
     }
+  }
+  return { normalDeps, buildDeps };
+}
+
+export function collectApplicableCargoDeps(toml, targetProfile) {
+  const { normalDeps, buildDeps } = collectApplicableCargoDepsByKind(toml, targetProfile);
+  const merged = { ...normalDeps };
+  for (const [depKey, spec] of Object.entries(buildDeps)) {
+    merged[depKey] = depKey in merged ? mergeDepSpecs(merged[depKey], spec) : spec;
   }
   return merged;
 }
