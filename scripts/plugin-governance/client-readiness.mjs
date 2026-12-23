@@ -47,6 +47,44 @@ function hasNonEmptyAsset(assets, name) {
   return false;
 }
 
+const SHA256SUM_LINE_RE = /^([0-9a-f]{64})\s+\*?([^\s/\\]+)$/i;
+
+function parseSha256Sums(rawText) {
+  const entries = new Map();
+  for (const rawLine of String(rawText ?? '').split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const match = SHA256SUM_LINE_RE.exec(trimmed);
+    if (!match) return { ok: false, error: `Malformed SHA256SUMS.txt line: '${trimmed}'` };
+    entries.set(match[2], match[1].toLowerCase());
+  }
+  if (entries.size === 0) return { ok: false, error: 'SHA256SUMS.txt contains no checksum entries' };
+  return { ok: true, entries };
+}
+
+function classifyManifestPlatforms(manifestName, files) {
+  const urls = files.map((f) => String(f.url ?? ''));
+  const hasArm = (url) => /arm64|aarch64/i.test(url);
+  switch (manifestName) {
+    case 'latest-mac.yml': {
+      const out = [];
+      if (urls.some((u) => !hasArm(u))) out.push('macos-x86_64');
+      if (urls.some((u) => hasArm(u))) out.push('macos-aarch64');
+      return out;
+    }
+    case 'latest.yml':
+      return urls.some((u) => !hasArm(u)) ? ['windows-x86_64'] : [];
+    case 'latest-arm64.yml':
+      return urls.some((u) => hasArm(u)) ? ['windows-aarch64'] : [];
+    case 'latest-linux.yml':
+      return urls.some((u) => !hasArm(u)) ? ['linux-x86_64'] : [];
+    case 'latest-linux-arm64.yml':
+      return urls.some((u) => hasArm(u)) ? ['linux-aarch64'] : [];
+    default:
+      return [];
+  }
+}
+
 export function verifyClientReleaseReadiness({
   release,
   trustedKeys,
@@ -84,16 +122,18 @@ export function verifyClientReleaseReadiness({
     };
   }
 
-  // 4) Enforce 6-platform matrix completeness (no partial releases).
-  const presentPlatforms = new Set(Array.isArray(release.platforms) ? release.platforms : []);
-  const missingPlatforms = DESKTOP_REQUIRED_PLATFORMS.filter((p) => !presentPlatforms.has(p));
-  if (missingPlatforms.length > 0) {
-    return {
-      ready: false,
-      code: 'BLOCK_CLIENT_PARTIAL_PLATFORMS',
-      missing_platforms: missingPlatforms,
-      message: `Client release '${String(release.version ?? release.tag)}' is missing platform(s): ${missingPlatforms.join(', ')}`,
-    };
+  // 4) Check declared platforms if supplied (real artifact completeness is also verified below).
+  if (Array.isArray(release.platforms)) {
+    const declaredPlatforms = new Set(release.platforms);
+    const missingDeclared = DESKTOP_REQUIRED_PLATFORMS.filter((p) => !declaredPlatforms.has(p));
+    if (missingDeclared.length > 0) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_PARTIAL_PLATFORMS',
+        missing_platforms: missingDeclared,
+        message: `Client release '${String(release.version ?? release.tag)}' is missing platform(s): ${missingDeclared.join(', ')}`,
+      };
+    }
   }
 
   // 5) Verify all 5 unified update manifests, their detached .sig files, SHA256SUMS.txt, and signed host-contracts.json.
@@ -115,7 +155,23 @@ export function verifyClientReleaseReadiness({
     };
   }
 
-  // 6) Cryptographic Ed25519 signature verification over every manifest and host-contracts.json.
+  const parsedSums = parseSha256Sums(toUtf8Buffer(assets['SHA256SUMS.txt']).toString('utf8'));
+  if (!parsedSums.ok) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_ASSETS_INCOMPLETE',
+      message: parsedSums.error,
+    };
+  }
+  const availableAssetNames = new Set([
+    ...Object.keys(assets),
+    ...(Array.isArray(release.asset_names) ? release.asset_names : []),
+  ]);
+
+  // 6) Cryptographic Ed25519 signature verification over every manifest and host-contracts.json,
+  //    plus actual installer presence & SHA256SUMS.txt binding for all 6 platforms.
+  const verifiedPlatforms = new Set();
+  const missingInstallers = [];
   try {
     for (const name of UNIFIED_MANIFEST_NAMES) {
       const payloadBuf = toUtf8Buffer(assets[name]);
@@ -131,6 +187,19 @@ export function verifyClientReleaseReadiness({
           message: `Manifest ${name} version '${parsed.version}' mismatches release version '${release.version}'`,
         };
       }
+      const presentFiles = [];
+      for (const file of parsed.files) {
+        const presentInRelease = availableAssetNames.has(file.url);
+        const presentInSums = parsedSums.entries.has(file.url);
+        if (!presentInRelease || !presentInSums) {
+          missingInstallers.push(`${file.url}(asset=${presentInRelease},sha256=${presentInSums})`);
+          continue;
+        }
+        presentFiles.push(file);
+      }
+      for (const plat of classifyManifestPlatforms(name, presentFiles)) {
+        verifiedPlatforms.add(plat);
+      }
     }
     const contractsBuf = toUtf8Buffer(assets['host-contracts.json']);
     const contractsSigRaw = typeof assets['host-contracts.json.sig'] === 'string'
@@ -142,6 +211,17 @@ export function verifyClientReleaseReadiness({
       ready: false,
       code: 'BLOCK_CLIENT_SIGNATURE_INVALID',
       message: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const missingVerifiedPlatforms = DESKTOP_REQUIRED_PLATFORMS.filter((p) => !verifiedPlatforms.has(p));
+  if (missingVerifiedPlatforms.length > 0 || missingInstallers.length > 0) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_PARTIAL_PLATFORMS',
+      missing_platforms: missingVerifiedPlatforms,
+      missing_installers: missingInstallers,
+      message: `Client release '${String(release.version ?? release.tag)}' lacks verified platform installers/checksums (missing platforms: [${missingVerifiedPlatforms.join(', ')}], missing files: [${missingInstallers.join(', ')}])`,
     };
   }
 

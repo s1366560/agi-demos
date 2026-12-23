@@ -51,6 +51,8 @@ function makeSignedDesktopRelease({
   serviceContracts = { bot: ['2.0.0', '2.1.0'] },
   tamperManifestSig = false,
   omitManifest = null,
+  omitInstaller = null,
+  omitChecksumFor = null,
 } = {}) {
   const pkcs8Der = crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' });
   const rawPub = extractRawPublicKeyFromPkcs8(pkcs8Der);
@@ -58,10 +60,21 @@ function makeSignedDesktopRelease({
   const trustedKeys = {
     [keyId]: { public_key_ed25519: rawPub.toString('base64'), label: 'official-desktop' },
   };
+  const filesByManifest = {
+    'latest-mac.yml': [`AGI-Stack-${version}-mac-arm64.zip`, `AGI-Stack-${version}-mac-x64.zip`],
+    'latest.yml': [`AGI-Stack-Setup-${version}-x64.exe`],
+    'latest-arm64.yml': [`AGI-Stack-Setup-${version}-arm64.exe`],
+    'latest-linux.yml': [`AGI-Stack-${version}-linux-x64.AppImage`],
+    'latest-linux-arm64.yml': [`AGI-Stack-${version}-linux-arm64.AppImage`],
+  };
   const assets = {};
+  const assetNames = [];
+  const sumLines = [];
   for (const name of UNIFIED_MANIFEST_NAMES) {
     if (name === omitManifest) continue;
-    const yaml = `version: ${version}\nfiles:\n  - url: agi-stack-${version}-${name}.zip\n    sha512: abc123==\n`;
+    const files = filesByManifest[name];
+    const filesYaml = files.map((u) => `  - url: ${u}\n    sha512: abc123==`).join('\n');
+    const yaml = `version: ${version}\nfiles:\n${filesYaml}\n`;
     const bytes = Buffer.from(yaml, 'utf8');
     assets[name] = yaml;
     let sig = signPayloadEd25519(bytes, pkcs8Der, '2026-12-23T12:00:00Z');
@@ -71,8 +84,12 @@ function makeSignedDesktopRelease({
       sig = JSON.stringify(parsed);
     }
     assets[`${name}.sig`] = sig;
+    for (const installer of files) {
+      if (installer !== omitInstaller) assetNames.push(installer);
+      if (installer !== omitChecksumFor) sumLines.push(`${'a'.repeat(64)}  ${installer}`);
+    }
   }
-  assets['SHA256SUMS.txt'] = `${'a'.repeat(64)}  agi-stack-${version}.dmg\n`;
+  assets['SHA256SUMS.txt'] = `${sumLines.join('\n')}\n`;
 
   const hostContractsDoc = {
     host_version: version,
@@ -104,6 +121,7 @@ function makeSignedDesktopRelease({
       prerelease,
       draft,
       platforms,
+      asset_names: assetNames,
       assets,
     },
   };
@@ -258,6 +276,24 @@ test('C3/C4/C5: Client-First readiness rejects PR CI, draft, partial platforms, 
   const ok = verifyClientReleaseReadiness({ ...req, release: valid.release, trustedKeys: valid.trustedKeys });
   assert.equal(ok.ready, true);
   assert.equal(ok.client_version, '0.3.0');
+
+  // Even when release.platforms claims all 6 platforms, omitting a real installer or checksum MUST fail closed.
+  const missingWinArmBinary = makeSignedDesktopRelease({
+    version: '0.3.0',
+    omitInstaller: 'AGI-Stack-Setup-0.3.0-arm64.exe',
+  });
+  assert.equal(
+    verifyClientReleaseReadiness({ ...req, release: missingWinArmBinary.release, trustedKeys: missingWinArmBinary.trustedKeys }).code,
+    'BLOCK_CLIENT_PARTIAL_PLATFORMS',
+  );
+  const missingLinuxSum = makeSignedDesktopRelease({
+    version: '0.3.0',
+    omitChecksumFor: 'AGI-Stack-0.3.0-linux-arm64.AppImage',
+  });
+  assert.equal(
+    verifyClientReleaseReadiness({ ...req, release: missingLinuxSum.release, trustedKeys: missingLinuxSum.trustedKeys }).code,
+    'BLOCK_CLIENT_PARTIAL_PLATFORMS',
+  );
 });
 
 test('C3/C6: deferred contract-upgrading plugin + transitive dependent wait while compatible sibling ships independently', (t) => {
@@ -556,4 +592,131 @@ test('C1/C2 CLI entrypoint: contract-audit and plan --enforce-contract-audit --c
   const plan = JSON.parse(planOut);
   assert.equal(plan.status, 'DEFERRED_WAITING_FOR_CLIENT');
   assert.equal(plan.items.find((i) => i.plugin_id === 'agistack.bot').verdict, 'DEFERRED_WAITING_FOR_CLIENT');
+});
+
+test('C7 regression: deferred baselines survive sibling publish, contract metadata persists across releases, and tampering plan contracts fails closed', (t) => {
+  const ws = createSyntheticWorkspace(t, { includeCurated: false });
+
+  const botManifestPath = path.join(ws.root, 'plugins/agistack.bot/agistack-plugin.toml');
+  const botBaseRaw = fs.readFileSync(botManifestPath, 'utf8');
+  fs.writeFileSync(
+    botManifestPath,
+    `${botBaseRaw}\n[compatibility.service_contracts]\nbot = "^2.0.0"\n\n[permissions]\nrequired = ["event:request:host.service.bot", "route:register:/status"]\n\n[[routes]]\nmethod = "GET"\npath = "/status"\n`,
+    'utf8',
+  );
+  const inv0 = loadWorkspaceInventory(ws.root);
+  const baseline0 = ws.buildBaseline({
+    'agistack.bot': {
+      contract_fingerprint: inv0.byId.get('agistack.bot').contractFingerprint,
+      service_contracts: { bot: '^2.0.0' },
+    },
+  });
+
+  // Batch 1: upgrade bot contract (^2.1.0) while shipping compatible agent-runtime fix on Desktop 0.2.0.
+  fs.writeFileSync(
+    botManifestPath,
+    `${botBaseRaw}\n[compatibility.service_contracts]\nbot = "^2.1.0"\n\n[permissions]\nrequired = ["event:request:host.service.bot", "route:register:/status", "route:register:/usage"]\n\n[[routes]]\nmethod = "GET"\npath = "/status"\n\n[[routes]]\nmethod = "GET"\npath = "/usage"\n`,
+    'utf8',
+  );
+  fs.appendFileSync(path.join(ws.root, 'plugins/agistack.agent-runtime/backend/src/lib.rs'), '\n// sibling fix\n');
+  ws.writeChangeset('cs-bot.json', {
+    schema_version: 1,
+    id: 'cs-bot',
+    summary: 'Upgrade bot contract',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'minor' }],
+  });
+  ws.writeChangeset('cs-agent.json', {
+    schema_version: 1,
+    id: 'cs-agent',
+    summary: 'Compatible sibling fix',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+
+  const oldClient = makeSignedDesktopRelease({ version: '0.2.0', serviceContracts: { bot: ['2.0.0'] } });
+  const inv1 = loadWorkspaceInventory(ws.root);
+  const graph1 = resolvePluginGraph(ws.root, inv1);
+  const cs1 = loadChangesets(ws.root);
+  const det1 = detectChanges({ inventory: inv1, graph: graph1, baseline: baseline0, changesets: cs1 });
+  const plan1 = buildReleasePlan({
+    inventory: inv1,
+    graph: graph1,
+    baseline: baseline0,
+    changesets: cs1,
+    detections: det1,
+    mode: 'plan',
+    enforceContractAudit: true,
+    clientReleases: [oldClient.release],
+    trustedClientKeys: oldClient.trustedKeys,
+  });
+  applyReleasePlanTransaction({ repoRoot: ws.root, plan: plan1, dryRun: false });
+  const adapter1 = createMockMarketAdapter({
+    initialBaseline: baseline0,
+    clientReleases: [oldClient.release],
+    trustedClientKeys: oldClient.trustedKeys,
+  });
+  const receipt1 = runPublishStateMachine({ repoRoot: ws.root, adapter: adapter1 });
+  assert.equal(receipt1.state, PUBLISH_STATE.COMPLETED);
+
+  // Deferred bot MUST retain its prior published content_digest so it does NOT turn into BLOCK_EMPTY_BUMP!
+  const baseline1 = receipt1.updated_release_state;
+  assert.equal(baseline1.packages['agistack.bot'].content_digest, baseline0.packages['agistack.bot'].content_digest);
+
+  // Batch 2: Desktop 0.3.0 ships -> deferred bot MUST now plan & publish 0.4.0 cleanly!
+  const newClient = makeSignedDesktopRelease({ version: '0.3.0', serviceContracts: { bot: ['2.0.0', '2.1.0'] } });
+  const inv2 = loadWorkspaceInventory(ws.root);
+  const graph2 = resolvePluginGraph(ws.root, inv2);
+  const cs2 = loadChangesets(ws.root);
+  const det2 = detectChanges({ inventory: inv2, graph: graph2, baseline: baseline1, changesets: cs2 });
+  const plan2 = buildReleasePlan({
+    inventory: inv2,
+    graph: graph2,
+    baseline: baseline1,
+    changesets: cs2,
+    detections: det2,
+    mode: 'plan',
+    enforceContractAudit: true,
+    clientReleases: [oldClient.release, newClient.release],
+    trustedClientKeys: { ...oldClient.trustedKeys, ...newClient.trustedKeys },
+  });
+  assert.equal(plan2.status, 'READY');
+  assert.equal(plan2.items.find((i) => i.plugin_id === 'agistack.bot').to_version, '0.4.0');
+
+  applyReleasePlanTransaction({ repoRoot: ws.root, plan: plan2, dryRun: false });
+
+  // Tampering required_service_contracts inside market/release-plan.json MUST fail verifyReleasePlan as PLAN_TAMPERED!
+  const planFile = path.join(ws.root, 'market/release-plan.json');
+  const origPlanRaw = fs.readFileSync(planFile, 'utf8');
+  const tamperedPlan = JSON.parse(origPlanRaw);
+  tamperedPlan.items.find((i) => i.plugin_id === 'agistack.bot').required_service_contracts = { bot: '^2.0.0' };
+  fs.writeFileSync(planFile, JSON.stringify(tamperedPlan, null, 2));
+  assert.equal(verifyReleasePlan({ repoRoot: ws.root, liveBaseline: baseline1 }).status, 'PLAN_TAMPERED');
+  fs.writeFileSync(planFile, origPlanRaw);
+
+  // Publish bot 0.4.0 cleanly and verify contract metadata persists into updated_release_state!
+  const adapter2 = createMockMarketAdapter({
+    initialBaseline: baseline1,
+    clientReleases: [oldClient.release, newClient.release],
+    trustedClientKeys: { ...oldClient.trustedKeys, ...newClient.trustedKeys },
+  });
+  const receipt2 = runPublishStateMachine({ repoRoot: ws.root, adapter: adapter2 });
+  assert.equal(receipt2.state, PUBLISH_STATE.COMPLETED);
+  const baseline2 = receipt2.updated_release_state;
+  assert.equal(baseline2.packages['agistack.bot'].service_contracts.bot, '^2.1.0');
+  assert.match(baseline2.packages['agistack.bot'].contract_fingerprint, /^sha256:[0-9a-f]{64}$/);
+
+  // Batch 3: adding a new route without bumping bot contract MUST still be caught as BLOCK_UNDECLARED_CONTRACT_CHANGE!
+  fs.writeFileSync(
+    botManifestPath,
+    fs.readFileSync(botManifestPath, 'utf8')
+      .replace('"route:register:/usage"]', '"route:register:/usage", "route:register:/admin"]')
+      + '\n[[routes]]\nmethod = "POST"\npath = "/admin"\n',
+    'utf8',
+  );
+  const inv3 = loadWorkspaceInventory(ws.root);
+  const audit3 = auditPluginContractChange({
+    manifest: inv3.byId.get('agistack.bot').manifest,
+    baselinePackage: baseline2.packages['agistack.bot'],
+  });
+  assert.equal(audit3.blocked, true);
+  assert.equal(audit3.code, 'BLOCK_UNDECLARED_CONTRACT_CHANGE');
 });

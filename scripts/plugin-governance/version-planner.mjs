@@ -63,7 +63,17 @@ export function computePlanSha256({
         prerelease: item.prerelease,
         content_digest: item.content_digest,
         missing_variants: item.missing_variants ?? [],
-        ...(item.requires_client_first === true ? { requires_client_first: true } : {}),
+        ...(item.requires_client_first === true
+          ? {
+            requires_client_first: true,
+            required_service_contracts: Object.fromEntries(
+              Object.entries(item.required_service_contracts ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+            ),
+            required_capabilities: [...(item.required_capabilities ?? [])].sort(),
+            host_api_range: item.host_api_range ?? null,
+            schema_version: item.schema_version ?? null,
+          }
+          : {}),
       })),
     blockers: [...blockers].map((b) => ({
       code: b.code,

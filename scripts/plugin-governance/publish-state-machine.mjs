@@ -193,14 +193,15 @@ export function runPublishStateMachine({
     const trustedClientKeys = clientFeed?.trustedKeys ?? {};
     for (const item of clientFirstItems) {
       const plugin = inventory.byId.get(item.plugin_id);
+      // Derive authoritative readiness requirements directly from verified workspace inventory.
       const check = findReadyClientRelease({
         clientReleases: releases,
         trustedKeys: trustedClientKeys,
         requiredChannel: item.prerelease ? 'beta' : 'stable',
-        requiredContracts: item.required_service_contracts ?? plugin?.serviceContracts ?? {},
-        requiredHostApi: item.host_api_range ?? plugin?.hostApiRange ?? null,
-        requiredSchemaVersion: item.schema_version ?? plugin?.schemaVersion ?? null,
-        requiredCapabilities: item.required_capabilities ?? plugin?.requiredCapabilities ?? [],
+        requiredContracts: plugin?.serviceContracts ?? item.required_service_contracts ?? {},
+        requiredHostApi: plugin?.hostApiRange ?? item.host_api_range ?? null,
+        requiredSchemaVersion: plugin?.schemaVersion ?? item.schema_version ?? null,
+        requiredCapabilities: plugin?.requiredCapabilities ?? item.required_capabilities ?? [],
       });
       if (!check.ready) {
         blockers.push({

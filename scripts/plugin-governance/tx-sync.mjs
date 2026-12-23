@@ -409,12 +409,14 @@ export function buildUpdatedReleaseState({
 }) {
   const packages = {};
   const prevPackages = prevState?.packages ?? {};
+  const planItemsById = new Map((plan?.items ?? []).map((item) => [item.plugin_id, item]));
   const trustedSigner = inventory.trustedPublisherKeyIds[0] ?? prevState?.trusted_publisher_key_id ?? null;
 
   for (const plugin of inventory.allPlugins) {
     const node = graph.nodes.get(plugin.id);
     const prev = prevPackages[plugin.id] ?? null;
     const pub = publishedMap.get(plugin.id) ?? null;
+    const planItem = planItemsById.get(plugin.id) ?? null;
 
     if (pub) {
       const pre = isPrerelease(pub.version);
@@ -433,7 +435,19 @@ export function buildUpdatedReleaseState({
         signer_key_id: pub.signer_key_id ?? trustedSigner,
         trusted: true,
         corrupted: false,
+        ...(plugin.contractFingerprint ? { contract_fingerprint: plugin.contractFingerprint } : {}),
+        ...(plugin.serviceContracts && Object.keys(plugin.serviceContracts).length > 0
+          ? { service_contracts: { ...plugin.serviceContracts } }
+          : {}),
+        ...(plugin.hostApiRange ? { host_api: plugin.hostApiRange } : {}),
+        ...(Array.isArray(plugin.requiredCapabilities) && plugin.requiredCapabilities.length > 0
+          ? { required_capabilities: [...plugin.requiredCapabilities] }
+          : {}),
       };
+    } else if (prev && planItem?.action === 'deferred_waiting_for_client') {
+      // Preserve the previously published baseline verbatim for deferred plugins so
+      // their unpublished workspace changes are never recorded as published.
+      packages[plugin.id] = structuredClone(prev);
     } else if (prev) {
       packages[plugin.id] = {
         ...prev,

@@ -261,6 +261,30 @@ export function verifyReleasePlan({
       });
     }
 
+    // 5.5) Client-First contract requirements in plan must match live workspace manifest
+    if (item.requires_client_first === true && plugin.origin === 'official') {
+      const planContracts = JSON.stringify(
+        Object.fromEntries(Object.entries(item.required_service_contracts ?? {}).sort(([a], [b]) => a.localeCompare(b))),
+      );
+      const manifestContracts = JSON.stringify(
+        Object.fromEntries(Object.entries(plugin.serviceContracts ?? {}).sort(([a], [b]) => a.localeCompare(b))),
+      );
+      const planCaps = JSON.stringify([...(item.required_capabilities ?? [])].sort());
+      const manifestCaps = JSON.stringify([...(plugin.requiredCapabilities ?? [])].sort());
+      if (
+        planContracts !== manifestContracts
+        || planCaps !== manifestCaps
+        || (item.host_api_range ?? null) !== (plugin.hostApiRange ?? null)
+        || (item.schema_version ?? null) !== (plugin.schemaVersion ?? null)
+      ) {
+        issues.push({
+          code: 'PLAN_TAMPERED',
+          plugin_id: plugin.id,
+          message: `Client-First contract requirements for ${plugin.id} in release plan do not match current workspace manifest`,
+        });
+      }
+    }
+
     // 6) Host API compatibility
     if (plugin.origin === 'official' && plugin.hostApiRange && inventory.toolchain.hostApiVersion) {
       if (!satisfiesRange(inventory.toolchain.hostApiVersion, plugin.hostApiRange)) {
