@@ -10,7 +10,7 @@ import type { OpenskyDisplayDto } from '@agistack/opensky-contracts/generated/Op
 import type { OpenskySettingsDto } from '@agistack/opensky-contracts/generated/OpenskySettingsDto';
 
 import { translateOpensky, type OpenskyI18nKey } from './locale';
-import { fetchDisplays, selectDisplay } from './openskyApi';
+import { fetchDisplays, formatOpenskyError, selectDisplay } from './openskyApi';
 
 export type OpenskyReviewMode = 'matters' | 'every' | 'never';
 export type OpenskyRiskSensitivity = 'standard' | 'strict' | 'relaxed';
@@ -191,7 +191,7 @@ export function OpenskySettingsPanel({
       setNotice(tr('opensky.settings.saved'));
     } catch (err) {
       reportIssue?.('write', true);
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setSaving(false);
     }

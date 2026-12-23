@@ -409,6 +409,25 @@ export function PluginMarketTab({
               <span className="pill mono">{t('plugin.catalog.permissions', { count: detail.permissions_required.length })}</span>
             )}
           </div>
+          {(detail.permissions_required.length > 0 || (detail.permissions_optional?.length ?? 0) > 0) && (
+            <details style={{ marginBottom: 10, fontSize: 12 }} data-testid="plugin-detail-permissions">
+              <summary style={{ cursor: 'pointer', fontWeight: 500 }}>
+                {t('plugin.install.requiredPermissions', { count: detail.permissions_required.length })}
+              </summary>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                {detail.permissions_required.map((perm) => (
+                  <code key={`detail-req-${perm}`} className="pill mono" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                    {perm}
+                  </code>
+                ))}
+                {(detail.permissions_optional ?? []).map((perm) => (
+                  <code key={`detail-opt-${perm}`} className="pill mono" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                    {perm}
+                  </code>
+                ))}
+              </div>
+            </details>
+          )}
           {detailVersions.length > 0 && (
             <div style={{ marginBottom: 10 }} data-testid="market-versions-list">
               <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>

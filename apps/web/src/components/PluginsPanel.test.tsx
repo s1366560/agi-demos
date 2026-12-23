@@ -530,4 +530,52 @@ describe('PluginsPanel (Zero-Privilege Schema v2 Plugin Hub)', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(toggleSpy).not.toHaveBeenCalled();
   });
+
+  it('discloses required and optional permissions, verified package SHA-256 semantics, and clear denial prompts on first install', async () => {
+    const firstInstallReport = {
+      ...sampleInspection,
+      id: 'agistack-plugin-text-metrics',
+      name: '@agistack/plugin-text-metrics',
+      version: '1.1.0',
+      trusted: true,
+      signer_key_id: 'official-key-1',
+      permissions_required: ['desktop:input', 'desktop:capture', 'route:register:/status'],
+      permissions_optional: ['ui:notify'],
+      added_permissions: [],
+      removed_permissions: [],
+    };
+    vi.spyOn(hostApiClient, 'inspectPlugin')
+      .mockResolvedValueOnce(firstInstallReport)
+      .mockResolvedValueOnce({ ...firstInstallReport, entries_valid: false, entry_error: 'bad manifest' });
+    vi.spyOn(hostApiClient, 'installPlugin').mockRejectedValueOnce(new HttpError(403, '{"error":"FORBIDDEN"}'));
+
+    render(<PluginsPanel access={admin} profile="desktop" />);
+    fireEvent.click(await screen.findByRole('tab', { name: /Market/ }));
+    const card = await screen.findByTestId('market-card-agistack-plugin-text-metrics');
+    fireEvent.click(card.querySelector('button.primary')!);
+
+    const reviewCard = await screen.findByTestId('plugin-install-review-card');
+    const permsSummary = await screen.findByTestId('install-permissions-summary');
+    expect(permsSummary).toHaveTextContent('desktop:input');
+    expect(permsSummary).toHaveTextContent('desktop:capture');
+    expect(permsSummary).toHaveTextContent('route:register:/status');
+    expect(permsSummary).toHaveTextContent('ui:notify');
+    expect(reviewCard).toHaveTextContent(`Verified package SHA-256 ${firstInstallReport.package_sha256}`);
+
+    act(() => localeRuntime.setLocale('zh-CN'));
+    expect(reviewCard).toHaveTextContent(`已校验插件包 SHA-256 ${firstInstallReport.package_sha256}`);
+    act(() => localeRuntime.setLocale('en'));
+
+    // Synchronous HTTP 403 denial reports permission denied rather than "check the task feed".
+    fireEvent.click(screen.getByTestId('plugin-confirm-install'));
+    const denialAlert = await screen.findByRole('alert');
+    expect(denialAlert).toHaveTextContent(/permission denied|not authorized|denied/i);
+    expect(denialAlert).not.toHaveTextContent(/check the task feed/i);
+
+    // Invalid archive entries explain why installation is blocked.
+    fireEvent.click(card.querySelector('button.primary')!);
+    const invalidAlert = await screen.findByTestId('plugin-entry-invalid-alert');
+    expect(invalidAlert).toHaveTextContent(/validation failed|cannot be installed/i);
+    expect(screen.getByTestId('plugin-confirm-install')).toBeDisabled();
+  });
 });

@@ -145,10 +145,12 @@
 
 .opensky-page {
   width: min(100%, 880px);
-  height: 100%;
+  min-height: 100%;
+  height: auto;
+  flex: 0 0 auto;
+  box-sizing: border-box;
   margin-inline: auto;
   padding: clamp(14px, 3vw, 28px);
-  overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -166,6 +168,7 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .opensky-title-group {
@@ -184,6 +187,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex-shrink: 0;
   padding: 14px;
   background: var(--bg-subcard);
   border: 1px solid var(--border-subtle);

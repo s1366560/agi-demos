@@ -249,9 +249,9 @@ impl DesktopNativeDriver for X11DesktopDriver {
 
         let mut pressed: Vec<String> = Vec::with_capacity(mapped_mods.len());
         for m in &mapped_mods {
-            if let Err(err) = Self::run_fixed_tool(XDOTOOL_BIN, &["keydown", "--", m]).await {
+            if let Err(err) = self.run_xdotool(&["keydown", "--", m]).await {
                 for held in pressed.iter().rev() {
-                    let _ = Self::run_fixed_tool(XDOTOOL_BIN, &["keyup", "--", held]).await;
+                    let _ = self.run_xdotool(&["keyup", "--", held]).await;
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.held_modifiers.retain(|existing| existing != held);
                 }
@@ -265,11 +265,15 @@ impl DesktopNativeDriver for X11DesktopDriver {
             }
             pressed.push(m.clone());
         }
-
-        let click_res =
-            Self::run_fixed_tool(XDOTOOL_BIN, &["click", "--repeat", &repeat, "--", btn]).await;
+        self.set_button_held(btn, true);
+        let click_res = self
+            .run_xdotool(&["click", "--repeat", &repeat, "--", btn])
+            .await;
+        if click_res.is_ok() {
+            self.set_button_held(btn, false);
+        }
         for m in pressed.iter().rev() {
-            let _ = Self::run_fixed_tool(XDOTOOL_BIN, &["keyup", "--", m]).await;
+            let _ = self.run_xdotool(&["keyup", "--", m]).await;
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.held_modifiers.retain(|existing| existing != m);
         }
@@ -752,43 +756,34 @@ fn canonicalize_x11_window_id(raw: &str) -> Option<String> {
     (val > 0).then(|| val.to_string())
 }
 
-/// Builds strict `/usr/bin/import` arguments honoring window and display scope.
-///
-/// - Positive numeric/hex X11 window IDs pass `-window <id>`.
-/// - Non-numeric window IDs (e.g. `"root"`, Electron source IDs) and any
-///   `display_id` without a window target fail closed so `DesktopControlPort`
-///   delegates to the scoped Electron capture bridge instead of capturing `root`.
+/// Builds strict `/usr/bin/import` arguments honoring window and display scope
+/// (positive numeric/hex window IDs only; non-numeric IDs and bare `display_id` fail closed).
 pub fn build_x11_import_args(
     display_id: Option<&str>,
     effective_window_id: Option<&str>,
     format: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    let use_jpeg = matches!(
+    let out_arg = if matches!(
         format.map(str::to_ascii_lowercase).as_deref(),
         Some("jpeg" | "jpg")
-    );
-    let out_arg = if use_jpeg { "jpeg:-" } else { "png:-" };
-
+    ) {
+        "jpeg:-"
+    } else {
+        "png:-"
+    };
     if let Some(raw_wid) = effective_window_id {
-        let Some(wid) = canonicalize_x11_window_id(raw_wid) else {
-            return Err(
-                "X11 native import requires numeric/hex window_id; delegate to scoped bridge"
-                    .into(),
-            );
-        };
+        let wid = canonicalize_x11_window_id(raw_wid).ok_or_else(|| {
+            "X11 native import requires numeric/hex window_id; delegate to scoped bridge"
+                .to_string()
+        })?;
         return Ok(vec!["-window".into(), wid, out_arg.into()]);
     }
-
     if let Some(raw_did) = display_id {
         if raw_did.trim().is_empty() {
             return Err("invalid empty X11 display_id".into());
         }
-        return Err(
-            "X11 native import cannot scope capture to display_id without a window target; delegate to scoped bridge"
-                .into(),
-        );
+        return Err("X11 native import cannot scope capture to display_id without a window target; delegate to scoped bridge".into());
     }
-
     Ok(vec!["-window".into(), "root".into(), out_arg.into()])
 }
 

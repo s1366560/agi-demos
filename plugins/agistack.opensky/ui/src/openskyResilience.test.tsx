@@ -615,4 +615,82 @@ describe('agistack.opensky resilience and RBAC', () => {
       (window as unknown as { agistackDesktop?: unknown }).agistackDesktop = prevDesktop;
     }
   });
+
+  it('workbench_discloses_disconnected_bridge_and_formats_sandbox_denial_errors_clearly', async () => {
+    const forbiddenErr = Object.assign(new Error('Plugin request failed'), {
+      status: 403,
+      failure: { code: 'FORBIDDEN' },
+    });
+    const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/status') {
+        return {
+          mounted: true,
+          active: false,
+          mode: 'idle',
+          locale: 'en',
+          hotkey: 'CommandOrControl+Shift+Space',
+          window_locked: false,
+          locked_window_title: null,
+          selected_display_id: 'display-1',
+          voice_active: false,
+          recording_active: false,
+          model_bound: false,
+          active_model: null,
+          active_realtime_model: null,
+          active_workflow_id: null,
+          learning_workflow_name: null,
+          pending_consent_id: null,
+        };
+      }
+      if (path === '/workflows') return [];
+      if (path === '/diagnostics') {
+        return {
+          platform: 'macos',
+          all_ok: false,
+          items: [
+            {
+              name: 'surface_bridge',
+              ok: false,
+              skipped: false,
+              detail: 'Desktop surface bridge disconnected; OS permissions and physical consent UI unverified',
+            },
+          ],
+          checked_at_ms: 1700000000000,
+        };
+      }
+      if (path === '/displays') return [];
+      if (path === '/window-lock') return { window_locked: false, window_id: null, title: null };
+      if (path === '/recordings') return [];
+      if (path === '/permissions') {
+        return {
+          platform: 'macos',
+          surface_bridge_connected: false,
+          permissions: { accessibility: 'unknown', screen: 'unknown', microphone: 'unknown' },
+          bridge_permissions: null,
+          driver_helpers: { capture_helper: true },
+        };
+      }
+      if (path === '/command' && init?.method === 'POST') {
+        throw forbiddenErr;
+      }
+      throw new Error(`Unexpected fetch: ${path}`);
+    });
+
+    const sdk = makeSdk({ fetch });
+    render(<OpenskyWorkbench sdk={sdk} host={makeHost()} />);
+
+    const bridgeNotice = await screen.findByTestId('opensky-bridge-disconnected-notice');
+    expect(bridgeNotice.textContent).toMatch(/surface bridge disconnected/i);
+    expect(
+      (screen.getByTestId('opensky-perm-request-screen') as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // Triggering a sandboxed 403 command denial renders an explicit HTTP 403 / permission-denied prompt,
+    // never bare opaque "Plugin request failed".
+    fireEvent.click(screen.getByTestId('opensky-toggle-bar'));
+    const errBox = await screen.findByTestId('opensky-workbench-error');
+    expect(errBox.textContent).toMatch(/403|permission denied/i);
+    expect(errBox.textContent).toContain('FORBIDDEN');
+    expect(errBox.textContent).not.toBe('Plugin request failed');
+  });
 });

@@ -158,8 +158,9 @@ impl SurfaceBridgeTransport for ControlledSurfaceBridge {
                 "session_id": params.get("session_id").cloned().unwrap_or_else(|| json!("audio-1")),
             })),
             "capture.permissions" => Ok(json!({
-                "accessibility": "granted",
-                "screen_recording": "granted",
+                "platform": "darwin",
+                "accessibility": true,
+                "screen": "granted",
                 "microphone": "granted",
             })),
             _ => Ok(json!({ "ok": true, "method": method })),

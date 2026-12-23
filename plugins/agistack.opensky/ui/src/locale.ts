@@ -70,6 +70,16 @@ export const en = {
   'opensky.workbench.recordingPathCopied': 'Managed recording path: {path}',
   'opensky.workbench.requestPerm': 'Check / Request',
   'opensky.workbench.openOsSettings': 'OS Settings',
+  'opensky.workbench.bridgeDisconnected':
+    'Surface bridge disconnected — OS permission status is unverified and cannot be requested here.',
+  'opensky.error.unauthorized': 'Authentication required (HTTP 401). Sign in again and retry.',
+  'opensky.error.forbidden':
+    'Permission denied (HTTP 403). Your current account or plugin grants do not allow this action.',
+  'opensky.error.rejected': 'Request rejected: invalid or unsupported parameters (HTTP 400).',
+  'opensky.error.conflict':
+    'Action rejected or blocked by desktop safety policy (HTTP 409).',
+  'opensky.error.unavailable':
+    'Desktop runtime or surface bridge is unavailable (HTTP 503).',
   'opensky.settings.title': 'Opensky Settings',
   'opensky.settings.subtitle':
     'Configure approval review mode, risk sensitivity, target display, control sharing, and desktop preferences.',
@@ -183,6 +193,13 @@ export const zhCN: Record<OpenskyI18nKey, string> = {
   'opensky.workbench.recordingPathCopied': '受管录屏路径：{path}',
   'opensky.workbench.requestPerm': '检查/申请',
   'opensky.workbench.openOsSettings': '系统设置',
+  'opensky.workbench.bridgeDisconnected':
+    '桌面表面桥接未连接 — 无法核验当前系统权限状态，也无法在此发起授权请求。',
+  'opensky.error.unauthorized': '需要重新认证（HTTP 401），请重新登录后再试。',
+  'opensky.error.forbidden': '权限不足（HTTP 403）：当前账号或插件授权不允许执行此操作。',
+  'opensky.error.rejected': '请求被拒绝：参数无效或不受支持（HTTP 400）。',
+  'opensky.error.conflict': '操作被拒绝或受桌面安全策略阻止（HTTP 409）。',
+  'opensky.error.unavailable': '桌面运行时或表面桥接不可用（HTTP 503）。',
   'opensky.settings.title': 'Opensky 设置',
   'opensky.settings.subtitle': '配置确认策略、风险灵敏度、目标显示器、控件共享和桌面偏好。',
   'opensky.settings.reviewMode': '操作审核模式',
@@ -242,6 +259,13 @@ export const zhTW: Record<OpenskyI18nKey, string> = {
   'opensky.workbench.diagnostics': '診斷',
   'opensky.workbench.recordings': '錄影紀錄',
   'opensky.workbench.permissions': '系統權限',
+  'opensky.workbench.bridgeDisconnected':
+    '桌面表面橋接未連線 — 無法核驗目前系統權限狀態，也無法在此發起授權請求。',
+  'opensky.error.unauthorized': '需要重新驗證（HTTP 401），請重新登入後再試。',
+  'opensky.error.forbidden': '權限不足（HTTP 403）：目前帳號或外掛授權不允許執行此操作。',
+  'opensky.error.rejected': '請求遭拒：參數無效或不受支援（HTTP 400）。',
+  'opensky.error.conflict': '操作遭拒或受桌面安全策略阻止（HTTP 409）。',
+  'opensky.error.unavailable': '桌面執行環境或表面橋接無法使用（HTTP 503）。',
   'opensky.settings.title': 'Opensky 設定',
   'opensky.settings.locale': '助手語言',
   'opensky.settings.hotkey': '懸浮指令列全域快速鍵',
@@ -289,6 +313,14 @@ export const ko: Record<OpenskyI18nKey, string> = {
   'opensky.workbench.diagnostics': '진단',
   'opensky.workbench.recordings': '화면 녹화',
   'opensky.workbench.permissions': '시스템 권한',
+  'opensky.workbench.bridgeDisconnected':
+    '데스크톱 서피스 브리지가 연결되지 않아 OS 권한 상태를 확인하거나 요청할 수 없습니다.',
+  'opensky.error.unauthorized': '인증이 필요합니다 (HTTP 401). 다시 로그인한 후 시도하세요.',
+  'opensky.error.forbidden':
+    '권한이 거부되었습니다 (HTTP 403). 현재 계정 또는 플러그인 권한으로 이 작업을 수행할 수 없습니다.',
+  'opensky.error.rejected': '요청이 거부되었습니다: 잘못되었거나 지원되지 않는 매개변수입니다 (HTTP 400).',
+  'opensky.error.conflict': '데스크톱 안전 정책에 의해 작업이 거부되었습니다 (HTTP 409).',
+  'opensky.error.unavailable': '데스크톱 런타임 또는 서피스 브리지를 사용할 수 없습니다 (HTTP 503).',
   'opensky.settings.title': 'Opensky 설정',
   'opensky.settings.locale': '도우미 언어',
   'opensky.settings.hotkey': '플로팅 바 전역 단축키',

@@ -32,6 +32,7 @@ import {
   fetchStatus,
   fetchWindowLock,
   fetchWorkflows,
+  formatOpenskyError,
   getDesktopRevealBridge,
   openPermissionSettings,
   requestPermission,
@@ -48,10 +49,6 @@ import {
   type WindowLockResponse,
 } from './openskyApi';
 import { canManageOpensky, WorkbenchEnvSection } from './WorkbenchEnvSection';
-
-function formatRejectReason(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason);
-}
 
 export function OpenskyWorkbench({
   sdk,
@@ -109,16 +106,16 @@ export function OpenskyWorkbench({
       (r): r is PromiseRejectedResult => r.status === 'rejected',
     );
     if (statusResult.status === 'rejected') {
-      setError(`Failed to load Opensky status: ${formatRejectReason(statusResult.reason)}`);
+      setError(`Failed to load Opensky status: ${formatOpenskyError(statusResult.reason, tr)}`);
     } else if (rejected.length === results.length) {
-      setError(`Failed to load Opensky workbench: ${formatRejectReason(rejected[0].reason)}`);
+      setError(`Failed to load Opensky workbench: ${formatOpenskyError(rejected[0].reason, tr)}`);
     } else if (rejected.length > 0) {
       setError(
-        `Some Opensky sections could not be loaded (${rejected.length}/${results.length}): ${formatRejectReason(rejected[0].reason)}`,
+        `Some Opensky sections could not be loaded (${rejected.length}/${results.length}): ${formatOpenskyError(rejected[0].reason, tr)}`,
       );
     }
     setBusy(null);
-  }, [sdk]);
+  }, [sdk, tr]);
 
   useEffect(() => {
     void refreshAll();
@@ -134,7 +131,7 @@ export function OpenskyWorkbench({
       const next = await fetchDiagnostics(sdk);
       setDiagnostics(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -155,7 +152,7 @@ export function OpenskyWorkbench({
         `${wf.name}: ${result.status} (${result.steps_executed} steps, run ${result.run_id})`,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -184,7 +181,7 @@ export function OpenskyWorkbench({
       setShowCreateForm(false);
       setNotice(`Saved workflow "${created.name}".`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -198,7 +195,7 @@ export function OpenskyWorkbench({
       await deleteWorkflow(sdk, id);
       setWorkflows((prev) => prev.filter((item) => item.id !== id));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -213,7 +210,7 @@ export function OpenskyWorkbench({
       setLesson(dto);
       setNotice(`Learning started: ${dto.name ?? lessonName.trim()}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -226,7 +223,7 @@ export function OpenskyWorkbench({
       const dto = await reviewLearning(sdk);
       setLesson(dto);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -243,7 +240,7 @@ export function OpenskyWorkbench({
       setLessonName('');
       setNotice(`Saved learned workflow "${wf.name}".`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -255,7 +252,7 @@ export function OpenskyWorkbench({
       await cancelLearning(sdk);
       setLesson(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -272,7 +269,7 @@ export function OpenskyWorkbench({
       );
       setStatus((prev) => (prev ? { ...prev, selected_display_id: displayId } : prev));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -288,7 +285,7 @@ export function OpenskyWorkbench({
       );
       setWindowLockState(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -315,7 +312,7 @@ export function OpenskyWorkbench({
       setStatus(nextStatus);
       setRecordings(nextRecs);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -341,7 +338,7 @@ export function OpenskyWorkbench({
         setNotice(tr('opensky.workbench.recordingPathCopied', { path: targetPath }));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -363,7 +360,7 @@ export function OpenskyWorkbench({
         setPermissions(await fetchPermissions(sdk));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -383,7 +380,7 @@ export function OpenskyWorkbench({
       });
       if (res.message) setNotice(res.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }
@@ -396,7 +393,7 @@ export function OpenskyWorkbench({
       if (res.status) setStatus(res.status);
       setNotice(tr('opensky.bar.stopped'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setBusy(null);
     }

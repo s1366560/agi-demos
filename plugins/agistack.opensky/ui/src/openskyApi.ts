@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
+import type { OpenskyI18nKey } from './locale';
 import type { OpenskyCommandRequest } from '@agistack/opensky-contracts/generated/OpenskyCommandRequest';
 import type { OpenskyCommandResponse } from '@agistack/opensky-contracts/generated/OpenskyCommandResponse';
 import type { OpenskyDiagnosticsDto } from '@agistack/opensky-contracts/generated/OpenskyDiagnosticsDto';
@@ -241,6 +242,63 @@ function extractErrorStatus(err: unknown): number | undefined {
   if (!err || typeof err !== 'object') return undefined;
   const candidate = (err as { status?: unknown }).status;
   return typeof candidate === 'number' ? candidate : undefined;
+}
+
+export function extractOpenskyErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const failure = (err as { failure?: { code?: unknown } }).failure;
+  if (failure && typeof failure.code === 'string' && failure.code.trim()) {
+    return failure.code.trim();
+  }
+  const status = extractErrorStatus(err);
+  return status && status > 0 ? `HTTP_${status}` : undefined;
+}
+
+/**
+ * Formats host/sandbox route errors into clear user-facing denial/failure prompts.
+ * In sandboxed plugin frames, `guest.tsx` emits `Error('Plugin request failed')`
+ * carrying `{ status, failure: { code } }`; surface the HTTP status and code
+ * rather than leaving an opaque generic error.
+ */
+export function formatOpenskyError(
+  err: unknown,
+  tr: (key: OpenskyI18nKey, params?: Record<string, string | number>) => string,
+): string {
+  const status = extractErrorStatus(err);
+  const code =
+    err && typeof err === 'object'
+      ? (() => {
+          const raw = (err as { failure?: { code?: unknown } }).failure?.code;
+          return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+        })()
+      : undefined;
+  const rawMessage = err instanceof Error ? err.message.trim() : String(err).trim();
+  const isGeneric = !rawMessage || rawMessage === 'Plugin request failed';
+
+  const statusText =
+    status === 401
+      ? tr('opensky.error.unauthorized')
+      : status === 403
+        ? tr('opensky.error.forbidden')
+        : status === 400
+          ? tr('opensky.error.rejected')
+          : status === 409
+            ? tr('opensky.error.conflict')
+            : status === 503
+              ? tr('opensky.error.unavailable')
+              : null;
+
+  const base = statusText
+    ? !isGeneric && !rawMessage.includes(statusText)
+      ? `${statusText} (${rawMessage})`
+      : statusText
+    : !isGeneric
+      ? rawMessage
+      : status && status > 0
+        ? `Request failed (HTTP ${status})`
+        : 'Plugin request failed';
+
+  return code && !base.includes(code) ? `${base} [${code}]` : base;
 }
 
 /** Subscribes to `GET /api/v1/p/agistack.opensky/stream` via scoped SDK eventSource. */

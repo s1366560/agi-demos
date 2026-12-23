@@ -539,3 +539,84 @@ async fn x11_aborted_mouse_drag_releases_pressed_mouse_button_before_arbiter_unl
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn x11_aborted_mouse_click_releases_pressed_mouse_button_before_arbiter_unlock() {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let tmp =
+        std::env::temp_dir().join(format!("agistack-x11-click-abort-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let log_file = tmp.join("xdotool.log");
+    let click_started = tmp.join("click.started");
+    let fake_xdotool = tmp.join("fake-xdotool");
+
+    let sleep_bin = ["/bin/sleep", "/usr/bin/sleep"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).is_file())
+        .expect("unix sleep binary required for click abort test");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = \"click\" ]; then\n  printf '1' > '{}'\n  exec '{sleep_bin}' 30\nfi\nexit 0\n",
+        log_file.display(),
+        click_started.display(),
+    );
+    fs::write(&fake_xdotool, script).unwrap();
+    fs::set_permissions(&fake_xdotool, Permissions::from_mode(0o755)).unwrap();
+
+    let driver = Arc::new(X11DesktopDriver::with_xdotool_override(fake_xdotool));
+    let arbiter = Arc::new(DesktopHardwareArbiter::new());
+
+    let drv_op = Arc::clone(&driver);
+    let drv_rel = Arc::clone(&driver);
+    let arb_task = Arc::clone(&arbiter);
+    let handle = tokio::spawn(async move {
+        arb_task
+            .run_with_epoch_guard(
+                move |_epoch| async move {
+                    drv_op
+                        .mouse_click_in_place(DesktopMouseButton::Left, 1, &[])
+                        .await
+                },
+                move || async move {
+                    let _ = drv_rel.release_all_modifiers().await;
+                },
+            )
+            .await
+    });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !click_started.is_file() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "fake xdotool should reach click invocation"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    handle.abort();
+    let join_err = handle.await.expect_err("click task should be cancelled");
+    assert!(join_err.is_cancelled());
+
+    let _next_guard = tokio::time::timeout(Duration::from_secs(5), arbiter.lock_physical_input())
+        .await
+        .expect("arbiter must unlock after click abort cleanup completes");
+
+    let lines: Vec<String> = fs::read_to_string(&log_file)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        lines.iter().any(|l| l == "click --repeat 1 -- 1"),
+        "click must have invoked xdotool click for button 1; log={lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l == "mouseup -- 1"),
+        "aborted X11 click must release mouse button 1 BEFORE physical-input mutex unlocks; log={lines:?}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

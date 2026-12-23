@@ -229,6 +229,15 @@ export function WorkbenchEnvSection({
             {permissions?.platform && <span className="pill mono">{permissions.platform}</span>}
           </div>
         </div>
+        {permissions?.surface_bridge_connected === false && (
+          <div
+            className="opensky-error"
+            role="status"
+            data-testid="opensky-bridge-disconnected-notice"
+          >
+            {tr('opensky.workbench.bridgeDisconnected')}
+          </div>
+        )}
         <ul className="opensky-list">
           {PERM_TARGETS.map((target) => {
             const permText = resolvePermissionStatus(permissions, target);
@@ -251,7 +260,11 @@ export function WorkbenchEnvSection({
                     type="button"
                     className="btn sm"
                     data-testid={`opensky-perm-request-${target}`}
-                    disabled={!canManage || busy !== null}
+                    disabled={
+                      !canManage ||
+                      busy !== null ||
+                      permissions?.surface_bridge_connected === false
+                    }
                     onClick={() => void onPermissionAction(target, false)}
                   >
                     {tr('opensky.workbench.requestPerm')}

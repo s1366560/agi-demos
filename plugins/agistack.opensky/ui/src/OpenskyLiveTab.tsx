@@ -17,6 +17,7 @@ import { translateOpensky, type OpenskyI18nKey } from './locale';
 import {
   fetchStatus,
   fetchWindowLock,
+  formatOpenskyError,
   setWindowLock,
   submitCommand,
   triggerEmergencyStop,
@@ -73,11 +74,11 @@ export function OpenskyLiveTab({ sdk }: OpenskyLiveTabProps): React.JSX.Element 
       setStatus(nextStatus);
       if (nextLock) setWindowLockState(nextLock);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setLoading(false);
     }
-  }, [sdk]);
+  }, [sdk, tr]);
 
   useEffect(() => {
     void loadSnapshot();
@@ -153,7 +154,7 @@ export function OpenskyLiveTab({ sdk }: OpenskyLiveTabProps): React.JSX.Element 
           : prev,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     }
   };
 
@@ -168,7 +169,7 @@ export function OpenskyLiveTab({ sdk }: OpenskyLiveTabProps): React.JSX.Element 
       setNotice(tr('opensky.bar.stopped'));
       pushTimeline('stop', tr('opensky.bar.stopped'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     } finally {
       setStopping(false);
     }
@@ -185,7 +186,7 @@ export function OpenskyLiveTab({ sdk }: OpenskyLiveTabProps): React.JSX.Element 
         window_only: null,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatOpenskyError(err, tr));
     }
   };
 

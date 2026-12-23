@@ -27,7 +27,9 @@ import type { RiskCostDto } from '@agistack/opensky-contracts/generated/RiskCost
 import { translateOpensky, type OpenskyI18nKey } from './locale';
 import {
   controlVoice,
+  extractOpenskyErrorCode,
   fetchStatus,
+  formatOpenskyError,
   getSurfaceBarBridge,
   submitCommand,
   triggerEmergencyStop,
@@ -269,14 +271,14 @@ export function FloatingBarView({
         }
       } catch (err) {
         setTrouble({
-          code: 'COMMAND_ERROR',
-          message: err instanceof Error ? err.message : String(err),
+          code: extractOpenskyErrorCode(err) ?? 'COMMAND_ERROR',
+          message: formatOpenskyError(err, tr),
         });
       } finally {
         setSubmitting(false);
       }
     },
-    [activeLocale, resetNextSession, sdk, status?.selected_display_id, submitting],
+    [activeLocale, resetNextSession, sdk, status?.selected_display_id, submitting, tr],
   );
 
   const handleToggleVoice = async (): Promise<void> => {
@@ -330,8 +332,8 @@ export function FloatingBarView({
       }
     } catch (err) {
       setTrouble({
-        code: 'VOICE_ERROR',
-        message: err instanceof Error ? err.message : String(err),
+        code: extractOpenskyErrorCode(err) ?? 'VOICE_ERROR',
+        message: formatOpenskyError(err, tr),
       });
     } finally {
       setVoiceBusy(false);
@@ -349,8 +351,8 @@ export function FloatingBarView({
       });
     } catch (err) {
       setTrouble({
-        code: 'VOICE_INTERRUPT_ERROR',
-        message: err instanceof Error ? err.message : String(err),
+        code: extractOpenskyErrorCode(err) ?? 'VOICE_INTERRUPT_ERROR',
+        message: formatOpenskyError(err, tr),
       });
     }
   };
@@ -404,8 +406,8 @@ export function FloatingBarView({
       setNotice(tr('opensky.bar.stopped'));
     } catch (err) {
       setTrouble({
-        code: 'STOP_ERROR',
-        message: err instanceof Error ? err.message : String(err),
+        code: extractOpenskyErrorCode(err) ?? 'STOP_ERROR',
+        message: formatOpenskyError(err, tr),
       });
     } finally {
       setStopping(false);
