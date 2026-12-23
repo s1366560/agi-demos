@@ -88,7 +88,8 @@ export function PluginInstalledTab({
   // Show those candidates explicitly and revalidate them in the batch preview.
   const updates = candidates.filter(u => versions.get(u.plugin_id) === u.current_version
     || (filter === 'all' && !versions.has(u.plugin_id)));
-  const unloaded = updates.filter(u => !versions.has(u.plugin_id));
+  const actionableUpdates = updates.filter(u => !u.requires_client_upgrade);
+  const unloaded = actionableUpdates.filter(u => !versions.has(u.plugin_id));
   const updatesById = new Map(updates.map((u) => [u.plugin_id, u]));
   const updatesBusy = !!batchState || checkingUpdates || refreshing || busyId !== null;
 
@@ -135,7 +136,7 @@ export function PluginInstalledTab({
             </button>
           ))}
         </div>
-        {access.can_manage_plugins && (onCheckUpdates || (onUpdateAll && updates.length > 0)) && (
+        {access.can_manage_plugins && (onCheckUpdates || (onUpdateAll && actionableUpdates.length > 0)) && (
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             {onCheckUpdates && (
               <button
@@ -148,15 +149,15 @@ export function PluginInstalledTab({
                 {checkingUpdates ? t('plugin.installedTab.checking') : t('plugin.installedTab.checkUpdates')}
               </button>
             )}
-            {onUpdateAll && updates.length > 0 && (
+            {onUpdateAll && actionableUpdates.length > 0 && (
               <button
                 type="button"
                 className="btn primary sm"
                 data-testid="plugin-update-all"
                 disabled={updatesBusy}
-                onClick={() => void onUpdateAll(updates)}
+                onClick={() => void onUpdateAll(actionableUpdates)}
               >
-                {t('plugin.installedTab.updateAll', { count: updates.length })}
+                {t('plugin.installedTab.updateAll', { count: actionableUpdates.length })}
               </button>
             )}
           </div>
@@ -204,7 +205,23 @@ export function PluginInstalledTab({
                   <strong>{plugin.name}</strong>
                   <span>{plugin.description}</span>
                 </button>
-                {pendingUpdate && access.can_manage_plugins && (
+                {pendingUpdate && access.can_manage_plugins && (pendingUpdate.requires_client_upgrade ? (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    data-testid={`update-upgrade-required-${plugin.id}`}
+                    disabled
+                  >
+                    {pendingUpdate.min_client_version ?? pendingUpdate.min_host_version
+                      ? t('plugin.installedTab.updateRequiresUpgrade', {
+                          version: pendingUpdate.upgrade_version ?? pendingUpdate.latest_version,
+                          minVersion: pendingUpdate.min_client_version ?? pendingUpdate.min_host_version ?? '',
+                        })
+                      : t('plugin.installedTab.updateRequiresUpgradeGeneric', {
+                          version: pendingUpdate.upgrade_version ?? pendingUpdate.latest_version,
+                        })}
+                  </button>
+                ) : (
                   <button
                     type="button"
                     className="btn primary sm"
@@ -217,7 +234,7 @@ export function PluginInstalledTab({
                       current: pendingUpdate.current_version, latest: pendingUpdate.latest_version,
                     })}
                   </button>
-                )}
+                ))}
                 <span className={'pill ' + (!plugin.enabled ? '' : plugin.state === 'active' ? 'ok' : 'err')}>
                   {plugin.enabled ? stateLabel(t, plugin.state) : t('common.disabled')}
                 </span>

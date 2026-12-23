@@ -56,6 +56,11 @@ export function PluginInstallReview({
   const { t } = useI18n();
   const localMarket = spec.startsWith('local-market:');
   const incompatible = report.compatibility.state === 'incompatible';
+  const hardBlocked =
+    incompatible &&
+    (report.compatibility.reason?.includes('ERR_CLIENT_UPGRADE_REQUIRED') ||
+      report.compatibility.reason?.includes('ERR_UNSUPPORTED_ENVIRONMENT') ||
+      false);
   const needsTrust = report.requires_publisher_trust !== false && !verified(report);
   const missingDigest = (localMarket || report.requires_publisher_trust !== false) &&
     !/^[a-f0-9]{64}$/.test(report.package_sha256 ?? '');
@@ -99,6 +104,7 @@ export function PluginInstallReview({
     (requiresConsent && (!reviewed || incompatible || !canManageGrants || approvedReview !== review.review_token)) ||
     (migration !== undefined && (!canManageGrants || !validMigration || approvedMigration !== migration)) ||
     !report.entries_valid ||
+    hardBlocked ||
     (incompatible && !acceptCompatibility) ||
     (needsTrust && (!local || !acceptDevelopment));
 
@@ -209,7 +215,11 @@ export function PluginInstallReview({
           </> : <>{t('plugin.allowSessionDocuments')} <code>event:request:host.session.document</code></>}
         </label>
       )}
-      {incompatible && !requiresConsent && (
+      {hardBlocked ? (
+        <div role="alert" data-testid="compat-hard-blocked">
+          {t('plugin.hardBlockedReason')} {report.compatibility.reason}
+        </div>
+      ) : incompatible && !requiresConsent && (
         <label>
           <input
             type="checkbox"

@@ -236,6 +236,18 @@ export function PluginMarketTab({
       <div className="panel-grid" data-testid="plugin-market-grid">
         {(market?.items ?? []).map((item) => {
           const compatState = item.compatibility?.state ?? 'compatible';
+          const resolution = item.resolution;
+          const resStatus = resolution?.status;
+          const upgradeVersion = resolution?.latest_visible_requires_upgrade_version;
+          const minRequired = resolution?.min_client_version ?? resolution?.min_host_version;
+          const cardBlocked =
+            resStatus === 'upgrade_required' ||
+            resStatus === 'update_requires_upgrade' ||
+            resStatus === 'unsupported_or_unknown';
+          const installableTarget = !local && resolution?.latest_installable_version
+            ? `${item.id}@${resolution.latest_installable_version}`
+            : item.install_spec;
+          const desktopUpdater = typeof window !== 'undefined' ? window.agistackDesktop?.updater : undefined;
           const olderLocal = local && item.installed && !item.update_available && item.version !== item.installed_version;
           const { name, description } = catalogText(item, locale, t);
           return (
@@ -308,11 +320,59 @@ export function PluginMarketTab({
                   </span>
                 )}
               </div>
+              {upgradeVersion && (
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: 'var(--text-muted)',
+                    marginBottom: 8,
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                  data-testid={`market-upgrade-notice-${item.id}`}
+                >
+                  <span className="pill warn">
+                    {minRequired
+                      ? t('plugin.marketUpgradeNotice', { version: upgradeVersion, minVersion: minRequired })
+                      : t('plugin.marketUpgradeNoticeGeneric', { version: upgradeVersion })}
+                  </span>
+                  {desktopUpdater && (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      data-testid={`market-client-upgrade-${item.id}`}
+                      onClick={() => void desktopUpdater.checkForUpdates()}
+                    >
+                      {t('plugin.marketUpgradeClientCta')}
+                    </button>
+                  )}
+                </div>
+              )}
+              {resStatus === 'unsupported_or_unknown' && resolution?.reason && (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
+                  {resolution.reason}
+                </div>
+              )}
               {!item.install_spec ? (
                 <span className="pill">{t('plugin.catalog.metadata')} · {item.keywords.join(' / ')}</span>
               ) : (
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 'auto' }}>
-                {item.installed && item.update_available ? (
+                {cardBlocked ? (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    data-testid={`market-install-${item.id}`}
+                    disabled
+                  >
+                    {resStatus === 'unsupported_or_unknown'
+                      ? t('plugin.marketUnsupported')
+                      : minRequired
+                        ? t('plugin.marketUpgradeRequired', { minVersion: minRequired })
+                        : t('plugin.marketUpgradeNoticeGeneric', { version: upgradeVersion ?? item.version })}
+                  </button>
+                ) : item.installed && item.update_available ? (
                   <button
                     type="button"
                     className="btn primary sm"
@@ -328,7 +388,7 @@ export function PluginMarketTab({
                     className={item.installed ? 'btn sm' : 'btn primary sm'}
                     data-testid={`market-install-${item.id}`}
                     disabled={olderLocal || busyId !== null || refreshing}
-                    onClick={() => void handleInspect(item.install_spec, local && item.installed ? 'update' : 'install')}
+                    onClick={() => void handleInspect(installableTarget, local && item.installed ? 'update' : 'install')}
                   >
                     {!olderLocal && <Download size={12} />}
                     {t(olderLocal ? 'plugin.olderBuild' : item.installed ? 'plugin.action.reinstall' : 'plugin.action.install')}
@@ -415,7 +475,12 @@ export function PluginMarketTab({
                 {t('plugin.marketVersions', { count: detailVersions.length })}
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                {detailVersions.map((ver) => (
+                {detailVersions.map((ver) => {
+                  const vis = ver.visibility;
+                  const verBlocked =
+                    vis?.state === 'requires_upgrade' || vis?.state === 'unsupported_or_unknown';
+                  const verMin = vis?.min_client_version ?? vis?.min_host_version;
+                  return (
                   <div
                     key={ver.version}
                     style={{
@@ -432,6 +497,12 @@ export function PluginMarketTab({
                     <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                       <strong className="mono">v{ver.version}</strong>
                       {ver.prerelease && <span className="pill">{t('plugin.catalog.prerelease')}</span>}
+                      {vis && (
+                        <span className={vis.state === 'installable' ? 'pill ok' : vis.state === 'requires_upgrade' ? 'pill warn' : 'pill err'}>
+                          {t(`plugin.versionState.${vis.state}`)}
+                          {vis.state === 'requires_upgrade' && verMin ? ` (>= ${verMin})` : ''}
+                        </span>
+                      )}
                       {ver.engine_range && <span className="pill mono">{ver.engine_range}</span>}
                       {ver.published_at && (
                         <span style={{ color: 'var(--text-muted)' }}>{ver.published_at.slice(0, 10)}</span>
@@ -445,18 +516,24 @@ export function PluginMarketTab({
                     <button
                       type="button"
                       className="btn sm"
-                      disabled={busyId !== null || (local && !ver.install_spec)}
+                      data-testid={`market-version-action-${ver.version}`}
+                      disabled={busyId !== null || (local && !ver.install_spec) || verBlocked}
                       onClick={() => {
                         const spec = local ? ver.install_spec : `${detail.id}@${ver.version}`;
                         if (spec) void handleInspect(spec, detail.installed ? 'update' : 'install');
                       }}
                     >
-                      {local && !ver.install_spec ? t('plugin.olderBuild')
+                      {verBlocked
+                        ? vis?.state === 'requires_upgrade' && verMin
+                          ? t('plugin.marketUpgradeRequired', { minVersion: verMin })
+                          : t('plugin.marketUnsupported')
+                        : local && !ver.install_spec ? t('plugin.olderBuild')
                         : local && detail.installed_version === ver.version ? t('plugin.action.reinstall')
                         : t(detail.installed ? 'plugin.marketSwitch' : 'plugin.marketInstall', { version: ver.version })}
                     </button>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
