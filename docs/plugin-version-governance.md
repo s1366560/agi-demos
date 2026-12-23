@@ -127,14 +127,15 @@ Error: Custom { kind: Other, error: "published payload or signer differs; increm
 | # | Changeset | 层 1：可复现输入指纹变化 | 层 2：规范化载荷比对（`CHECKSUMS.sha256`） | 已发布基线验签与完整性 | 判定结果与动作 |
 | :-: | :---: | :---: | :---: | :---: | :--- |
 | 1 | 无 | 未变化 | （默认免重建） | 通过 | **`REUSE_PUBLISHED`**：直接复用既有已验证制品，不重建、不递增。 |
-| 2 | 无 | 变化（如注释/测试/类型擦除） | 与已发布规范化载荷完全一致 | 通过 | **`REUSE_NOOP_DIFF`**：输入路径触碰但产物零变化，复用已发布制品，不递增。 |
-| 3 | 有（`patch`/`minor`/`major`/`prerelease`） | 变化 | 与已发布载荷不同 | 通过 | **`PLAN_BUMP`**：按 changeset 聚合最高等级计算新版本并纳入发布计划。 |
-| 4 | 有 | 仅元数据/文档或声明级变更 | 与已发布载荷相同（除版本号外） | 通过 | **PR 期告警 / 计划期策略**：若 changeset 为 `none` 则忽略；若声明了显式升级但除版本号外无任何内容变化，默认要求确认或拒绝空版本递增（防止空刷版本）。 |
-| 5 | 无 | 变化（共享 SDK/锁/工具链） | 与已发布载荷**确实不同** | 通过 | **`PLAN_TRANSITIVE_PATCH`**：自动规划 `patch` 递增并标注触发源（如 `transitive:crates/plugin-abi`）；若变动发生在插件自有源码目录而非共享依赖，PR 预检提示/要求补充 changeset。 |
-| 6 | 无 | **未变化**（强制核验重建时） | 与已发布载荷不同 | 通过 | **`BLOCK_REBUILD_NOISE`**：归类为构建不确定性/Runner 漂移噪声，**严禁当作升版理由**；阻断并输出逐文件 diff 供排查可复现性。 |
-| 7 | 任意 | 任意 | 同版本新产物与已发布载荷不同（在发布执行期） | 通过 | **`BLOCK_IMMUTABILITY_VIOLATION`**：同版本不可变性门禁触发，**硬阻断**，绝不覆写。 |
-| 8 | 任意 | 任意 | 任意 | 签名者 key_id 不匹配 / 非受信公钥 | **`BLOCK_SIGNER_MISMATCH`**：**硬阻断**，绝不借升版绕过或覆盖信任异常。 |
-| 9 | 任意 | 任意 | 任意 | 已发布归档损坏 / 截断 / `CHECKSUMS.sha256` 或 `artifact_hashes` 校验失败 | **`BLOCK_CORRUPTED_BASELINE`**：**硬阻断**，必须人工审计事故原因，绝不静默跳过或自动升版。 |
+| 2 | 无 | 变化（如注释/测试/类型擦除） | **全部目标变体**（单产物插件 1/1，多平台 MCP 插件 6/6）均与已发布规范化载荷完全一致 | 通过 | **`REUSE_NOOP_DIFF`**：输入路径触碰但全部目标产物零变化，复用已发布制品，不递增。 |
+| 3 | 无 | 变化（多平台 MCP 插件，如 `crates/lsp/src/client.rs` 的 `#[cfg(unix)]` 分支） | 仅比对部分平台（如当前宿主一致，其余 5 平台尚未比对） | 通过 | **`PENDING_MATRIX_VERIFY`**：**禁止**凭单宿主一致直接归类为 `REUSE_NOOP_DIFF`；PR/单机报告标记待 6 平台核验，Phase B 必须先完成该 MCP 的 6 平台矩阵全量比对（或保守纳入候选矩阵）后方可落盘复用或分配版本。 |
+| 4 | 有（`patch`/`minor`/`major`/`prerelease`） | 变化 | 至少 1 个目标变体与已发布载荷不同 | 通过 | **`PLAN_BUMP`**：按 changeset 聚合最高等级计算新版本并纳入发布计划。 |
+| 5 | 有 | 仅元数据/文档或声明级变更 | 全部目标变体与已发布载荷相同（除版本号外） | 通过 | **PR 期告警 / 计划期策略**：若 changeset 为 `none` 则忽略；若声明了显式升级但除版本号外无任何内容变化，默认要求确认或拒绝空版本递增（防止空刷版本）。 |
+| 6 | 无 | 变化（共享 SDK/锁/工具链） | 至少 1 个目标变体与已发布载荷**确实不同** | 通过 | **`PLAN_TRANSITIVE_PATCH`**：自动规划 `patch` 递增并标注触发源（如 `transitive:crates/plugin-abi`）；若变动发生在插件自有源码目录而非共享依赖，PR 预检提示/要求补充 changeset。 |
+| 7 | 无 | **未变化**（强制核验重建时） | 与已发布载荷不同 | 通过 | **`BLOCK_REBUILD_NOISE`**：归类为构建不确定性/Runner 漂移噪声，**严禁当作升版理由**；阻断并输出逐文件 diff 供排查可复现性。 |
+| 8 | 任意 | 任意 | 同版本新产物与已发布载荷不同（在发布执行期） | 通过 | **`BLOCK_IMMUTABILITY_VIOLATION`**：同版本不可变性门禁触发，**硬阻断**，绝不覆写。 |
+| 9 | 任意 | 任意 | 任意 | 签名者 key_id 不匹配 / 非受信公钥 | **`BLOCK_SIGNER_MISMATCH`**：**硬阻断**，绝不借升版绕过或覆盖信任异常。 |
+| 10 | 任意 | 任意 | 任意 | 已发布归档损坏 / 截断 / `CHECKSUMS.sha256` 或 `artifact_hashes` 校验失败 | **`BLOCK_CORRUPTED_BASELINE`**：**硬阻断**，必须人工审计事故原因，绝不静默跳过或自动升版。 |
 
 ---
 
@@ -246,9 +247,10 @@ flowchart LR
 
 #### 4) 多平台原生 MCP 变体（`agistack.browser` / `agistack.lsp`）与精选包冻结策略
 
-- **多平台 MCP 变体（6 平台按需编排）**：
-  - PR 只读预检与本机运行阶段不强制拉起全部 6 个 OS Runner：先由层 1 依赖图精确判断 `agistack.browser`（`apps/browser-mcp`、`crates/adapters-browser`、`crates/core` 及 123 个锁项）或 `agistack.lsp`（`apps/lsp-mcp`、`crates/lsp`、`crates/core` 及 73 个锁项）是否受影响；若受影响，单机/PR 仅编译当前宿主平台变体并与已发布 `program_variants[current_platform].sha256` 比对，同时在报告中标记其余 5 个平台为 `platform_matrix_required`。
-  - 进入 Phase C 发布状态机时，`plugin-programs.yml` 按 `plan.publish` 精确传入需编译的目标集合（`browser`、`lsp` 或 `none`），未变化的 MCP 插件直接走 `REUSE_PUBLISHED`，避免无谓占用 6 平台 Runner 分钟数并消除跨平台 Runner 镜像漂移噪声。
+- **多平台 MCP 变体（6 平台按需编排与防漏判约束）**：
+  - 层 1 依赖图先精确判断 `agistack.browser`（`apps/browser-mcp`、`crates/adapters-browser`、`crates/core` 及 123 个锁项）或 `agistack.lsp`（`apps/lsp-mcp`、`crates/lsp`、`crates/core` 及 73 个锁项）的 `input_digest` 是否变化；**仅当 `input_digest` 未变化时**，方可直接判定 `REUSE_PUBLISHED` 并跳过全部 6 平台构建。
+  - 若 `input_digest` 已变化：PR 只读预检与本机运行阶段可先编译当前宿主平台变体并与已发布 `program_variants[current_platform].sha256` 比对。若当前宿主字节已变化，可提前确认需升版；若当前宿主字节未变（例如改动仅位于 `crates/lsp/src/client.rs` 或 `crates/adapters-browser/src/facade_*.rs` 的 `#[cfg(unix)]` 分支而在 Windows 宿主验证），**绝不可**按单宿主结果提前判定为 `REUSE_NOOP_DIFF`，必须保持 `PENDING_MATRIX_VERIFY` 状态并标记其余 5 平台为 `platform_matrix_required`。
+  - 在 Phase B（Release Planner 最终定稿 `market/release-plan.json` 之前），任何处于 `PENDING_MATRIX_VERIFY` 的 MCP 插件必须先触发按插件定向的 6 平台比对矩阵（仅编该受影响 MCP，不波及未变化项），将全部 6 项 `program_variants[target].sha256` 与已发布基线比对完毕后再决断：仅 6/6 全一致时方可收敛为 `REUSE_NOOP_DIFF`；任一平台存在真实载荷变化则纳入 `plan.publish` 分配版本并在 Phase C 完成签名发布。若运行环境离线或无 6 平台矩阵可用，则按 fail-safe 策略保持 `PENDING_MATRIX_VERIFY` / 保守纳入候选发布矩阵，严禁静默降级为复用。
 - **内置精选包（`builtin_catalog.rs` / `export_curated.rs`）冻结策略**：
   - 已发布的 7 个精选归档（`2.0.0`、`2.0.1`、`9.0.0-alpha.1`）默认视为**冻结历史基线**，发布阶段直接复用既有已验签 GitHub Release，不再每轮重导重签。
   - 若某 PR 改动了 `builtin_catalog.rs`、`export_curated.rs`、`crates/plugins/src/execution/wasm_host.rs`（`plugin_driver`）、`crates/ptc-wasm` 或 `AGISTACK_PLUGIN_API_VERSION` 导致任一已发布精选版本规范化载荷变化，PR 只读预检立即报 `BLOCK_FROZEN_CURATED_DRIFT`；仅当存在显式精选包升级 changeset 且分配新版本（不再篡改旧 `2.0.0`/`2.0.1`）时方允许放行。
@@ -373,7 +375,7 @@ Stage 2–4 将以离线合成夹具与临时 Git/Mock 市场环境逐项自动�
 | 编号 | 合成场景 | 预期行为 | 类别 |
 | :--- | :--- | :--- | :--- |
 | **S1** | 两个并行 PR 同时修改同一插件（如 `agistack.agent-runtime`），各自提交独立 changeset、不改版本号 | 零合并冲突；统一 Release PR 合并两者 changeset，按最高等级仅递增一次（如 `0.3.13 -> 0.3.14` 或 `0.4.0`） | 正常碰撞预防 |
-| **S2** | 共享依赖变更（修改 `crates/plugin-abi` 有效逻辑 vs 仅改注释/测试；修改 `Cargo.lock` 仅影响 `apps/operator` vs 影响 `wasm32` 子图） | 有效共享改动精准识别受影响子集并自动规划 `patch`；注释/测试与无关锁改动产出 `REUSE_NOOP_DIFF`（0 个插件递增） | 精准影响半径 |
+| **S2** | 共享依赖与平台变体变更（修改 `crates/plugin-abi` 有效逻辑 vs 仅改注释/测试；修改 `Cargo.lock` 仅影响 `apps/operator` vs 影响 `wasm32` 子图；修改 `crates/lsp` 平台专属 `#[cfg(unix)]` 分支且当前宿主载荷未变） | 有效共享改动精准识别受影响子集并自动规划 `patch`；注释/测试与无关锁改动在全变体核验一致后产出 `REUSE_NOOP_DIFF`（0 个插件递增）；非宿主平台专属改动保持 `PENDING_MATRIX_VERIFY` 不得误判为复用，完成 6 平台比对后准确纳入发布 | 精准影响半径 |
 | **S3** | 无变化重试 / 同一 `source_sha` 重复运行规划器 | 幂等输出 `NO_CHANGES`（或完全一致的 `plan_sha256`），绝不产生二次版本递增 | 幂等性 |
 | **S4** | 发布状态机在 `PUBLISH_RELEASES` 中途取消或遇瞬时网络重置（如 5 个包已发 2 个）后重跑同提交 | 已发 2 包通过 `--same-payload-as` 识别为 `IDEMPOTENT_ALREADY_PUBLISHED` 跳过；剩余 3 包补齐上传并完成签名索引更新 | 可恢复性 |
 | **S5** | 同版本不同内容（模拟已有 `agistack.agent-runtime@0.3.13` 资产与新构建载荷不同） | 在 `VERIFY_ALL` 阶段硬阻断 `BLOCK_IMMUTABILITY_VIOLATION`，零外部 Release 创建、绝不覆写 | 真实异常阻断 |
