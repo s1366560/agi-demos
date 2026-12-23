@@ -215,6 +215,12 @@ function resolveExternalLockSubgraph(lockIndex, workspaceCrateNames, externalRoo
   return entries;
 }
 
+function isVersionStrippableManifest(relPath) {
+  return relPath.endsWith('/agistack-plugin.toml')
+    || relPath.endsWith('/backend/Cargo.toml')
+    || relPath.endsWith('/ui/package.json');
+}
+
 function stripSelfVersion(relPath, content) {
   if (relPath.endsWith('/agistack-plugin.toml') || relPath.endsWith('/backend/Cargo.toml')) {
     return content.replace(/^version\s*=\s*"[^"]*"/m, 'version = "<SELF_VERSION>"');
@@ -233,7 +239,7 @@ function hashFileList(repoRoot, relPaths, { stripVersion = false } = {}) {
     if (!existsSync(abs)) continue;
     h.update(rel);
     h.update('\0');
-    if (stripVersion) {
+    if (stripVersion && isVersionStrippableManifest(rel)) {
       const text = readFileSync(abs, 'utf8');
       h.update(sha256Text(stripSelfVersion(rel, text)));
     } else {

@@ -80,21 +80,35 @@ export function loadBaseline(filePath, { trustedKeyIds = [] } = {}) {
   throw new Error(`Unsupported baseline format at ${filePath} (expected release-state schema_version=1 or DSH v1 index.json)`);
 }
 
+function resolveVersionFloors(versions) {
+  const stable = [];
+  const pre = [];
+  for (const ver of versions) {
+    if (typeof ver !== 'string' || !ver) continue;
+    if (isPrerelease(ver)) pre.push(ver);
+    else stable.push(ver);
+  }
+  return {
+    latestStable: maxSemver(stable),
+    latestPre: maxSemver(pre),
+  };
+}
+
 export function buildDigestlessBaseline(inventory, baseVersions = null) {
   const packages = {};
   const signer = inventory.trustedPublisherKeyIds[0] ?? null;
   for (const plugin of inventory.allPlugins) {
-    let version = plugin.version;
+    let exported = plugin.origin === 'curated' ? plugin.exportedVersions : [plugin.version];
     if (baseVersions && plugin.origin === 'official') {
       if (typeof baseVersions[plugin.id] !== 'string') continue;
-      version = baseVersions[plugin.id];
+      exported = [baseVersions[plugin.id]];
     }
-    const pre = isPrerelease(version);
+    const { latestStable, latestPre } = resolveVersionFloors(exported);
     packages[plugin.id] = {
       kind: plugin.origin,
-      latest_stable_version: pre ? null : version,
-      latest_prerelease_version: pre ? version : null,
-      exported_versions: plugin.origin === 'curated' ? plugin.exportedVersions : [version],
+      latest_stable_version: latestStable,
+      latest_prerelease_version: latestPre,
+      exported_versions: exported,
       schema_version: plugin.schemaVersion,
       input_digest: null,
       content_digest: null,
@@ -117,12 +131,13 @@ export function buildSnapshotBaseline(inventory, graph) {
   const signer = inventory.trustedPublisherKeyIds[0] ?? null;
   for (const plugin of inventory.allPlugins) {
     const node = graph.nodes.get(plugin.id);
-    const pre = isPrerelease(plugin.version);
+    const exported = plugin.exportedVersions?.length ? plugin.exportedVersions : [plugin.version];
+    const { latestStable, latestPre } = resolveVersionFloors(exported);
     packages[plugin.id] = {
       kind: plugin.origin,
-      latest_stable_version: pre ? null : plugin.version,
-      latest_prerelease_version: pre ? plugin.version : null,
-      exported_versions: plugin.exportedVersions,
+      latest_stable_version: latestStable,
+      latest_prerelease_version: latestPre,
+      exported_versions: exported,
       schema_version: plugin.schemaVersion,
       input_digest: node.inputDigest,
       content_digest: node.contentDigest,

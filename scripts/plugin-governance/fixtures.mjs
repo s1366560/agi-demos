@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { loadWorkspaceInventory } from './inventory.mjs';
 import { MULTI_PLATFORM_TARGETS, resolvePluginGraph } from './dependency-graph.mjs';
+import { isPrerelease, maxSemver } from './semver.mjs';
 
 export const TRUSTED_KEY_ID = '59bd41e38fbcfd96a988853575e5a3e8';
 export const UNTRUSTED_KEY_ID = 'deadbeefdeadbeefdeadbeefdeadbeef';
@@ -213,12 +214,14 @@ export function createSyntheticWorkspace(t, opts = {}) {
       for (const target of node.targetVariants) {
         variantDigests[target] = sha256(`${plugin.id}:${target}:${node.contentDigest}`);
       }
-      const isPre = plugin.version.includes('-');
+      const exported = plugin.exportedVersions?.length ? plugin.exportedVersions : [plugin.version];
+      const latestStable = maxSemver(exported.filter((v) => !isPrerelease(v)));
+      const latestPre = maxSemver(exported.filter((v) => isPrerelease(v)));
       packages[plugin.id] = {
         kind: plugin.origin,
-        latest_stable_version: isPre ? null : plugin.version,
-        latest_prerelease_version: isPre ? plugin.version : null,
-        exported_versions: plugin.exportedVersions,
+        latest_stable_version: latestStable,
+        latest_prerelease_version: latestPre,
+        exported_versions: exported,
         schema_version: plugin.schemaVersion,
         input_digest: node.inputDigest,
         content_digest: node.contentDigest,

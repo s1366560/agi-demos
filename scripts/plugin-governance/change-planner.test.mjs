@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buildDigestlessBaseline, buildSnapshotBaseline } from './baseline.mjs';
 import { loadChangesets } from './changesets.mjs';
 import { VERDICT, detectChanges } from './change-detector.mjs';
 import { resolvePluginGraph } from './dependency-graph.mjs';
@@ -369,4 +370,40 @@ test('PR precheck needs zero signing keys, outputs markdown report, and passes w
   assert.match(md, /agistack\.agent-runtime/);
   assert.match(md, /0\.3\.13 -> 0\.4\.0/);
   assert.match(md, /REUSE_PUBLISHED/);
+});
+
+test('snapshot and digestless baselines derive published floor from all exportedVersions so curated bumps never collide with 2.0.1', (t) => {
+  const fx = createSyntheticWorkspace(t);
+  const inv0 = loadWorkspaceInventory(fx.root);
+  const graph0 = resolvePluginGraph(fx.root, inv0);
+  const snap = buildSnapshotBaseline(inv0, graph0);
+  const digestless = buildDigestlessBaseline(inv0);
+
+  assert.equal(snap.packages['agistack-plugin-json-tools'].latest_stable_version, '2.0.1');
+  assert.equal(digestless.packages['agistack-plugin-json-tools'].latest_stable_version, '2.0.1');
+
+  // Explicit curated patch changeset after modifying builtin_catalog.rs must allocate 2.0.2, not collide with 2.0.1
+  fx.write('crates/plugins/src/builtin_catalog.rs', [
+    'fn demo() -> CuratedPluginEntry {',
+    '    CuratedPluginEntry {',
+    '        id: "agistack-plugin-json-tools".into(),',
+    '        name: "JSON Tools Updated".into(),',
+    '        version: "2.0.0".into(),',
+    '        kind: PluginRuntimeKind::WasmJs,',
+    '        engine_range: "^0.2.0".into(),',
+    '    }',
+    '}',
+  ].join('\n'));
+  fx.writeChangeset('curated-patch.json', {
+    schema_version: 1,
+    id: 'curated-patch',
+    summary: 'Explicitly patch curated json-tools',
+    changes: [{ plugin_id: 'agistack-plugin-json-tools', bump: 'patch' }],
+  });
+
+  const { plan } = runPlan(fx.root, snap);
+  assert.equal(plan.status, 'READY');
+  const curated = plan.items.find((i) => i.plugin_id === 'agistack-plugin-json-tools');
+  assert.equal(curated.from_version, '2.0.1');
+  assert.equal(curated.to_version, '2.0.2');
 });
