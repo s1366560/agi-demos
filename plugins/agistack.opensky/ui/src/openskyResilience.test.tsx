@@ -137,12 +137,25 @@ describe('agistack.opensky resilience and RBAC', () => {
       ),
     ).toBe('denied');
 
+    expect(
+      resolvePermissionStatus(
+        {
+          platform: 'macos',
+          surface_bridge_connected: false,
+          permissions: { accessibility: 'unknown', screen: 'unknown', microphone: 'unknown' },
+          bridge_permissions: null,
+          driver_helpers: { screencapture: true, pbcopy: true, pbpaste: true },
+        },
+        'screen',
+      ),
+    ).toBe('unknown');
+
     const fetch = vi.fn(async (path: string) => {
       if (path === '/status') return baseStatus();
       if (path === '/workflows') return [];
       if (path === '/diagnostics') {
         const diag: OpenskyDiagnosticsDto = {
-          platform: 'darwin',
+          platform: 'macos',
           all_ok: true,
           items: [],
           checked_at_ms: 1700000000000,
@@ -154,13 +167,16 @@ describe('agistack.opensky resilience and RBAC', () => {
       if (path === '/recordings') return [];
       if (path === '/permissions') {
         return {
-          platform: 'darwin',
-          permissions: { accessibility: false, screen: 'not_determined' },
+          platform: 'macos',
+          surface_bridge_connected: true,
+          permissions: { accessibility: 'unknown', screen: 'unknown', microphone: 'unknown' },
           bridge_permissions: {
+            platform: 'darwin',
             accessibility: true,
             screen: 'granted',
-            microphone: false,
+            microphone: 'denied',
           },
+          driver_helpers: { screencapture: true, pbcopy: true, pbpaste: true },
         };
       }
       throw new Error(`Unexpected fetch: ${path}`);
@@ -371,7 +387,13 @@ describe('agistack.opensky resilience and RBAC', () => {
         };
       }
       if (path === '/permissions') {
-        return { platform: 'linux', permissions: { accessibility: true }, bridge_permissions: null };
+        return {
+          platform: 'linux',
+          surface_bridge_connected: false,
+          permissions: { accessibility: 'unknown', screen: 'unknown', microphone: 'unknown' },
+          bridge_permissions: null,
+          driver_helpers: { xdotool: true, import: true },
+        };
       }
       throw new Error(`Unexpected member fetch: ${path}`);
     });
@@ -525,7 +547,13 @@ describe('agistack.opensky resilience and RBAC', () => {
         if (path === '/displays') return [];
         if (path === '/window-lock') return { window_locked: false, window_id: null, title: null };
         if (path === '/permissions') {
-          return { platform: 'linux', permissions: {}, bridge_permissions: {} };
+          return {
+            platform: 'linux',
+            surface_bridge_connected: false,
+            permissions: { accessibility: 'unknown', screen: 'unknown', microphone: 'unknown' },
+            bridge_permissions: null,
+            driver_helpers: {},
+          };
         }
         if (path === '/recordings' && init?.method === 'POST') {
           const parsed = JSON.parse(String(init.body));

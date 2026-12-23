@@ -80,9 +80,10 @@ async function startMockSurfaceBridge() {
         return Promise.resolve({ ok: true, method });
       case 'capture.permissions':
         return Promise.resolve({
-          accessibility: 'granted',
-          screen_recording: 'granted',
-          microphone: 'granted',
+          platform: process.platform,
+          screen: 'granted',
+          microphone: 'not-determined',
+          accessibility: true,
         });
       case 'browser.open':
         return Promise.resolve({
@@ -363,7 +364,13 @@ test(
       `expected safety_policy diagnostic ok, got: ${JSON.stringify(diagV1)}`,
     );
     const permsV1 = await desktopHost.json('GET', `${API_BASE}/permissions`);
-    assert.equal(permsV1.bridge_permissions?.accessibility, 'granted');
+    assert.equal(permsV1.surface_bridge_connected, true);
+    assert.equal(permsV1.bridge_permissions?.accessibility, true);
+    assert.equal(permsV1.bridge_permissions?.screen, 'granted');
+    assert.equal(permsV1.bridge_permissions?.microphone, 'not-determined');
+    assert.equal(typeof permsV1.permissions?.accessibility, 'string');
+    assert.equal(typeof permsV1.permissions?.screen, 'string');
+    assert.equal(typeof permsV1.permissions?.microphone, 'string');
 
     await waitUntil(
       () =>

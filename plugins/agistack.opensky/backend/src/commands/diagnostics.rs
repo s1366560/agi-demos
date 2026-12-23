@@ -16,6 +16,38 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+fn normalize_permission_value(val: Option<&Value>) -> Option<String> {
+    match val {
+        Some(Value::Bool(true)) => Some("granted".into()),
+        Some(Value::Bool(false)) => Some("denied".into()),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.eq_ignore_ascii_case("not_determined") {
+                Some("not-determined".into())
+            } else {
+                Some(trimmed.to_ascii_lowercase())
+            }
+        }
+        _ => None,
+    }
+}
+
+fn resolve_permission_status(
+    bridge_perms: Option<&Value>,
+    driver_perms: Option<&Value>,
+    key: &str,
+) -> String {
+    normalize_permission_value(bridge_perms.and_then(|obj| obj.get(key)))
+        .or_else(|| normalize_permission_value(driver_perms.and_then(|obj| obj.get(key))))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn is_permission_granted(status: &str) -> bool {
+    status.eq_ignore_ascii_case("granted")
+}
+
 /// Runs non-destructive desktop capability, display, and safety-policy diagnostics.
 pub async fn run_diagnostics(
     state: &OpenskyState,
@@ -40,6 +72,22 @@ pub async fn run_diagnostics(
         };
     }
 
+    let raw_diag = host
+        .desktop_inspect_call(principal, DesktopInspectRequest::Diagnostics)
+        .await
+        .ok()
+        .filter(|r| r.ok)
+        .map(|r| r.data);
+    let bridge_perms = raw_diag
+        .as_ref()
+        .and_then(|d| d.get("bridge_permissions"))
+        .filter(|v| v.is_object());
+    let driver_perms = raw_diag
+        .as_ref()
+        .and_then(|d| d.get("driver"))
+        .and_then(|d| d.get("permissions"))
+        .filter(|v| v.is_object());
+
     match host
         .desktop_inspect_call(principal, DesktopInspectRequest::Capabilities)
         .await
@@ -53,6 +101,11 @@ pub async fn run_diagnostics(
             {
                 platform = p.to_string();
             }
+            let bridge_connected = resp
+                .data
+                .get("surface_bridge_connected")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let input_ok = resp
                 .data
                 .get("driver")
@@ -71,34 +124,71 @@ pub async fn run_diagnostics(
                 .and_then(|d| d.get("capture_available"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+
+            items.push(OpenskyDiagnosticItemDto {
+                name: "surface_bridge".into(),
+                ok: bridge_connected,
+                skipped: false,
+                detail: if bridge_connected {
+                    "Desktop surface bridge connected".into()
+                } else {
+                    "Desktop surface bridge disconnected; OS permissions and physical consent UI unverified".into()
+                },
+            });
+
+            let input_ready = input_ok && bridge_connected;
             items.push(OpenskyDiagnosticItemDto {
                 name: "desktop_input".into(),
-                ok: input_ok,
+                ok: input_ready,
                 skipped: false,
-                detail: if input_ok {
+                detail: if input_ready {
                     "Input driver available".into()
+                } else if input_ok {
+                    "Input helper binary present, but surface bridge is disconnected; OS permissions and consent UI unverified".into()
                 } else {
                     "Input driver unavailable".into()
                 },
             });
+
+            let ax_status = resolve_permission_status(bridge_perms, driver_perms, "accessibility");
+            let ax_ready = ax_ok && bridge_connected && is_permission_granted(&ax_status);
             items.push(OpenskyDiagnosticItemDto {
                 name: "accessibility".into(),
-                ok: ax_ok,
+                ok: ax_ready,
                 skipped: false,
-                detail: if ax_ok {
+                detail: if ax_ready {
                     "Accessibility control inspection ready".into()
+                } else if !bridge_connected {
+                    format!(
+                        "Accessibility permission unverified (surface bridge disconnected; status={ax_status})"
+                    )
+                } else if !is_permission_granted(&ax_status) {
+                    format!("Accessibility permission is not granted (status={ax_status})")
                 } else {
                     "Accessibility permission or backend unavailable".into()
                 },
             });
+
+            let screen_status = resolve_permission_status(bridge_perms, driver_perms, "screen");
+            let screen_ready = (cap_ok || bridge_connected)
+                && bridge_connected
+                && is_permission_granted(&screen_status);
             items.push(OpenskyDiagnosticItemDto {
                 name: "screen_capture".into(),
-                ok: cap_ok,
+                ok: screen_ready,
                 skipped: false,
-                detail: if cap_ok {
+                detail: if screen_ready {
                     "Screen capture available".into()
+                } else if !bridge_connected && cap_ok {
+                    format!(
+                        "Screen capture helper binary present, but surface bridge is disconnected and OS permission is {screen_status}"
+                    )
+                } else if !bridge_connected {
+                    format!(
+                        "Screen capture permission unverified (surface bridge disconnected; status={screen_status})"
+                    )
                 } else {
-                    "Screen capture permission or backend unavailable".into()
+                    format!("Screen capture permission is not granted (status={screen_status})")
                 },
             });
         }

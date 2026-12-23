@@ -36,7 +36,10 @@ export function resolvePermissionStatus(
   const raw = bridgeVal !== undefined && bridgeVal !== null ? bridgeVal : driverVal;
   if (raw === true) return 'granted';
   if (raw === false) return 'denied';
-  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  if (typeof raw === 'string' && raw.trim()) {
+    const normalized = raw.trim().toLowerCase();
+    return normalized === 'not_determined' ? 'not-determined' : normalized;
+  }
   return 'unknown';
 }
 
@@ -230,7 +233,11 @@ export function WorkbenchEnvSection({
           {PERM_TARGETS.map((target) => {
             const permText = resolvePermissionStatus(permissions, target);
             const pillClass =
-              permText === 'granted' ? 'pill ok' : permText === 'denied' ? 'pill err' : 'pill';
+              permText === 'granted'
+                ? 'pill ok'
+                : permText === 'denied' || permText === 'restricted'
+                  ? 'pill err'
+                  : 'pill';
             return (
               <li key={target} className="opensky-list-row">
                 <div className="opensky-row-title">

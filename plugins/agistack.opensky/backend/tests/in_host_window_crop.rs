@@ -498,3 +498,301 @@ async fn command_turn_preserves_requested_display_and_rejects_cross_display_tool
         all_clicks[1]
     );
 }
+
+#[tokio::test]
+async fn diagnostics_and_permissions_fail_closed_without_bridge_and_separate_helper_binaries() {
+    use agistack_desktop_control::{
+        ClipboardSnapshot, ConsentTokenRegistry, DesktopControlNode, DesktopControlPort,
+        DesktopHardwareArbiter, DesktopNativeDriver, DriverCapabilities, DriverDiagnostics,
+        FakeSurfaceBridge, ForegroundWindowIdentity, HardwareActivityCounters,
+        NoopUnavailableBridge, SurfaceBridgeTransport, WindowLockState,
+    };
+    use agistack_opensky_contracts::OpenskyDiagnosticsDto;
+    use agistack_opensky_plugin::OpenskyPlugin;
+    use agistack_runtime::{
+        DesktopMouseButton, HostKernel, InMemoryScopedStorage, ScopedDesktopPort,
+    };
+    use async_trait::async_trait;
+    use serde_json::Value;
+
+    /// Synthetic driver matching macOS native driver behavior where `/usr/sbin/screencapture`
+    /// binary exists on disk (`capture_available = true`, helper flags in `diagnostics.permissions`)
+    /// without any OS permission verification.
+    struct HelperBinaryOnlyDriver;
+
+    #[async_trait]
+    impl DesktopNativeDriver for HelperBinaryOnlyDriver {
+        fn platform(&self) -> &'static str {
+            "macos"
+        }
+        fn driver_kind(&self) -> &'static str {
+            "macos"
+        }
+        async fn mouse_move(&self, _x: f64, _y: f64) -> Result<(), String> {
+            Err("unavailable".into())
+        }
+        async fn mouse_click(
+            &self,
+            _x: f64,
+            _y: f64,
+            _button: DesktopMouseButton,
+            _clicks: u8,
+            _modifiers: &[String],
+        ) -> Result<(), String> {
+            Err("unavailable".into())
+        }
+        async fn mouse_drag(
+            &self,
+            _fx: f64,
+            _fy: f64,
+            _tx: f64,
+            _ty: f64,
+            _button: DesktopMouseButton,
+            _duration_ms: Option<u64>,
+        ) -> Result<(), String> {
+            Err("unavailable".into())
+        }
+        async fn mouse_scroll(&self, _x: f64, _y: f64, _dx: f64, _dy: f64) -> Result<(), String> {
+            Err("unavailable".into())
+        }
+        async fn type_text(&self, _text: &str) -> Result<(), String> {
+            Err("unavailable".into())
+        }
+        async fn key_press(&self, _key: &str, _modifiers: &[String]) -> Result<(), String> {
+            Err("unavailable".into())
+        }
+        async fn key_combo(&self, _keys: &[String]) -> Result<(), String> {
+            Err("unavailable".into())
+        }
+        async fn release_all_modifiers(&self) -> Result<(), String> {
+            Ok(())
+        }
+        async fn hardware_activity_counters(&self) -> Result<HardwareActivityCounters, String> {
+            Ok(HardwareActivityCounters::default())
+        }
+        async fn clipboard_read_snapshot(&self) -> Result<ClipboardSnapshot, String> {
+            Ok(ClipboardSnapshot::default())
+        }
+        async fn clipboard_write_with_marker(
+            &self,
+            _text: &str,
+            _marker: Option<&str>,
+        ) -> Result<(), String> {
+            Err("unavailable".into())
+        }
+        async fn clipboard_clear(&self) -> Result<(), String> {
+            Err("unavailable".into())
+        }
+        async fn capabilities(&self) -> Result<DriverCapabilities, String> {
+            Ok(DriverCapabilities {
+                platform: "macos".into(),
+                driver_kind: "macos".into(),
+                input_available: false,
+                accessibility_available: false,
+                capture_available: true,
+                window_lock_supported: true,
+                app_launcher_supported: true,
+            })
+        }
+        async fn list_displays(&self) -> Result<Vec<DisplayInfo>, String> {
+            Ok(Vec::new())
+        }
+        async fn list_windows(&self, _include_minimized: bool) -> Result<Vec<WindowInfo>, String> {
+            Ok(Vec::new())
+        }
+        async fn active_controls(
+            &self,
+            _window_id: Option<&str>,
+            _max_depth: Option<u32>,
+        ) -> Result<Vec<DesktopControlNode>, String> {
+            Ok(Vec::new())
+        }
+        async fn background_controls(
+            &self,
+            _window_id: &str,
+            _max_depth: Option<u32>,
+        ) -> Result<Vec<DesktopControlNode>, String> {
+            Ok(Vec::new())
+        }
+        async fn foreground_identity(&self) -> Result<ForegroundWindowIdentity, String> {
+            Err("unavailable".into())
+        }
+        async fn direct_invoke(
+            &self,
+            _control_id: &str,
+            _action: &str,
+            _window_id: Option<&str>,
+            _value: Option<Value>,
+        ) -> Result<Value, String> {
+            Err("unavailable".into())
+        }
+        async fn set_window_lock(
+            &self,
+            _window_id: Option<&str>,
+        ) -> Result<WindowLockState, String> {
+            Ok(WindowLockState {
+                locked_window_id: None,
+            })
+        }
+        async fn window_lock_state(&self) -> Result<WindowLockState, String> {
+            Ok(WindowLockState {
+                locked_window_id: None,
+            })
+        }
+        async fn capture_frame(
+            &self,
+            _display_id: Option<&str>,
+            _window_id: Option<&str>,
+            _max_width: Option<u32>,
+            _format: Option<&str>,
+        ) -> Result<CapturedFrame, String> {
+            Err("unavailable".into())
+        }
+        async fn launch_app(&self, _app_id: &str, _args: &[String]) -> Result<Value, String> {
+            Err("unavailable".into())
+        }
+        async fn diagnostics(&self) -> Result<DriverDiagnostics, String> {
+            Ok(DriverDiagnostics {
+                platform: "macos".into(),
+                driver_kind: "macos".into(),
+                display_count: 0,
+                locked_window_id: None,
+                held_modifiers: Vec::new(),
+                permissions: json!({
+                    "screencapture": true,
+                    "pbcopy": true,
+                    "pbpaste": true,
+                }),
+                notes: vec!["synthetic helper-binary-only driver".into()],
+            })
+        }
+    }
+
+    // Part A: No surface bridge connected -> helper binary presence must NOT report screen_capture ok.
+    let kernel_no_bridge = HostKernel::new("desktop");
+    kernel_no_bridge.attach_storage_port(Arc::new(InMemoryScopedStorage::new()));
+    let port_no_bridge = Arc::new(DesktopControlPort::new(
+        Arc::new(DesktopHardwareArbiter::new()),
+        Arc::new(ConsentTokenRegistry::new()),
+        Arc::new(HelperBinaryOnlyDriver) as Arc<dyn DesktopNativeDriver>,
+        Arc::new(NoopUnavailableBridge::new()) as Arc<dyn SurfaceBridgeTransport>,
+    ));
+    kernel_no_bridge.attach_desktop_port(port_no_bridge as Arc<dyn ScopedDesktopPort>);
+    let grants = agistack_opensky_plugin::manifest().permissions.required;
+    kernel_no_bridge
+        .mount_plugin(Arc::new(OpenskyPlugin::new()), None, Some(grants.clone()))
+        .await
+        .expect("mount opensky without bridge");
+
+    let diag_resp = call_route(&kernel_no_bridge, "GET", "/diagnostics", None).await;
+    assert_eq!(diag_resp.status, 200);
+    let diag: OpenskyDiagnosticsDto =
+        serde_json::from_slice(diag_resp.body.as_bytes().unwrap()).unwrap();
+    assert!(!diag.all_ok, "no-bridge diagnostics must not report all_ok");
+    let bridge_item = diag
+        .items
+        .iter()
+        .find(|i| i.name == "surface_bridge")
+        .expect("diagnostics must include surface_bridge item");
+    assert!(
+        !bridge_item.ok,
+        "surface_bridge must be false without bridge"
+    );
+    let cap_item = diag
+        .items
+        .iter()
+        .find(|i| i.name == "screen_capture")
+        .expect("diagnostics must include screen_capture item");
+    assert!(
+        !cap_item.ok,
+        "helper binary presence alone must not report screen_capture ok without bridge: {cap_item:?}"
+    );
+
+    let perms_resp = call_route(&kernel_no_bridge, "GET", "/permissions", None).await;
+    assert_eq!(perms_resp.status, 200);
+    let perms_json: Value = serde_json::from_slice(perms_resp.body.as_bytes().unwrap()).unwrap();
+    assert_eq!(perms_json["surface_bridge_connected"], false);
+    assert!(perms_json["bridge_permissions"].is_null());
+    assert_eq!(
+        perms_json["permissions"],
+        json!({
+            "accessibility": "unknown",
+            "screen": "unknown",
+            "microphone": "unknown",
+        })
+    );
+    assert_eq!(perms_json["driver_helpers"]["screencapture"], true);
+
+    let post_perms_resp = call_route(
+        &kernel_no_bridge,
+        "POST",
+        "/permissions",
+        Some(json!({ "permission": "screen" })),
+    )
+    .await;
+    assert_eq!(post_perms_resp.status, 200);
+    let post_perms_json: Value =
+        serde_json::from_slice(post_perms_resp.body.as_bytes().unwrap()).unwrap();
+    assert_eq!(post_perms_json["requested"], "screen");
+    assert_eq!(post_perms_json["surface_bridge_connected"], false);
+    assert_eq!(post_perms_json["permissions"]["screen"], "unknown");
+    assert!(post_perms_json["bridge_permissions"].is_null());
+
+    // Part B: Connected bridge with real Electron capture.permissions shape (ungranted vs granted).
+    let kernel_bridge = HostKernel::new("desktop");
+    kernel_bridge.attach_storage_port(Arc::new(InMemoryScopedStorage::new()));
+    let bridge = Arc::new(FakeSurfaceBridge::new());
+    bridge.set_handler(Arc::new(|method, _scope, _params| {
+        if method == "capture.permissions" {
+            return Ok(json!({
+                "platform": "darwin",
+                "screen": "not-determined",
+                "microphone": "denied",
+                "accessibility": false,
+            }));
+        }
+        Ok(json!({ "ok": true }))
+    }));
+    let port_bridge = Arc::new(DesktopControlPort::new(
+        Arc::new(DesktopHardwareArbiter::new()),
+        Arc::new(ConsentTokenRegistry::new()),
+        Arc::new(HelperBinaryOnlyDriver) as Arc<dyn DesktopNativeDriver>,
+        Arc::clone(&bridge) as Arc<dyn SurfaceBridgeTransport>,
+    ));
+    kernel_bridge.attach_desktop_port(port_bridge as Arc<dyn ScopedDesktopPort>);
+    kernel_bridge
+        .mount_plugin(Arc::new(OpenskyPlugin::new()), None, Some(grants))
+        .await
+        .expect("mount opensky with bridge");
+
+    let diag_denied_resp = call_route(&kernel_bridge, "GET", "/diagnostics", None).await;
+    let diag_denied: OpenskyDiagnosticsDto =
+        serde_json::from_slice(diag_denied_resp.body.as_bytes().unwrap()).unwrap();
+    assert!(
+        diag_denied
+            .items
+            .iter()
+            .find(|i| i.name == "surface_bridge")
+            .is_some_and(|i| i.ok),
+        "connected bridge should report surface_bridge ok"
+    );
+    assert!(
+        diag_denied
+            .items
+            .iter()
+            .find(|i| i.name == "screen_capture")
+            .is_some_and(|i| !i.ok),
+        "not-determined bridge screen permission must fail closed in diagnostics"
+    );
+
+    let perms_bridge_resp = call_route(&kernel_bridge, "GET", "/permissions", None).await;
+    let perms_bridge: Value =
+        serde_json::from_slice(perms_bridge_resp.body.as_bytes().unwrap()).unwrap();
+    assert_eq!(perms_bridge["surface_bridge_connected"], true);
+    assert_eq!(
+        perms_bridge["bridge_permissions"]["screen"],
+        "not-determined"
+    );
+    assert_eq!(perms_bridge["bridge_permissions"]["microphone"], "denied");
+    assert_eq!(perms_bridge["bridge_permissions"]["accessibility"], false);
+}

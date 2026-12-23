@@ -54,6 +54,8 @@ export interface WindowLockResponse {
 export interface PermissionsSnapshotResponse {
   permissions: Record<string, unknown> | null;
   bridge_permissions?: Record<string, unknown> | null;
+  driver_helpers?: Record<string, unknown> | null;
+  surface_bridge_connected?: boolean;
   platform: string;
 }
 
@@ -202,7 +204,7 @@ export function fetchPermissions(sdk: PluginUiSdk): Promise<PermissionsSnapshotR
 export function requestPermission(
   sdk: PluginUiSdk,
   permission: DesktopPermissionTarget,
-): Promise<{ requested: string; permissions: Record<string, unknown> | null }> {
+): Promise<PermissionsSnapshotResponse & { requested: string }> {
   return postJson(sdk, '/permissions', { permission });
 }
 

@@ -366,6 +366,82 @@ fn register_recording_routes(host: &ScopedHostApi, state: Arc<OpenskyState>) -> 
     Ok(())
 }
 
+fn canonical_permission_field(obj: Option<&Value>, key: &str) -> Value {
+    match obj.and_then(|v| v.get(key)) {
+        Some(Value::Bool(b)) => Value::Bool(*b),
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            let trimmed = s.trim();
+            if trimmed.eq_ignore_ascii_case("not_determined") {
+                Value::String("not-determined".into())
+            } else {
+                Value::String(trimmed.to_ascii_lowercase())
+            }
+        }
+        _ => Value::String("unknown".into()),
+    }
+}
+
+fn normalize_bridge_permissions_payload(raw: Option<&Value>) -> Value {
+    let Some(obj) = raw.and_then(Value::as_object) else {
+        return Value::Null;
+    };
+    let has_canonical = obj.contains_key("accessibility")
+        || obj.contains_key("screen")
+        || obj.contains_key("microphone");
+    if !has_canonical {
+        return Value::Null;
+    }
+    let val = Value::Object(obj.clone());
+    let accessibility = match obj.get("accessibility") {
+        Some(Value::Null) | None => Value::Null,
+        other => canonical_permission_field(other.map(|_| &val), "accessibility"),
+    };
+    let mut out = serde_json::Map::new();
+    if let Some(p) = obj.get("platform").and_then(Value::as_str) {
+        out.insert("platform".into(), Value::String(p.to_string()));
+    }
+    out.insert("accessibility".into(), accessibility);
+    out.insert(
+        "screen".into(),
+        canonical_permission_field(Some(&val), "screen"),
+    );
+    out.insert(
+        "microphone".into(),
+        canonical_permission_field(Some(&val), "microphone"),
+    );
+    Value::Object(out)
+}
+
+fn build_permissions_snapshot(diag_data: &Value) -> Value {
+    let driver_raw = diag_data.get("driver").and_then(|d| d.get("permissions"));
+    let platform = diag_data
+        .get("driver")
+        .and_then(|d| d.get("platform"))
+        .cloned()
+        .unwrap_or_else(|| json!(std::env::consts::OS));
+    let bridge_connected = diag_data
+        .get("surface_bridge_connected")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let canonical_driver = json!({
+        "accessibility": canonical_permission_field(driver_raw, "accessibility"),
+        "screen": canonical_permission_field(driver_raw, "screen"),
+        "microphone": canonical_permission_field(driver_raw, "microphone"),
+    });
+    let bridge_permissions = if bridge_connected {
+        normalize_bridge_permissions_payload(diag_data.get("bridge_permissions"))
+    } else {
+        Value::Null
+    };
+    json!({
+        "platform": platform,
+        "surface_bridge_connected": bridge_connected,
+        "permissions": canonical_driver,
+        "bridge_permissions": bridge_permissions,
+        "driver_helpers": driver_raw.cloned().unwrap_or(Value::Null),
+    })
+}
+
 fn register_permission_routes(host: &ScopedHostApi) -> RuntimeResult<()> {
     {
         let api = host.clone();
@@ -379,11 +455,9 @@ fn register_permission_routes(host: &ScopedHostApi) -> RuntimeResult<()> {
                         .desktop_inspect_call(&req.principal, DesktopInspectRequest::Diagnostics)
                         .await
                     {
-                        Ok(r) if r.ok => PluginHttpResponse::ok_json(&json!({
-                            "permissions": r.data.get("driver").and_then(|d| d.get("permissions")).cloned().unwrap_or(Value::Null),
-                            "bridge_permissions": r.data.get("bridge_permissions").cloned().unwrap_or(Value::Null),
-                            "platform": r.data.get("driver").and_then(|d| d.get("platform")).cloned().unwrap_or(json!(std::env::consts::OS)),
-                        })),
+                        Ok(r) if r.ok => {
+                            PluginHttpResponse::ok_json(&build_permissions_snapshot(&r.data))
+                        }
                         Ok(r) => err_resp(
                             503,
                             "PERMISSIONS_UNAVAILABLE",
@@ -423,10 +497,13 @@ fn register_permission_routes(host: &ScopedHostApi) -> RuntimeResult<()> {
                         .desktop_inspect_call(&req.principal, DesktopInspectRequest::Diagnostics)
                         .await
                     {
-                        Ok(r) if r.ok => PluginHttpResponse::ok_json(&json!({
-                            "requested": target,
-                            "permissions": r.data.get("driver").and_then(|d| d.get("permissions")).cloned().unwrap_or(Value::Null),
-                        })),
+                        Ok(r) if r.ok => {
+                            let mut snapshot = build_permissions_snapshot(&r.data);
+                            if let Some(obj) = snapshot.as_object_mut() {
+                                obj.insert("requested".into(), json!(target));
+                            }
+                            PluginHttpResponse::ok_json(&snapshot)
+                        }
                         Ok(r) => err_resp(
                             503,
                             "PERMISSIONS_UNAVAILABLE",

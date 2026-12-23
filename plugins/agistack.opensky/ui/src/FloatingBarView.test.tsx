@@ -361,8 +361,16 @@ describe('agistack.opensky dynamic ESM UI', () => {
       if (path === '/recordings') return recordings;
       if (path === '/permissions') {
         return {
-          permissions: { accessibility: 'granted', screen: 'granted', microphone: 'not_determined' },
           platform: 'macos',
+          surface_bridge_connected: true,
+          permissions: { accessibility: 'unknown', screen: 'unknown', microphone: 'unknown' },
+          bridge_permissions: {
+            platform: 'darwin',
+            accessibility: true,
+            screen: 'granted',
+            microphone: 'not-determined',
+          },
+          driver_helpers: { screencapture: true, pbcopy: true, pbpaste: true },
         };
       }
       throw new Error(`Unexpected workbench fetch: ${path}`);
