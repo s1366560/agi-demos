@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 
 import { useI18n } from '@/i18n/localeRuntime';
-import { isAllowedPluginAssetUrl } from '@/services/hostApiClient';
+import { hostApiClient, isAllowedPluginAssetUrl } from '@/services/hostApiClient';
+import { getHostAuthToken } from '@/services/httpBase';
 import { validateEventTopicPattern } from '@/services/hostEventStream';
 import { useTheme } from '@/theme/themeRuntime';
 
@@ -91,9 +92,35 @@ export function SandboxIframeHost({
   const bridgeGenerationRef = useRef(0);
   const [bridgeCount, setBridgeCount] = useState(0);
   const theme = useTheme();
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
 
   const assetUrlAllowed = isAllowedPluginAssetUrl(assetUrl, pluginId);
+  const authToken = getHostAuthToken();
+  const needsTicket = assetUrlAllowed && Boolean(authToken);
+  const [ticketState, setTicketState] = useState<'loading' | 'ready' | 'error'>(
+    needsTicket ? 'loading' : 'ready',
+  );
+  const [ticketAttempt, setTicketAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!needsTicket) {
+      setTicketState('ready');
+      return;
+    }
+    const controller = new AbortController();
+    setTicketState('loading');
+    void hostApiClient
+      .mintPluginAssetTicket(pluginId, controller.signal)
+      .then(() => {
+        if (!controller.signal.aborted) setTicketState('ready');
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setTicketState('error');
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [assetUrl, authToken, needsTicket, pluginId, ticketAttempt]);
 
   const hostContextRef = useRef({
     theme: theme.resolved,
@@ -442,21 +469,48 @@ export function SandboxIframeHost({
         </div>
       </div>
 
-      <iframe
-        key={`${pluginId}:${assetUrl}`}
-        ref={iframeRef}
-        title={`${title} (${pluginId})`}
-        src={assetUrl}
-        sandbox="allow-scripts"
-        onLoad={handleIframeLoad}
-        style={{
-          width: '100%',
-          height,
-          border: '1px solid var(--border-subtle)',
-          borderRadius: 8,
-          background: 'var(--bg-canvas)',
-        }}
-      />
+      {ticketState === 'ready' ? (
+        <iframe
+          key={`${pluginId}:${assetUrl}:${ticketAttempt}`}
+          ref={iframeRef}
+          title={`${title} (${pluginId})`}
+          src={assetUrl}
+          sandbox="allow-scripts"
+          onLoad={handleIframeLoad}
+          style={{
+            width: '100%',
+            height,
+            border: '1px solid var(--border-subtle)',
+            borderRadius: 8,
+            background: 'var(--bg-canvas)',
+          }}
+        />
+      ) : ticketState === 'error' ? (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            fontSize: 12,
+            color: 'var(--text-muted)',
+            padding: 12,
+          }}
+        >
+          <span>{t('auth.loadFailed')}</span>
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => setTicketAttempt((n) => n + 1)}
+          >
+            {t('auth.retry')}
+          </button>
+        </div>
+      ) : (
+        <div role="status" style={{ fontSize: 12, color: 'var(--text-muted)', padding: 12 }}>
+          {t('common.loading')}
+        </div>
+      )}
     </div>
   );
 }

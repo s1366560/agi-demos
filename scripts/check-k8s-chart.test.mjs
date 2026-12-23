@@ -358,3 +358,14 @@ test('rejects pull-denied minio/mc image in dev-backing-services.yaml', (t) => {
   assert.equal(result.ok, false);
   assert.ok(result.failures.some((f) => f.includes('minio/mc')));
 });
+
+test('rejects AgiStackCluster examples downgrading bootstrapAdmin.role below superadmin', (t) => {
+  const root = cloneChartFixture(t);
+  const devPath = path.join(root, 'deploy/examples/cluster-dev.yaml');
+  const raw = readFileSync(devPath, 'utf8');
+  writeFileSync(devPath, raw.replace(/role:\s*superadmin/, 'role: admin'));
+
+  const result = checkK8sChart(root, { runHelm: false });
+  assert.equal(result.ok, false);
+  assert.ok(result.failures.some((f) => f.includes('bootstrapAdmin.role')));
+});

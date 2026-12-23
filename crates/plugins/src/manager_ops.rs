@@ -112,7 +112,13 @@ impl PluginManager {
             }
         }
 
-        // 4. Check official curated catalog.
+        // 4. Resolve remote market release first (matching install precedence so preflight
+        // inspection reviews the exact version, manifest, and signature that install fetches).
+        if let Some(remote) = self.market.resolve_remote_download(trimmed).await? {
+            return self.inspect_remote(&remote, false).await;
+        }
+
+        // 5. Fall back to official built-in curated catalog when no remote release is available.
         if let Some(curated) = find_curated_plugin(trimmed) {
             let manifest = parse_manifest_value(curated.manifest_json)?;
             let inst_v = self.manifest_for(&manifest.id).map(|m| m.version);
@@ -123,10 +129,6 @@ impl PluginManager {
                 inst_v.is_some(),
                 inst_v,
             ));
-        }
-
-        if let Some(remote) = self.market.resolve_remote_download(trimmed).await? {
-            return self.inspect_remote(&remote, false).await;
         }
         Err("plugin or package path not found".into())
     }
@@ -697,3 +699,7 @@ impl PluginManager {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "manager_ops_tests.rs"]
+mod tests;
