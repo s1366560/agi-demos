@@ -66,6 +66,8 @@ pub struct MarketVersionContracts {
     pub profiles: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub program_targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_common_program_target: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_host_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,6 +154,7 @@ pub fn extract_version_contracts_from_manifest(
     }
 
     let mut program_targets = BTreeSet::new();
+    let mut no_common_program_target = false;
     if manifest.runtime.kind == PluginRuntimeKind::Mcp && manifest.runtime.parallel {
         let mut intersection: Option<BTreeSet<String>> = None;
         for server in &manifest.runtime.mcp_servers {
@@ -165,7 +168,11 @@ pub fn extract_version_contracts_from_manifest(
             });
         }
         if let Some(targets) = intersection {
-            program_targets = targets;
+            if targets.is_empty() {
+                no_common_program_target = true;
+            } else {
+                program_targets = targets;
+            }
         }
     }
 
@@ -183,6 +190,7 @@ pub fn extract_version_contracts_from_manifest(
         platforms: manifest.compatibility.platforms.clone(),
         profiles: compat.profiles.clone(),
         program_targets: program_targets.into_iter().collect(),
+        no_common_program_target,
         min_host_version: None,
         min_client_version: None,
         verified_baselines: Vec::new(),
@@ -433,6 +441,17 @@ fn evaluate_version_entry(
                 host.os_arch,
                 host.profile
             )),
+            min_host_version: None,
+            min_client_version: None,
+            missing_contracts: Vec::new(),
+            hard_blocked: true,
+        };
+    }
+
+    if contracts.no_common_program_target {
+        return ResolvedVersionCompatibility {
+            state: VersionVisibilityState::UnsupportedOrUnknown,
+            reason: Some("MCP servers declare no common supported os-arch target".into()),
             min_host_version: None,
             min_client_version: None,
             missing_contracts: Vec::new(),
