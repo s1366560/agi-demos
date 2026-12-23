@@ -205,6 +205,20 @@ test('input_digest ignores non-packaged tests and unrelated Cargo.lock entries, 
   const binNode2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
   assert.notEqual(binNode2.inputDigest, binNode1.inputDigest);
   assert.notEqual(binNode2.contentDigest, binNode1.contentDigest);
+
+  // Packaged assets under docs/tests/ or docs/__tests__/ are staged by project.rs stage_assets and MUST affect digests + changed-file impact
+  write('plugins/agistack.alpha/docs/tests/example.json', '{"v":1}\n');
+  write('plugins/agistack.alpha/docs/__tests__/spec.json', '{"s":1}\n');
+  const assetGraph1 = resolvePluginGraph(dir, loadWorkspaceInventory(dir));
+  const assetNode1 = assetGraph1.nodes.get('agistack.alpha');
+  write('plugins/agistack.alpha/docs/tests/example.json', '{"v":2}\n');
+  const assetNode2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  assert.notEqual(assetNode2.contentDigest, assetNode1.contentDigest);
+  write('plugins/agistack.alpha/docs/__tests__/spec.json', '{"s":2}\n');
+  const assetNode3 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  assert.notEqual(assetNode3.contentDigest, assetNode2.contentDigest);
+  assert.equal(affectedPluginsForFiles(assetGraph1, ['plugins/agistack.alpha/docs/tests/example.json']).has('agistack.alpha'), true);
+  assert.equal(affectedPluginsForFiles(assetGraph1, ['plugins/agistack.alpha/docs/__tests__/spec.json']).has('agistack.alpha'), true);
 });
 
 test('uiLockSubgraph captures resolved non-external pnpm UI dependencies and detects pnpm-lock.yaml changes in digests', (t) => {
