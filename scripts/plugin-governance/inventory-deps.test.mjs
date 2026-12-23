@@ -319,4 +319,43 @@ test('uiLockSubgraph captures resolved non-external pnpm UI dependencies and det
   const node2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
   assert.notEqual(node2.contentDigest, node0.contentDigest);
   assert.notEqual(node2.inputDigest, node0.inputDigest);
+
+  // Transitive dependency edge swap (a->c@1, b->c@2 swapped to a->c@2, b->c@1) MUST change contentDigest
+  const pnpmEdgeSwap = (aDepC, bDepC) => [
+    "lockfileVersion: '9.0'",
+    'importers:',
+    '  plugins/agistack.alpha/ui:',
+    '    dependencies:',
+    '      pkg-a:',
+    '        specifier: ^1.0.0',
+    '        version: 1.0.0',
+    '      pkg-b:',
+    '        specifier: ^1.0.0',
+    '        version: 1.0.0',
+    'packages:',
+    '  pkg-a@1.0.0:',
+    '    resolution: {integrity: sha512-a==}',
+    '  pkg-b@1.0.0:',
+    '    resolution: {integrity: sha512-b==}',
+    '  pkg-c@1.0.0:',
+    '    resolution: {integrity: sha512-c1==}',
+    '  pkg-c@2.0.0:',
+    '    resolution: {integrity: sha512-c2==}',
+    'snapshots:',
+    '  pkg-a@1.0.0:',
+    '    dependencies:',
+    `      pkg-c: ${aDepC}`,
+    '  pkg-b@1.0.0:',
+    '    dependencies:',
+    `      pkg-c: ${bDepC}`,
+    '  pkg-c@1.0.0: {}',
+    '  pkg-c@2.0.0: {}',
+  ].join('\n');
+
+  write('pnpm-lock.yaml', pnpmEdgeSwap('1.0.0', '2.0.0'));
+  const swap1 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  write('pnpm-lock.yaml', pnpmEdgeSwap('2.0.0', '1.0.0'));
+  const swap2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  assert.notEqual(swap2.contentDigest, swap1.contentDigest);
+  assert.notEqual(swap2.inputDigest, swap1.inputDigest);
 });
