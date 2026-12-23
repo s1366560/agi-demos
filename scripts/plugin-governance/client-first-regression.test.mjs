@@ -609,4 +609,47 @@ test('C6/C7 regression: shared multi-plugin changesets defer atomically and defe
   });
   assert.equal(versionlessCheck.ready, false);
   assert.equal(versionlessCheck.code, 'BLOCK_CLIENT_SIGNATURE_INVALID');
+
+  // Published plugin previously omitting optional compatibility.host_api that adds
+  // a nonempty host_api requirement MUST trigger Client-First gating (not bypass it).
+  const addHostApiWs = createSyntheticWorkspace(t, { includeCurated: false });
+  const addBotManifestPath = path.join(addHostApiWs.root, 'plugins/agistack.bot/agistack-plugin.toml');
+  fs.writeFileSync(
+    addBotManifestPath,
+    fs.readFileSync(addBotManifestPath, 'utf8').replace('host_api = "^0.2.0"\n', ''),
+    'utf8',
+  );
+  const addInv0 = loadWorkspaceInventory(addHostApiWs.root);
+  const addSnapBase = buildSnapshotBaseline(addInv0, resolvePluginGraph(addHostApiWs.root, addInv0));
+  assert.equal(addSnapBase.packages['agistack.bot'].host_api, undefined);
+
+  fs.writeFileSync(
+    addBotManifestPath,
+    fs.readFileSync(addBotManifestPath, 'utf8').replace('[compatibility]\n', '[compatibility]\nhost_api = "^0.2.0"\n'),
+    'utf8',
+  );
+  addHostApiWs.writeChangeset('cs-add-host-api.json', {
+    schema_version: 1,
+    id: 'cs-add-host-api',
+    summary: 'Add host_api requirement',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'minor' }],
+  });
+  const addInv1 = loadWorkspaceInventory(addHostApiWs.root);
+  const addGraph1 = resolvePluginGraph(addHostApiWs.root, addInv1);
+  const addCs1 = loadChangesets(addHostApiWs.root);
+  const addDet1 = detectChanges({ inventory: addInv1, graph: addGraph1, baseline: addSnapBase, changesets: addCs1 });
+  const addPlan = buildReleasePlan({
+    inventory: addInv1,
+    graph: addGraph1,
+    baseline: addSnapBase,
+    changesets: addCs1,
+    detections: addDet1,
+    mode: 'plan',
+    enforceContractAudit: true,
+    clientReleases: [],
+    trustedClientKeys: {},
+  });
+  const addBotItem = addPlan.items.find((i) => i.plugin_id === 'agistack.bot');
+  assert.equal(addBotItem.requires_client_first, true);
+  assert.equal(addBotItem.action, 'deferred_waiting_for_client');
 });

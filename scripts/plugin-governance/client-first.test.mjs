@@ -207,6 +207,7 @@ test('C2: undeclared service contract change is hard-blocked while non-contract 
   const baselinePkg = {
     contract_fingerprint: fp036,
     service_contracts: { bot: '^2.0.0' },
+    host_api: '^0.2.0',
   };
 
   // Non-contract patch (0.3.6 -> 0.3.7): identical fingerprint, no client-first required.

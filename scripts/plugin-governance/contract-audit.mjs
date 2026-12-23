@@ -284,7 +284,7 @@ export function auditPluginContractChange({ manifest, baselinePackage = null }) 
   const schemaUpgraded = Boolean(
     prevSchemaVersion && compareSchemaVersions(summary.schemaVersion, prevSchemaVersion) > 0,
   );
-  const hostApiChanged = Boolean(prevHostApi && summary.hostApi && prevHostApi !== summary.hostApi);
+  const hostApiChanged = Boolean(summary.hostApi && prevHostApi !== summary.hostApi);
   const addedCapabilities = summary.requiredCapabilities.filter((cap) => !prevCapabilities.has(cap));
 
   // Hard fail-closed gate: a guest service plugin that changed its authorization

@@ -230,6 +230,14 @@ export function createSyntheticWorkspace(t, opts = {}) {
         signer_key_id: TRUSTED_KEY_ID,
         trusted: true,
         corrupted: false,
+        ...(plugin.contractFingerprint ? { contract_fingerprint: plugin.contractFingerprint } : {}),
+        ...(plugin.serviceContracts && Object.keys(plugin.serviceContracts).length > 0
+          ? { service_contracts: { ...plugin.serviceContracts } }
+          : {}),
+        ...(plugin.hostApiRange ? { host_api: plugin.hostApiRange } : {}),
+        ...(Array.isArray(plugin.requiredCapabilities) && plugin.requiredCapabilities.length > 0
+          ? { required_capabilities: [...plugin.requiredCapabilities] }
+          : {}),
         ...(overrides[plugin.id] ?? {}),
       };
     }
