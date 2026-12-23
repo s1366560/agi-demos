@@ -527,6 +527,18 @@ fn evaluate_version_entry(
     }
 
     for (svc, req_range) in &contracts.service_contracts {
+        if contract_version_satisfies("0.0.0", req_range).is_err() {
+            return ResolvedVersionCompatibility {
+                state: VersionVisibilityState::UnsupportedOrUnknown,
+                reason: Some(format!(
+                    "invalid host.service.{svc} contract constraint '{req_range}'"
+                )),
+                min_host_version: None,
+                min_client_version: None,
+                missing_contracts: Vec::new(),
+                hard_blocked: true,
+            };
+        }
         let supported = host.service_contracts.get(svc);
         let expected_fp = contracts.service_fingerprints.get(svc);
         let satisfied = supported.is_some_and(|list| {
@@ -553,19 +565,36 @@ fn evaluate_version_entry(
     }
 
     // For historical packages carrying only a service fingerprint (without
-    // explicit service_contracts range), check fingerprint parity against the
-    // running host when the host declares that service.
+    // explicit service_contracts range), check both fingerprint parity and any
+    // Host-enforced legacy version allowlist so market resolution matches
+    // authoritative Host preflight.
+    let base_ver = entry.version.split(['-', '+']).next().unwrap_or_default();
     for (svc, fp) in &contracts.service_fingerprints {
         if contracts.service_contracts.contains_key(svc) {
             continue;
         }
-        let satisfied = host
+        let matching_specs: Vec<&agistack_runtime::ServiceContractSummary> = host
             .service_contracts
             .get(svc)
-            .is_some_and(|list| list.iter().any(|spec| &spec.fingerprint == fp));
-        if !satisfied {
+            .map(|list| list.iter().filter(|spec| &spec.fingerprint == fp).collect())
+            .unwrap_or_default();
+        if matching_specs.is_empty() {
             missing.push(format!("host.service.{svc} contract fingerprint mismatch"));
             contract_hard_block = true;
+        } else if !matching_specs.iter().any(|spec| {
+            spec.legacy_versions.is_empty() || spec.legacy_versions.iter().any(|v| v == base_ver)
+        }) {
+            return ResolvedVersionCompatibility {
+                state: VersionVisibilityState::UnsupportedOrUnknown,
+                reason: Some(format!(
+                    "host.service.{svc} rejects undeclared legacy version '{}'",
+                    entry.version
+                )),
+                min_host_version: None,
+                min_client_version: None,
+                missing_contracts: Vec::new(),
+                hard_blocked: true,
+            };
         }
     }
 
@@ -682,7 +711,11 @@ fn baseline_satisfies(rel: &HostReleaseBaseline, contracts: &MarketVersionContra
             return false;
         }
     }
-    true
+    contracts
+        .service_fingerprints
+        .keys()
+        .all(|svc| contracts.service_contracts.contains_key(svc))
+        || contracts.verified_baselines.iter().any(|b| b == &rel.id)
 }
 
 fn compare_schema_version(a: &str, b: &str) -> std::cmp::Ordering {

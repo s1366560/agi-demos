@@ -488,3 +488,78 @@ fn verified_baseline_restrictions_apply_only_to_matching_profile_or_profile_inde
         MarketResolutionStatus::UnsupportedOrUnknown
     );
 }
+
+#[test]
+fn undeclared_legacy_service_contracts_enforce_host_legacy_version_allowlist() {
+    let m036 = bot_manifest("0.3.6", false);
+    let m037 = bot_manifest("0.3.7", false);
+    let m038 = bot_manifest("0.3.8", false);
+    let m040 = bot_manifest("0.4.0", true);
+    let empty_compat = agistack_runtime::CompatibilityContracts::default();
+
+    let host = HostCapabilitiesSnapshot::new(
+        "0.3.0",
+        "0.2.0",
+        "desktop",
+        "macos-aarch64",
+        vec!["execution:process".into()],
+        BTreeMap::from([(
+            "bot".into(),
+            vec![
+                ServiceContractSpec::from_manifest("bot", "2.1.0", m040).summary(),
+                ServiceContractSpec::from_manifest("bot", "2.0.0", m037.clone())
+                    .with_legacy_versions(["0.3.6", "0.3.7"])
+                    .summary(),
+            ],
+        )]),
+    );
+
+    // Local / policy-free index entries extracted from undeclared manifests.
+    let v038_undeclared = version_entry(
+        "0.3.8",
+        crate::compat_resolver::extract_version_contracts_from_manifest(&m038, &empty_compat),
+    );
+    let v037_undeclared = version_entry(
+        "0.3.7",
+        crate::compat_resolver::extract_version_contracts_from_manifest(&m037, &empty_compat),
+    );
+    let v036_undeclared = version_entry(
+        "0.3.6",
+        crate::compat_resolver::extract_version_contracts_from_manifest(&m036, &empty_compat),
+    );
+
+    let item = empty_summary(
+        "agistack.bot",
+        "0.3.8",
+        vec![v038_undeclared, v037_undeclared, v036_undeclared],
+    );
+    let (res, per_version) = resolve_market_item(&item, &host, &[], "stable");
+    assert_eq!(
+        per_version[0].state,
+        VersionVisibilityState::UnsupportedOrUnknown,
+        "undeclared 0.3.8 must not pass legacy allowlist [0.3.6, 0.3.7]"
+    );
+    assert!(per_version[0].hard_blocked);
+    assert_eq!(per_version[1].state, VersionVisibilityState::Installable);
+    assert_eq!(per_version[2].state, VersionVisibilityState::Installable);
+    assert_eq!(res.status, MarketResolutionStatus::Installable);
+    assert_eq!(
+        res.latest_installable_version.as_deref(),
+        Some("0.3.7"),
+        "undeclared 0.3.8 must not displace verified legacy 0.3.7"
+    );
+
+    // Explicit `compatibility.service_contracts` bypasses legacy version allowlists.
+    let explicit_compat = agistack_runtime::CompatibilityContracts {
+        service_contracts: BTreeMap::from([("bot".into(), "^2.0.0".into())]),
+        ..Default::default()
+    };
+    let v038_explicit = version_entry(
+        "0.3.8",
+        crate::compat_resolver::extract_version_contracts_from_manifest(&m038, &explicit_compat),
+    );
+    let explicit_item = empty_summary("agistack.bot", "0.3.8", vec![v038_explicit]);
+    let (res_explicit, vis_explicit) = resolve_market_item(&explicit_item, &host, &[], "stable");
+    assert_eq!(res_explicit.status, MarketResolutionStatus::Installable);
+    assert_eq!(vis_explicit[0].state, VersionVisibilityState::Installable);
+}

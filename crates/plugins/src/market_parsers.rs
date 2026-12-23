@@ -62,70 +62,73 @@ pub fn parse_dsh_v1_index(
             .map(str::to_string)
             .unwrap_or_else(|| sanitize_plugin_id(name));
 
-        let mut versions: Vec<MarketVersionEntry> = p
-            .get("versions")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| {
-                        let vo = v.as_object()?;
-                        let ver = vo.get("version").and_then(Value::as_str)?.to_string();
-                        let engine_range = vo
-                            .get("engines")
-                            .and_then(|e| e.get("agistack").or_else(|| e.get("dsh")))
+        let mut versions: Vec<MarketVersionEntry> = Vec::new();
+        if let Some(arr) = p.get("versions").and_then(Value::as_array) {
+            for (v_idx, v) in arr.iter().enumerate() {
+                let Some(vo) = v.as_object() else {
+                    continue;
+                };
+                let Some(ver) = vo
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let engine_range = vo
+                    .get("engines")
+                    .and_then(|e| e.get("agistack").or_else(|| e.get("dsh")))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        vo.get("engine_range")
                             .and_then(Value::as_str)
                             .map(str::to_string)
-                            .or_else(|| {
-                                vo.get("engine_range")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_string)
-                            });
-                        let engine_range = engine_range.or_else(|| {
-                            vo.get("compatibility")?
-                                .get("host_api")?
-                                .as_str()
-                                .map(str::to_owned)
-                        });
-                        let prerelease = vo
-                            .get("prerelease")
-                            .and_then(Value::as_bool)
-                            .unwrap_or_else(|| ver.contains('-'));
-                        let contracts = parse_version_contracts(vo);
-                        Some(MarketVersionEntry {
-                            install_spec: None,
-                            signer_key_id: vo
-                                .get("signer_key_id")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned),
-                            version: ver,
-                            prerelease,
-                            engine_range,
-                            published_at: vo
-                                .get("publishedAt")
-                                .or_else(|| vo.get("published_at"))
-                                .and_then(Value::as_str)
-                                .map(str::to_string),
-                            download_url: vo
-                                .get("downloadUrl")
-                                .or_else(|| vo.get("download_url"))
-                                .or_else(|| vo.get("tarball"))
-                                .and_then(Value::as_str)
-                                .map(|raw| resolve_relative_url(base_url, raw)),
-                            sha256: vo
-                                .get("sha256")
-                                .or_else(|| vo.get("checksum"))
-                                .or_else(|| vo.get("integrity"))
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string),
-                            contracts,
-                            visibility: None,
-                        })
                     })
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .or_else(|| {
+                        vo.get("compatibility")?
+                            .get("host_api")?
+                            .as_str()
+                            .map(str::to_owned)
+                    });
+                let prerelease = vo
+                    .get("prerelease")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| ver.contains('-'));
+                let contracts = parse_version_contracts(vo, idx, v_idx)?;
+                versions.push(MarketVersionEntry {
+                    install_spec: None,
+                    signer_key_id: vo
+                        .get("signer_key_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    version: ver,
+                    prerelease,
+                    engine_range,
+                    published_at: vo
+                        .get("publishedAt")
+                        .or_else(|| vo.get("published_at"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    download_url: vo
+                        .get("downloadUrl")
+                        .or_else(|| vo.get("download_url"))
+                        .or_else(|| vo.get("tarball"))
+                        .and_then(Value::as_str)
+                        .map(|raw| resolve_relative_url(base_url, raw)),
+                    sha256: vo
+                        .get("sha256")
+                        .or_else(|| vo.get("checksum"))
+                        .or_else(|| vo.get("integrity"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                    contracts,
+                    visibility: None,
+                });
+            }
+        }
 
         // SemVer descending sort (newest stable first).
         versions.sort_by(
@@ -225,28 +228,84 @@ pub fn parse_dsh_v1_index(
 
 fn parse_version_contracts(
     vo: &serde_json::Map<String, Value>,
-) -> Option<crate::compat_resolver::MarketVersionContracts> {
-    let raw = vo.get("contracts")?;
-    let mut parsed: crate::compat_resolver::MarketVersionContracts =
-        serde_json::from_value(raw.clone()).ok()?;
-    if let Some(hints) = vo.get("compatibility_hints").and_then(Value::as_object) {
-        if parsed.min_host_version.is_none() {
-            parsed.min_host_version = hints
-                .get("min_host_version")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+    pkg_idx: usize,
+    ver_idx: usize,
+) -> Result<Option<crate::compat_resolver::MarketVersionContracts>, String> {
+    let raw_contracts = vo.get("contracts");
+    let raw_hints = vo.get("compatibility_hints");
+    if raw_contracts.is_none() && raw_hints.is_none() {
+        return Ok(None);
+    }
+
+    let mut parsed = match raw_contracts {
+        Some(raw) => {
+            if !raw.is_object() {
+                return Err(format!(
+                    "$.packages[{pkg_idx}].versions[{ver_idx}].contracts: expected object"
+                ));
+            }
+            let contracts: crate::compat_resolver::MarketVersionContracts =
+                serde_json::from_value(raw.clone()).map_err(|e| {
+                    format!("$.packages[{pkg_idx}].versions[{ver_idx}].contracts: {e}")
+                })?;
+            let semantic = agistack_runtime::CompatibilityContracts {
+                service_contracts: contracts.service_contracts.clone(),
+                profiles: contracts.profiles.clone(),
+                required_capabilities: contracts.required_capabilities.clone(),
+            };
+            semantic
+                .validate()
+                .map_err(|e| format!("$.packages[{pkg_idx}].versions[{ver_idx}].contracts: {e}"))?;
+            if let Some(host_api) = contracts.host_api.as_deref() {
+                agistack_runtime::contract_version_satisfies("0.0.0", host_api).map_err(|e| {
+                    format!("$.packages[{pkg_idx}].versions[{ver_idx}].contracts.host_api: {e}")
+                })?;
+            }
+            contracts
         }
-        if parsed.min_client_version.is_none() {
-            parsed.min_client_version = hints
-                .get("min_client_version")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+        None => crate::compat_resolver::MarketVersionContracts::default(),
+    };
+
+    if let Some(raw_hints) = raw_hints {
+        let hints = raw_hints.as_object().ok_or_else(|| {
+            format!(
+                "$.packages[{pkg_idx}].versions[{ver_idx}].compatibility_hints: expected object"
+            )
+        })?;
+        if let Some(val) = hints.get("min_host_version") {
+            let s = val.as_str().ok_or_else(|| {
+                format!("$.packages[{pkg_idx}].versions[{ver_idx}].compatibility_hints.min_host_version: expected string")
+            })?;
+            if parsed.min_host_version.is_none() {
+                parsed.min_host_version = Some(s.to_owned());
+            }
         }
-        if parsed.verified_baselines.is_empty() {
-            parsed.verified_baselines = extract_string_array(hints.get("verified_baselines"));
+        if let Some(val) = hints.get("min_client_version") {
+            let s = val.as_str().ok_or_else(|| {
+                format!("$.packages[{pkg_idx}].versions[{ver_idx}].compatibility_hints.min_client_version: expected string")
+            })?;
+            if parsed.min_client_version.is_none() {
+                parsed.min_client_version = Some(s.to_owned());
+            }
+        }
+        if let Some(val) = hints.get("verified_baselines") {
+            let arr = val.as_array().ok_or_else(|| {
+                format!("$.packages[{pkg_idx}].versions[{ver_idx}].compatibility_hints.verified_baselines: expected array")
+            })?;
+            let mut baselines = Vec::with_capacity(arr.len());
+            for (b_idx, item) in arr.iter().enumerate() {
+                let s = item.as_str().ok_or_else(|| {
+                    format!("$.packages[{pkg_idx}].versions[{ver_idx}].compatibility_hints.verified_baselines[{b_idx}]: expected string")
+                })?;
+                baselines.push(s.to_owned());
+            }
+            if parsed.verified_baselines.is_empty() {
+                parsed.verified_baselines = baselines;
+            }
         }
     }
-    Some(parsed)
+
+    Ok(Some(parsed))
 }
 
 /// Normalize compact `dsh-plugin-hub` (`api.dsh-plugin.org`) short-key catalog payloads:

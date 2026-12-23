@@ -280,3 +280,94 @@ async fn v2_index_extracts_manifest_contracts_without_policy_and_repo_policy_cap
     );
     assert_eq!(contracts.required_capabilities, vec!["execution:process"]);
 }
+
+#[test]
+fn parse_market_index_v2_rejects_malformed_contract_metadata_instead_of_discarding_it() {
+    let malformed_field = json!({
+        "schema_version": 2,
+        "version": 2,
+        "packages": [{
+            "id": "agistack.bot",
+            "name": "Bot",
+            "version": "0.4.0",
+            "versions": [{
+                "version": "0.4.0",
+                "contracts": {
+                    "service_contracts": { "bot": "^2.1.0" },
+                    "profiles": ["desktop"],
+                    "required_capabilities": null
+                }
+            }]
+        }]
+    });
+    let err = v2::parse_market_index_v2(
+        &malformed_field,
+        "official",
+        "https://example.com/v2/index.json",
+    )
+    .unwrap_err();
+    assert!(err.contains("contracts"), "unexpected error: {err}");
+
+    let null_contracts = json!({
+        "schema_version": 2,
+        "version": 2,
+        "packages": [{
+            "id": "agistack.bot",
+            "name": "Bot",
+            "version": "0.4.0",
+            "versions": [{
+                "version": "0.4.0",
+                "contracts": null
+            }]
+        }]
+    });
+    let err = v2::parse_market_index_v2(
+        &null_contracts,
+        "official",
+        "https://example.com/v2/index.json",
+    )
+    .unwrap_err();
+    assert!(err.contains("contracts"), "unexpected error: {err}");
+
+    let bad_range = json!({
+        "schema_version": 2,
+        "version": 2,
+        "packages": [{
+            "id": "agistack.bot",
+            "name": "Bot",
+            "version": "0.4.0",
+            "versions": [{
+                "version": "0.4.0",
+                "contracts": {
+                    "service_contracts": { "bot": "not-a-valid-range" }
+                }
+            }]
+        }]
+    });
+    let err =
+        v2::parse_market_index_v2(&bad_range, "official", "https://example.com/v2/index.json")
+            .unwrap_err();
+    assert!(err.contains("contracts"), "unexpected error: {err}");
+
+    let bad_hints = json!({
+        "schema_version": 2,
+        "version": 2,
+        "packages": [{
+            "id": "agistack.bot",
+            "name": "Bot",
+            "version": "0.4.0",
+            "versions": [{
+                "version": "0.4.0",
+                "contracts": { "service_contracts": { "bot": "^2.1.0" } },
+                "compatibility_hints": { "verified_baselines": null }
+            }]
+        }]
+    });
+    let err =
+        v2::parse_market_index_v2(&bad_hints, "official", "https://example.com/v2/index.json")
+            .unwrap_err();
+    assert!(
+        err.contains("compatibility_hints"),
+        "unexpected error: {err}"
+    );
+}
