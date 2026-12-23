@@ -59,6 +59,23 @@ impl GuestHostApi {
             .map_err(|_| PluginError::new("binding", "invalid bound response"))
     }
 
+    /// Resolve a declared capability in this execution and return its provider's
+    /// host-stamped activation ID alongside the reply.
+    pub async fn events_request_capability_bound(
+        &self,
+        capability: &str,
+        topic: &str,
+        payload: Value,
+    ) -> Result<(String, Value), PluginError> {
+        self.require_active()?;
+        let reply = host_call(
+            "events_request_capability_bound",
+            serde_json::json!({"capability":capability,"topic":topic,"payload":payload}),
+        )?;
+        serde_json::from_value(reply)
+            .map_err(|_| PluginError::new("binding", "invalid bound response"))
+    }
+
     pub async fn events_request_to(
         &self,
         target_plugin_id: &str,

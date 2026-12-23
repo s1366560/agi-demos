@@ -4,6 +4,7 @@
 pub mod attachment_store;
 pub mod config;
 mod file_transfer;
+pub mod plugin_artifact_store;
 pub mod prepared_spill_objects;
 pub mod spill_store;
 
@@ -18,8 +19,15 @@ pub use attachment_store::{S3AttachmentBlobStore, S3AttachmentStore, MAX_S3_ATTA
 pub use config::{
     validate_bucket_name, validate_endpoint_url, validate_id, validate_key_prefix, S3Config,
     DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_OPERATION_TIMEOUT_MS,
+    DEFAULT_PLUGIN_ARTIFACT_ATTEMPT_TIMEOUT_MS, DEFAULT_PLUGIN_ARTIFACT_MAX_RETRY_ATTEMPTS,
+    MAX_ALLOWED_RETRY_ATTEMPTS,
 };
 pub use file_transfer::MULTIPART_PART_SIZE_BYTES;
+pub use plugin_artifact_store::{
+    validate_archive_sha256, validate_storage_generation, PluginArtifactKey, PutPluginArtifact,
+    S3PluginArtifactStore, StoredPluginArtifact, MAX_PLUGIN_ARTIFACT_BYTES,
+    PLUGIN_ARTIFACT_NAMESPACE,
+};
 pub use prepared_spill_objects::{PreparedSpillObjects, PutSpillObject};
 pub use spill_store::{
     InMemorySpillReservationLedger, S3SpillStore, SpillReservation, SpillReservationLedger,

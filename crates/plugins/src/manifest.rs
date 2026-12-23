@@ -67,7 +67,7 @@ pub fn parse_manifest_value(value: Value) -> Result<PluginManifestV2, String> {
     if value
         .get("schema_version")
         .and_then(Value::as_str)
-        .is_some_and(|v| v == PLUGIN_SCHEMA_VERSION_V2)
+        .is_some_and(|v| v.starts_with("2."))
         || value.get("runtime").and_then(Value::as_object).is_some()
     {
         let manifest: PluginManifestV2 = serde_json::from_value(value)
@@ -193,6 +193,8 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
     let mut handles = Vec::new();
     let mut intercepts = Vec::new();
     let mut runtime = PluginRuntimeSpec {
+        execution: None,
+        activation: None,
         parallel: false,
         bytecode_entry: None,
         kind,

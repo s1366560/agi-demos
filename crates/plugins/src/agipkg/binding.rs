@@ -75,6 +75,41 @@ impl PackageTrust {
     }
 }
 
+/// Snapshot the exact signed bytes for this mount. The package can retire or
+/// roll back while an admitted request is waiting to start its first worker.
+pub(crate) fn process_module(
+    pkg: &InstalledPackageState,
+    profile: &Path,
+) -> Result<Vec<u8>, String> {
+    let mut verified = super::verified_directory(&pkg.dir, profile)?;
+    if !verified.trusted || verified.signer_key_id.is_none() || verified.manifest != pkg.manifest {
+        return Err("invalid process package identity".into());
+    }
+    // Match compute_dir_sha256 using the same in-memory snapshot as signature verification.
+    let mut hasher = digest::Context::new(&digest::SHA256);
+    for (path, bytes) in &verified.files {
+        hasher.update(path.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(bytes);
+        hasher.update(b"\0");
+    }
+    let expected = super::digest_hex(hasher.finish());
+    if pkg.dir.file_name().and_then(|s| s.to_str()) != Some(expected.as_str()) {
+        return Err("unexpected process artifact digest".into());
+    }
+    verified
+        .files
+        .remove(
+            pkg.manifest
+                .runtime
+                .entry
+                .as_ref()
+                .ok_or("missing wasm entry")?,
+        )
+        .filter(|bytes| bytes.len() <= agistack_plugin_host_protocol::MAX_WASM_BYTES)
+        .ok_or_else(|| "invalid process module".into())
+}
+
 impl PluginManager {
     pub(crate) fn revalidate_mount(&self, pkg: &InstalledPackageState) -> Result<(), String> {
         if let Some(expected) = &pkg.package_binding {

@@ -13,6 +13,7 @@ import {
   UNIFIED_MANIFEST_NAMES,
   computeEd25519KeyId,
   evaluateReleaseGates,
+  evaluateSigningCredentials,
   extractRawPublicKeyFromPkcs8,
   generateEd25519Keypair,
   mergeMacManifests,
@@ -438,40 +439,62 @@ test('Review Focus #4: verifyReleaseDirectory passes complete 6-arch stable & be
   assert.deepEqual(subOk.verifiedManifests, ['latest-linux.yml']);
 });
 
-test('Review Focus #4: evaluateReleaseGates enforces all-or-nothing OS signing, bootstrap trust gate, key match, and version/channel rules', (t) => {
+test('Review Focus #4: evaluateReleaseGates enforces per-platform OS signing, bootstrap trust gate, key match, and version/channel rules', (t) => {
   const keyA = makeEphemeralKeypair(t, 'Key A');
   const keyB = makeEphemeralKeypair(t, 'Key B');
 
-  const validReal = {
+  // Primary production configuration: Apple Developer ID + notarization signed, Windows unsigned.
+  const appleSignedWinUnsigned = {
     tagOrVersion: 'desktop-v0.3.0',
     packageVersion: '0.3.0',
     releaseRepo: DEFAULT_RELEASE_REPO,
     channel: '',
     dryRun: false,
     hasAppleSigning: true,
-    hasWindowsSigning: true,
+    hasWindowsSigning: false,
     requireOsSigning: true,
     trustedKeys: keyA.trustedKeys,
     signingKeyPkcs8B64: keyA.pkcs8B64,
     hasReleaseToken: true,
   };
+  const appleOnlyRes = evaluateReleaseGates(appleSignedWinUnsigned);
+  assert.equal(appleOnlyRes.ok, true, `unexpected errors: ${appleOnlyRes.errors.join('; ')}`);
+  assert.equal(appleOnlyRes.version, '0.3.0');
+  assert.equal(appleOnlyRes.channel, 'stable');
+  assert.equal(appleOnlyRes.appleSigned, true);
+  assert.equal(appleOnlyRes.windowsSigned, false);
+  assert.equal(appleOnlyRes.osSigned, false);
+  assert.equal(appleOnlyRes.manifestTrust.trustDomain, 'ed25519-update-manifest');
+  assert.equal(appleOnlyRes.manifestTrust.signingKeyId, keyA.keyId);
+  assert.equal(appleOnlyRes.osTrust.trustDomain, 'os-artifact-code-signing');
+  assert.equal(appleOnlyRes.osTrust.appleSigned, true);
+  assert.equal(appleOnlyRes.osTrust.windowsSigned, false);
+  assert.equal(appleOnlyRes.osTrust.macosOsSecurityReady, true);
+  assert.equal(appleOnlyRes.osTrust.windowsOsSecurityReady, false);
+  assert.equal(appleOnlyRes.osTrust.normalOsSecurityReady, false);
+  assert.equal(appleOnlyRes.osTrust.macosSigningMode, 'developer-id-notarized');
+  assert.equal(appleOnlyRes.osTrust.windowsSigningMode, 'unsigned');
+  assert.equal(appleOnlyRes.osTrust.blockers.length, 1);
+  assert.ok(/unsigned/i.test(appleOnlyRes.osTrust.blockers[0]) && !/AZURE/i.test(appleOnlyRes.osTrust.blockers[0]));
+  assert.equal(appleOnlyRes.releaseOwner, 's1366560');
+  assert.equal(appleOnlyRes.releaseRepoName, 'agi-stack-releases');
+  assert.deepEqual(appleOnlyRes.errors, []);
+
+  // Dual-signed (both Apple and Windows) also passes cleanly.
+  const validReal = { ...appleSignedWinUnsigned, hasWindowsSigning: true };
   const passRes = evaluateReleaseGates(validReal);
   assert.equal(passRes.ok, true, `unexpected errors: ${passRes.errors.join('; ')}`);
-  assert.equal(passRes.version, '0.3.0');
-  assert.equal(passRes.channel, 'stable');
+  assert.equal(passRes.appleSigned, true);
+  assert.equal(passRes.windowsSigned, true);
   assert.equal(passRes.osSigned, true);
-  assert.equal(passRes.manifestTrust.trustDomain, 'ed25519-update-manifest');
-  assert.equal(passRes.manifestTrust.signingKeyId, keyA.keyId);
-  assert.equal(passRes.osTrust.trustDomain, 'os-artifact-code-signing');
+  assert.equal(passRes.osTrust.macosOsSecurityReady, true);
+  assert.equal(passRes.osTrust.windowsOsSecurityReady, true);
   assert.equal(passRes.osTrust.normalOsSecurityReady, true);
   assert.equal(passRes.osTrust.macosSigningMode, 'developer-id-notarized');
   assert.equal(passRes.osTrust.windowsSigningMode, 'authenticode');
   assert.deepEqual(passRes.osTrust.blockers, []);
-  assert.equal(passRes.releaseOwner, 's1366560');
-  assert.equal(passRes.releaseRepoName, 'agi-stack-releases');
-  assert.deepEqual(passRes.errors, []);
 
-  // Unsigned beta dry-run separates manifestTrust from blocked osTrust with explicit credential blockers.
+  // Unsigned beta release separates manifestTrust from blocked osTrust with explicit credential blockers.
   const unsignedBeta = evaluateReleaseGates({
     ...validReal,
     tagOrVersion: 'desktop-v0.3.0-beta.1',
@@ -483,17 +506,19 @@ test('Review Focus #4: evaluateReleaseGates enforces all-or-nothing OS signing, 
   });
   assert.equal(unsignedBeta.ok, true);
   assert.equal(unsignedBeta.manifestTrust.ed25519Required, true);
+  assert.equal(unsignedBeta.osTrust.appleSigned, false);
+  assert.equal(unsignedBeta.osTrust.windowsSigned, false);
   assert.equal(unsignedBeta.osTrust.osSigned, false);
   assert.equal(unsignedBeta.osTrust.normalOsSecurityReady, false);
   assert.equal(unsignedBeta.osTrust.macosSigningMode, 'ad-hoc');
   assert.equal(unsignedBeta.osTrust.windowsSigningMode, 'unsigned');
   assert.equal(unsignedBeta.osTrust.blockers.length, 2);
-  assert.ok(unsignedBeta.osTrust.blockers.some((b) => /APPLE_CERT_B64/.test(b)));
-  assert.ok(unsignedBeta.osTrust.blockers.some((b) => /WIN_CSC_CERT_B64/.test(b)));
+  assert.ok(unsignedBeta.osTrust.blockers.some((b) => /APPLE_CERT_B64/.test(b) && /APPLE_API_KEY_B64/.test(b) && !/APPLE_ID\b/.test(b)));
+  assert.ok(unsignedBeta.osTrust.blockers.some((b) => /Windows Authenticode/i.test(b) && !/AZURE/i.test(b) && !/WIN_CSC_CERT_B64/.test(b)));
 
   // Infers beta channel for prerelease semver.
   const betaRes = evaluateReleaseGates({
-    ...validReal,
+    ...appleSignedWinUnsigned,
     tagOrVersion: 'desktop-v0.3.0-beta.1',
     packageVersion: '0.3.0-beta.1',
   });
@@ -501,23 +526,17 @@ test('Review Focus #4: evaluateReleaseGates enforces all-or-nothing OS signing, 
   assert.equal(betaRes.channel, 'beta');
   assert.equal(betaRes.version, '0.3.0-beta.1');
 
-  // Rejects mixed OS signing on BOTH dryRun=false and dryRun=true.
-  for (const dryRun of [false, true]) {
-    for (const [hasAppleSigning, hasWindowsSigning] of [
-      [true, false],
-      [false, true],
-    ]) {
-      const mixed = evaluateReleaseGates({
-        ...validReal,
-        dryRun,
-        hasAppleSigning,
-        hasWindowsSigning,
-        requireOsSigning: false,
-      });
-      assert.equal(mixed.ok, false, `mixed OS signing must fail (dryRun=${dryRun}, apple=${hasAppleSigning}, win=${hasWindowsSigning})`);
-      assert.ok(mixed.errors.some((e) => /mixed os signing/i.test(e)));
-    }
-  }
+  // Allows Apple-only signing on dryRun=true as well.
+  const dryRunAppleOnly = evaluateReleaseGates({
+    ...appleSignedWinUnsigned,
+    dryRun: true,
+    trustedKeys: {},
+    signingKeyPkcs8B64: '',
+    hasReleaseToken: false,
+  });
+  assert.equal(dryRunAppleOnly.ok, true, `apple-only dryRun should pass: ${dryRunAppleOnly.errors.join('; ')}`);
+  assert.equal(dryRunAppleOnly.appleSigned, true);
+  assert.equal(dryRunAppleOnly.windowsSigned, false);
 
   // Rejects empty trustedKeys={} on dryRun=false, allows on dryRun=true without signing key or release token.
   const emptyTrustedReal = evaluateReleaseGates({ ...validReal, trustedKeys: {} });
@@ -579,7 +598,7 @@ test('Review Focus #4: evaluateReleaseGates enforces all-or-nothing OS signing, 
   assert.equal(mismatchedKey.ok, false);
   assert.ok(mismatchedKey.errors.some((e) => /not.*trusted|not registered|mismatch/i.test(e)));
 
-  // Rejects osSigned=false when requireOsSigning=true and dryRun=false.
+  // Rejects missing Apple signing when requireOsSigning=true and dryRun=false (even if Windows signing is true).
   const unsignedRequired = evaluateReleaseGates({
     ...validReal,
     hasAppleSigning: false,
@@ -588,7 +607,7 @@ test('Review Focus #4: evaluateReleaseGates enforces all-or-nothing OS signing, 
     dryRun: false,
   });
   assert.equal(unsignedRequired.ok, false);
-  assert.ok(unsignedRequired.errors.some((e) => /os signing/i.test(e)));
+  assert.ok(unsignedRequired.errors.some((e) => /apple os signing/i.test(e)));
 
   // Rejects desktop-v0.4.0 when packageVersion is 0.3.0.
   const versionMismatch = evaluateReleaseGates({
@@ -658,7 +677,7 @@ test('CLI subcommands keygen, merge-mac, sign, verify, and check-release-gates w
       '--has-apple-signing',
       'true',
       '--has-windows-signing',
-      'true',
+      'false',
       '--require-os-signing',
       'true',
       '--has-release-token',
@@ -668,6 +687,8 @@ test('CLI subcommands keygen, merge-mac, sign, verify, and check-release-gates w
   );
   const gateJson = JSON.parse(gateOut);
   assert.equal(gateJson.ok, true);
+  assert.equal(gateJson.appleSigned, true);
+  assert.equal(gateJson.windowsSigned, false);
   assert.equal(gateOut.includes(keyB64), false, 'CLI output must never leak signing key secret');
 
   // Empty trusted keys on dry-run=false exits non-zero from check-release-gates CLI.
@@ -713,4 +734,58 @@ test('CLI subcommands keygen, merge-mac, sign, verify, and check-release-gates w
     { encoding: 'utf8' },
   );
   assert.equal(parseManifestYaml(fs.readFileSync(explicitMerged, 'utf8')).files.length, 2);
+});
+
+test('evaluateSigningCredentials enforces fail-closed Apple matrix and CLI check-signing-creds', () => {
+  const fullApple = { appleCertPresent: true, appleCertPasswordPresent: true, appleApiKeyB64Present: true, appleApiKeyIdPresent: true, appleApiIssuerPresent: true };
+
+  assert.deepEqual(evaluateSigningCredentials({}), { ok: true, hasAppleSigning: false, errors: [] });
+  assert.deepEqual(evaluateSigningCredentials(fullApple), { ok: true, hasAppleSigning: true, errors: [] });
+  assert.deepEqual(evaluateSigningCredentials({ ...fullApple, appleApiKeyB64Present: false, appleApiKeyRawPresent: true, appleApiKeyRawIsPem: true }), { ok: true, hasAppleSigning: true, errors: [] });
+
+  const appleBad = [
+    [{ ...fullApple, appleCertPresent: false }, /APPLE_CERT_B64/],
+    [{ ...fullApple, appleCertPasswordPresent: false }, /APPLE_CERT_PASSWORD/],
+    [{ ...fullApple, appleApiIssuerPresent: false }, /APPLE_API_ISSUER/],
+    [{ ...fullApple, appleApiKeyIdPresent: false }, /APPLE_API_KEY_ID/],
+    [{ appleApiKeyB64Present: true, appleApiKeyIdPresent: true, appleApiIssuerPresent: true }, /APPLE_CERT_B64/],
+    [{ ...fullApple, appleApiKeyB64Present: false, appleApiKeyRawPresent: true, appleApiKeyRawIsPem: false }, /PEM|-----BEGIN/i],
+    [{ appleCertPresent: true, appleCertPasswordPresent: true, appleApiKeyIdPresent: true, appleApiIssuerPresent: true }, /APPLE_API_KEY_B64/],
+  ];
+  for (const [cfg, re] of appleBad) {
+    const r = evaluateSigningCredentials(cfg);
+    assert.equal(r.ok, false);
+    assert.equal(r.hasAppleSigning, false);
+    assert.ok(r.errors.some((e) => re.test(e)), `expected ${re} in ${JSON.stringify(r.errors)}`);
+  }
+
+  const okCli = execFileSync(
+    process.execPath,
+    [CLI_PATH, 'check-signing-creds', '--apple-cert-present', 'true', '--apple-cert-password-present', 'true', '--apple-api-key-b64-present', 'true', '--apple-api-key-id-present', 'true', '--apple-api-issuer-present', 'true'],
+    { encoding: 'utf8' },
+  );
+  assert.deepEqual(JSON.parse(okCli), { ok: true, hasAppleSigning: true, errors: [] });
+
+  assert.throws(
+    () => execFileSync(process.execPath, [CLI_PATH, 'check-signing-creds', '--apple-cert-present', 'true'], { encoding: 'utf8', stdio: 'pipe' }),
+    (err) => err?.status === 1 && JSON.parse(String(err.stdout)).ok === false && /APPLE_CERT_PASSWORD/.test(String(err.stderr)),
+  );
+
+  // check-release-gates fails closed on partial Apple env creds only when --has-apple-signing is omitted.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agistack-gate-env-'));
+  try {
+    const pkgPath = path.join(tmpDir, 'package.json'), keysPath = path.join(tmpDir, 'keys.json');
+    fs.writeFileSync(pkgPath, '{"version":"0.3.0"}');
+    fs.writeFileSync(keysPath, '{}');
+    const cleanEnv = { ...process.env, APPLE_CERT_B64: '', APPLE_CERT_PASSWORD: '', APPLE_API_KEY_B64: '', APPLE_API_KEY: '', APPLE_API_KEY_ID: '', APPLE_API_ISSUER: '' };
+    const baseArgs = [CLI_PATH, 'check-release-gates', '--tag', 'desktop-v0.3.0', '--package-json', pkgPath, '--trusted-keys', keysPath, '--dry-run', 'true', '--require-os-signing', 'false'];
+    assert.throws(
+      () => execFileSync(process.execPath, baseArgs, { encoding: 'utf8', stdio: 'pipe', env: { ...cleanEnv, APPLE_CERT_B64: 'x' } }),
+      (err) => err?.status === 1 && JSON.parse(String(err.stdout)).ok === false && /APPLE_CERT_PASSWORD/.test(String(err.stderr)),
+    );
+    const explicitOk = execFileSync(process.execPath, [...baseArgs, '--has-apple-signing', 'false', '--has-windows-signing', 'false'], { encoding: 'utf8', env: { ...cleanEnv, APPLE_CERT_B64: 'x' } });
+    assert.equal(JSON.parse(explicitOk).ok, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

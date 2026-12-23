@@ -39,8 +39,8 @@ pub(super) fn source(
             )
         })?;
     let manifest = agistack_plugins::parse_manifest_value(data)?.into_wasm_module();
-    if manifest.schema_version != "2.1" {
-        return Err("standalone builds require a Schema 2.1 source manifest".into());
+    if !manifest.supports_portable_runtime() {
+        return Err("standalone builds require a Schema 2.1+ source manifest".into());
     }
     let entry = match manifest.runtime.kind {
         PluginRuntimeKind::WasmJs => Some("backend/entry.mjs"),

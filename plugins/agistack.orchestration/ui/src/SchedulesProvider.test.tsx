@@ -111,6 +111,7 @@ it('distinguishes an explicit schedule failure from an unknown delivery', async 
   const { sdk } = createTestUiSdk('agistack.orchestration', { fetch, ui: { publishNotice } });
   render(<SchedulesProvider sdk={sdk} hostRuntime={hostRuntime}><SchedulesPanel sdk={sdk} /></SchedulesProvider>);
   expect(await screen.findByText(/1 schedule delivery failed/)).toBeInTheDocument();
+  await waitFor(() => expect(publishNotice).toHaveBeenCalledTimes(1));
   expect(publishNotice.mock.calls[0][0].title).not.toContain('unconfirmed');
   expect(fetch.mock.calls.map(([path]) => path).sort()).toEqual([
     '/schedules?review=1',

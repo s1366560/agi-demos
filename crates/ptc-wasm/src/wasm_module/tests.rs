@@ -39,6 +39,16 @@ fn fixture_for(
     invocation: &str,
     request: Value,
 ) -> Vec<u8> {
+    fixture_with_import(manifest, activation, invocation, "events_request", request)
+}
+
+pub(crate) fn fixture_with_import(
+    manifest: &PluginManifestV2,
+    activation: &str,
+    invocation: &str,
+    operation: &str,
+    request: Value,
+) -> Vec<u8> {
     let manifest = serde_json::to_string(manifest).unwrap();
     let request = request.to_string();
     let wat = format!(
@@ -51,7 +61,7 @@ fn fixture_for(
       (data (i32.const 32) "{{\"Ok\":null}}")
       (data (i32.const 64) "{{\"Ok\":1}}")
       (data (i32.const 96) "{{\"Ok\":2}}")
-      (data (i32.const 128) "events_request")
+      (data (i32.const 128) {operation:?})
       (data (i32.const 160) {request:?})
       (data (i32.const 1024) {manifest:?})
       (func (export "__agistack_abi_version") (result i32) i32.const 1)
@@ -60,7 +70,7 @@ fn fixture_for(
       (func (export "__agistack_dealloc") (param i32 i32))
       (func (export "__agistack_manifest") (result i64) i64.const {manifest_ptr})
       (func $request (result i64)
-          i32.const 128 i32.const 14 i32.const 160 i32.const {length} call $host)
+          i32.const 128 i32.const {op_len} i32.const 160 i32.const {length} call $host)
       (func (export "__agistack_activate") (param i32 i32) (result i64)
           {activation} i64.const {ok})
       (func (export "__agistack_invoke") (param i32 i32 i32) (result i64)
@@ -68,6 +78,7 @@ fn fixture_for(
       (func (export "__agistack_dispose")))
     "#,
         manifest_ptr = packed(1024, manifest.len()),
+        op_len = operation.len(),
         length = request.len(),
         ok = packed(32, 11)
     );

@@ -15,7 +15,13 @@ const BLOCKED_SYSTEM_ROOTS: &[&str] = &[
     "/private/var/run",
 ];
 
-const BLOCKED_HOME_SUBDIRS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube"];
+const BLOCKED_HOME_SUBDIRS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".kube",
+    ".agistack-plugin-code-v1",
+];
 
 pub fn resolve_home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
@@ -149,4 +155,20 @@ pub fn validate_session_workspace_root_syntax(raw: &str) -> Result<String, Strin
         }
     }
     Ok(trimmed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compiled_plugin_code_is_not_a_workspace() {
+        assert!(
+            validate_session_workspace_root_syntax("~/.agistack-plugin-code-v1/modules").is_err()
+        );
+        assert!(validate_session_workspace_root_syntax("~/.agistack-plugin-code-v1-user").is_ok());
+        if let Some(home) = resolve_home_dir().and_then(|dir| dir.canonicalize().ok()) {
+            assert!(validate_not_blocked_root(&home.join(".agistack-plugin-code-v1")).is_err());
+        }
+    }
 }

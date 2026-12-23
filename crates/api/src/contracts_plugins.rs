@@ -92,10 +92,40 @@ impl From<CompatibilityReport> for CompatibilityReportDto {
     export,
     export_to = "../../../packages/plugin-contracts/src/generated/"
 )]
+pub struct PluginExecutionDto {
+    pub state: String,
+    #[ts(type = "number")]
+    pub start_count: u64,
+    pub last_start_reason: Option<String>,
+    #[ts(type = "number | null")]
+    pub last_start_ms: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+impl From<agistack_plugins::PluginExecutionView> for PluginExecutionDto {
+    fn from(v: agistack_plugins::PluginExecutionView) -> Self {
+        Self {
+            state: v.state,
+            start_count: v.start_count,
+            last_start_reason: v.last_start_reason,
+            last_start_ms: v.last_start_ms,
+            last_error: v.last_error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
 pub struct InstalledPluginDto {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<PluginReleaseDto>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<PluginExecutionDto>,
     // Absent on the package's default row, whose ID equals the plugin ID.
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,6 +179,7 @@ impl From<InstalledPluginView> for InstalledPluginDto {
     fn from(v: InstalledPluginView) -> Self {
         Self {
             release: v.release.map(Into::into),
+            execution: v.execution.map(Into::into),
             plugin_id: v.plugin_id,
             multi_instance: v.multi_instance.then_some(true),
             id: v.id,

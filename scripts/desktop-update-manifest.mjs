@@ -274,6 +274,41 @@ export function verifyReleaseDirectory({ dir, trustedKeys, expectedVersion, requ
     verifiedFiles: [...verifiedFiles].sort(),
   };
 }
+export function evaluateSigningCredentials({
+  appleCertPresent = false,
+  appleCertPasswordPresent = false,
+  appleApiKeyB64Present = false,
+  appleApiKeyRawPresent = false,
+  appleApiKeyRawIsPem = false,
+  appleApiKeyIdPresent = false,
+  appleApiIssuerPresent = false,
+} = {}) {
+  const errors = [];
+  const cert = appleCertPresent === true;
+  const certPwd = appleCertPasswordPresent === true;
+  const keyB64 = appleApiKeyB64Present === true;
+  const keyRaw = appleApiKeyRawPresent === true;
+  const keyRawPem = appleApiKeyRawIsPem === true;
+  const keyId = appleApiKeyIdPresent === true;
+  const issuer = appleApiIssuerPresent === true;
+  const anyApple = cert || certPwd || keyB64 || keyRaw || keyId || issuer;
+  let hasAppleSigning = false;
+  if (anyApple) {
+    const start = errors.length;
+    if (!cert) errors.push('Missing APPLE_CERT_B64 (required when any Apple signing credential is configured)');
+    if (!certPwd) errors.push('Missing APPLE_CERT_PASSWORD (required when any Apple signing credential is configured)');
+    if (!keyB64 && !keyRaw) errors.push('Missing APPLE_API_KEY_B64 or APPLE_API_KEY (required when any Apple signing credential is configured)');
+    else if (!keyB64 && keyRaw && !keyRawPem) {
+      errors.push('APPLE_API_KEY is set without APPLE_API_KEY_B64 and does not contain a PEM header (-----BEGIN); provide base64 in APPLE_API_KEY_B64 or raw PEM in APPLE_API_KEY');
+    }
+    if (!keyId) errors.push('Missing APPLE_API_KEY_ID (required when any Apple signing credential is configured)');
+    if (!issuer) errors.push('Missing APPLE_API_ISSUER (required when any Apple signing credential is configured)');
+    hasAppleSigning = errors.length === start;
+  }
+
+  return { ok: errors.length === 0, hasAppleSigning, errors };
+}
+
 export function evaluateReleaseGates({
   tagOrVersion, packageVersion, releaseRepo = DEFAULT_RELEASE_REPO, channel = '', dryRun = false,
   hasAppleSigning = false, hasWindowsSigning = false, requireOsSigning = false, trustedKeys = {}, signingKeyPkcs8B64 = '', hasReleaseToken = false,
@@ -296,8 +331,9 @@ export function evaluateReleaseGates({
   }
   const repoInfo = parseReleaseRepo(releaseRepo), apple = hasAppleSigning === true, win = hasWindowsSigning === true, osSigned = apple && win;
   if (!repoInfo) errors.push(`Invalid releaseRepo slug: '${releaseRepo}'`);
-  if (apple !== win) errors.push(`Mixed OS signing is forbidden (hasAppleSigning=${apple}, hasWindowsSigning=${win})`);
-  if (!isDryRun && requireOsSigning === true && !osSigned) errors.push('OS signing is required (requireOsSigning=true) for non-dry-run release');
+  if (!isDryRun && requireOsSigning === true && !apple) {
+    errors.push('Apple OS signing is required (requireOsSigning=true) for non-dry-run release');
+  }
   const validTrusted = new Map();
   if (!isPlainObj(trustedKeys)) errors.push('trustedKeys must be a JSON object');
   else for (const [kId, entry] of Object.entries(trustedKeys)) {
@@ -324,16 +360,17 @@ export function evaluateReleaseGates({
   const osTrustBlockers = [];
   if (!apple) {
     osTrustBlockers.push(
-      'Missing Apple Developer ID Application certificate secrets (APPLE_CERT_B64, APPLE_CERT_PASSWORD) and Apple Notarization credentials (APPLE_API_KEY_B64/APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER, or APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID)',
+      'Missing Apple Developer ID Application certificate secrets (APPLE_CERT_B64, APPLE_CERT_PASSWORD) and App Store Connect API Key credentials (APPLE_API_KEY_B64 or PEM APPLE_API_KEY, plus APPLE_API_KEY_ID and APPLE_API_ISSUER)',
     );
   }
   if (!win) {
     osTrustBlockers.push(
-      'Missing Windows Authenticode certificate secrets (WIN_CSC_CERT_B64, WIN_CSC_KEY_PASSWORD) and recommended DESKTOP_WINDOWS_PUBLISHER_NAME variable',
+      'Windows Authenticode signing is not configured (Windows installers ship unsigned with Ed25519 manifest and SHA-512 verification)',
     );
   }
   return {
-    ok: errors.length === 0, version: verMatch ? stripped : '', channel: resolvedChannel, osSigned,
+    ok: errors.length === 0, version: verMatch ? stripped : '', channel: resolvedChannel,
+    appleSigned: apple, windowsSigned: win, osSigned,
     releaseOwner: repoInfo ? repoInfo.owner : '', releaseRepoName: repoInfo ? repoInfo.repo : '',
     manifestTrust: {
       trustDomain: 'ed25519-update-manifest',
@@ -343,8 +380,12 @@ export function evaluateReleaseGates({
     },
     osTrust: {
       trustDomain: 'os-artifact-code-signing',
+      appleSigned: apple,
+      windowsSigned: win,
       osSigned,
       requireOsSigning: requireOsSigning === true,
+      macosOsSecurityReady: apple,
+      windowsOsSecurityReady: win,
       normalOsSecurityReady: osSigned,
       macosSigningMode: apple ? 'developer-id-notarized' : 'ad-hoc',
       windowsSigningMode: win ? 'authenticode' : 'unsigned',
@@ -389,21 +430,49 @@ function runCli(argv) {
   } else if (cmd === 'verify') {
     if (!f.dir || !f['trusted-keys'] || !f.version) fail('verify requires --dir, --trusted-keys, and --version');
     writeJson(verifyReleaseDirectory({ dir: f.dir, trustedKeys: JSON.parse(fs.readFileSync(f['trusted-keys'], 'utf8')), expectedVersion: f.version, requireAllArches: parseBool(f['require-all-arches'], true) }));
+  } else if (cmd === 'check-signing-creds') {
+    const res = evaluateSigningCredentials({
+      appleCertPresent: parseBool(f['apple-cert-present'], false),
+      appleCertPasswordPresent: parseBool(f['apple-cert-password-present'], false),
+      appleApiKeyB64Present: parseBool(f['apple-api-key-b64-present'], false),
+      appleApiKeyRawPresent: parseBool(f['apple-api-key-raw-present'], false),
+      appleApiKeyRawIsPem: parseBool(f['apple-api-key-raw-is-pem'], false),
+      appleApiKeyIdPresent: parseBool(f['apple-api-key-id-present'], false),
+      appleApiIssuerPresent: parseBool(f['apple-api-issuer-present'], false),
+    });
+    writeJson(res);
+    if (!res.ok) { for (const err of res.errors) process.stderr.write(`ERROR: ${err}\n`); process.exitCode = 1; }
   } else if (cmd === 'check-release-gates') {
     const packageVersion = f['package-version'] ?? JSON.parse(fs.readFileSync(f['package-json'] || 'apps/desktop/package.json', 'utf8')).version;
     const trustedKeys = JSON.parse(fs.readFileSync(f['trusted-keys'] || 'apps/desktop/update-trusted-keys.json', 'utf8'));
     const signingKeyPkcs8B64 = f['signing-key-file'] ? fs.readFileSync(f['signing-key-file']).toString('base64') : process.env[f['signing-key-env'] || 'DESKTOP_UPDATE_SIGNING_KEY_B64'] || '';
+    const needAppleEnv = f['has-apple-signing'] === undefined;
+    const envCreds = needAppleEnv
+      ? evaluateSigningCredentials({
+        appleCertPresent: Boolean(process.env.APPLE_CERT_B64?.trim()),
+        appleCertPasswordPresent: Boolean(process.env.APPLE_CERT_PASSWORD?.trim()),
+        appleApiKeyB64Present: Boolean(process.env.APPLE_API_KEY_B64?.trim()),
+        appleApiKeyRawPresent: Boolean(process.env.APPLE_API_KEY?.trim()),
+        appleApiKeyRawIsPem: Boolean(process.env.APPLE_API_KEY?.includes('-----BEGIN')),
+        appleApiKeyIdPresent: Boolean(process.env.APPLE_API_KEY_ID?.trim()),
+        appleApiIssuerPresent: Boolean(process.env.APPLE_API_ISSUER?.trim()),
+      })
+      : null;
     const res = evaluateReleaseGates({
       tagOrVersion: f.tag ?? f['tag-or-version'] ?? f.version, packageVersion,
       releaseRepo: f['release-repo'] || process.env.DESKTOP_RELEASE_REPO || DEFAULT_RELEASE_REPO, channel: f.channel || '',
-      dryRun: parseBool(f['dry-run'], false), hasAppleSigning: parseBool(f['has-apple-signing'], Boolean(process.env.CSC_LINK?.trim())),
-      hasWindowsSigning: parseBool(f['has-windows-signing'], Boolean(process.env.WIN_CSC_LINK?.trim())),
+      dryRun: parseBool(f['dry-run'], false), hasAppleSigning: parseBool(f['has-apple-signing'], envCreds?.hasAppleSigning ?? false),
+      hasWindowsSigning: parseBool(f['has-windows-signing'], false),
       requireOsSigning: parseBool(f['require-os-signing'], false), trustedKeys, signingKeyPkcs8B64,
       hasReleaseToken: parseBool(f['has-release-token'], Boolean(process.env.DESKTOP_RELEASE_REPO_TOKEN?.trim())),
     });
+    if (envCreds && envCreds.errors.length > 0) {
+      res.errors.unshift(...envCreds.errors);
+      res.ok = res.errors.length === 0;
+    }
     writeJson(res);
     if (!res.ok) { for (const err of res.errors) process.stderr.write(`ERROR: ${err}\n`); process.exitCode = 1; }
-  } else fail(`Unknown subcommand '${cmd ?? ''}'. Expected: keygen | merge-mac | sign | verify | check-release-gates`);
+  } else fail(`Unknown subcommand '${cmd ?? ''}'. Expected: keygen | merge-mac | sign | verify | check-signing-creds | check-release-gates`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

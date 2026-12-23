@@ -15,7 +15,7 @@
 
 ## 构建一次，隔离签名
 
-- 同一次运行由 `plugin-host` 编译 Host 与 Browser、CUA、LSP 三个 MCP。只对传输副本移除调试信息，归档保留可执行权限。消费方恢复到同一目录并检查四个文件的执行权限，成功后才用 `make -o plugin-test-host`。默认共享构建失败时必须报错。
+- 同一次运行由 `plugin-host` 编译 Host、独立插件宿主 `agistack-plugin-host` 与 Browser、CUA、LSP 三个 MCP。只对传输副本移除调试信息，归档保留可执行权限。消费方恢复到同一目录并检查五个文件的执行权限，成功后才用 `make -o plugin-test-host`。默认共享构建失败时必须报错。
 - 对照实验可将仓库变量 `CI_SHARE_PLUGIN_HOST` 设为 `false`，让每组在自己的 Runner 上构建。比较时计入共享构建、上传、下载、缓存写回与等待 Runner 的时间。实验后恢复原设置。共享与独立构建使用不同的 Cargo 缓存，签名套件中只由 Catalog 写回。
 - [签名助手](../tests/e2e/lib/signed_packages.mjs)只在单个作业的新临时目录 `AGISTACK_E2E_UNSIGNED_CACHE` 里共享官方源码 `pack(id)` 的未签名归档。每个发布者复制后独立签名和验签。自定义目录、修改后的测试包和预构建输入各自打包。不要在发布者之间共享私钥、信任配置、已签名副本或可变 Profile。
 - 普通源码 `plugin pack` 已执行严格检查。保留 [CLI 负例](../apps/host/tests/plugin_cli.rs)，避免每次打包前再执行一遍 `plugin check --strict`。单独测试检查命令以及 `--prebuilt` 输入时，分别遵循各自的校验流程。
@@ -23,7 +23,7 @@
 ## 让市场验证复用 Cargo 依赖
 
 - CI 和六平台编译的 Cargo 缓存只在 `main` 写回。PR 生成的合并引用缓存仅供同一 PR 使用，容易挤掉其他 PR 也能恢复的主分支缓存。代价是改动锁文件或工具链的 PR 在合并前多次推送时，可能反复编译新增依赖。保留工具链、平台、编译环境和依赖指纹。
-- 只读市场作业使用 CI 的 `plugin-host` 作业 ID 作为 `shared-key`。改名时同步更新两处，保持一致的 Rust 工具链和 `CARGO_TERM_COLOR`。市场作业仍在自己的检出目录执行 `cargo build --locked -p agistack-host`，无需等待另一个工作流或下载其可执行文件。
+- 只读市场作业使用 CI 的 `plugin-host` 作业 ID 作为 `shared-key`。改名时同步更新两处，保持一致的 Rust 工具链和 `CARGO_TERM_COLOR`。市场作业仍在自己的检出目录执行 `cargo build --locked -p agistack-host -p agistack-plugin-host`，无需等待另一个工作流或下载其可执行文件。
 - 只有正式发布需要单独编译并运行 `export_curated`。保留发布专用的 `build-and-verify` 缓存，避免每小时重编导出器的开发依赖。关闭共享 Host 实验时，只读市场作业也从这个缓存恢复。CI 的全目标 Clippy 和工作区测试继续覆盖示例编译。
 
 ## 让只读检查与发布分开

@@ -67,7 +67,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build agistack-host CLI
-        run: cargo build --locked -p agistack-host
+        run: cargo build --locked -p agistack-host -p agistack-plugin-host
 
       - uses: actions/download-artifact@v8
         if: needs.programs.outputs.source == 'build'
