@@ -5,6 +5,8 @@ use super::*;
 pub(super) const GOAL_VERDICT_TOOL_NAME: &str = "bot_goal_advance_verdict";
 pub(super) const GOAL_REVIEW_TIMEOUT_MS: i64 = 25_000;
 pub(super) const MAX_GOAL_CHECK_SAMPLES: usize = 6;
+const MAX_GOAL_UNAVAILABLE_RETRIES: u32 = 2;
+const GOAL_UNAVAILABLE_RETRY_BASE_MS: i64 = 1_500;
 
 const GOAL_STAGNATION_SYSTEM: &str = "You are reviewing an active group goal after consecutive idle Admin checks tripped a deterministic circuit breaker without executing tools or mutating the goal. \
 Call bot_goal_advance_verdict exactly once. \
@@ -32,6 +34,8 @@ pub(crate) struct RoomGoalReview {
     pub review_epoch: u64,
     pub review_deadline: i64,
     pub streak: u32,
+    #[serde(default)]
+    pub unavailable_retries: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,9 +304,26 @@ impl Account {
                 self.mark_goal_waiting_user(room_id);
             }
             GoalStagnationOutcome::Continue(_) => {
+                if let Some(rev) = self.room_goal_review.get_mut(room_id) {
+                    rev.unavailable_retries = 0;
+                }
                 self.enqueue_room_goal_check(room_id, auth.clone());
             }
-            GoalStagnationOutcome::Unavailable(_) => {}
+            GoalStagnationOutcome::Unavailable(_) => {
+                let retries = self
+                    .room_goal_review
+                    .get_mut(room_id)
+                    .map(|rev| {
+                        rev.unavailable_retries = rev.unavailable_retries.saturating_add(1);
+                        rev.unavailable_retries
+                    })
+                    .unwrap_or(MAX_GOAL_UNAVAILABLE_RETRIES + 1);
+                if retries <= MAX_GOAL_UNAVAILABLE_RETRIES {
+                    let delay_ms =
+                        GOAL_UNAVAILABLE_RETRY_BASE_MS.saturating_mul(i64::from(retries));
+                    self.enqueue_room_goal_check_after(room_id, auth.clone(), delay_ms);
+                }
+            }
         }
         Some(self.seq)
     }

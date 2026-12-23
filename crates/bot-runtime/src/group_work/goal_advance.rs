@@ -71,7 +71,7 @@ impl Account {
         let Some(goal) = room
             .goal
             .as_ref()
-            .filter(|g| g.status == BotGoalStatus::Active)
+            .filter(|g| matches!(g.status, BotGoalStatus::Active | BotGoalStatus::Drafting))
         else {
             return;
         };
@@ -80,6 +80,25 @@ impl Account {
             .get(&j.task.bot_id)
             .is_some_and(|b| !b.archived && !b.disabled && b.is_main == Some(true));
         let is_admin_view = room.host_id == j.task.bot_id || live_main;
+        if goal.status == BotGoalStatus::Drafting {
+            if !is_admin_view {
+                return;
+            }
+            ctx["group_goal"] = json!({
+                "id": goal.id,
+                "title": goal.title,
+                "objective": goal.objective,
+                "acceptance": goal.acceptance,
+                "constraints": goal.constraints,
+                "status": goal.status,
+                "stages": goal.stages,
+                "role": "admin",
+            });
+            system.push_str(
+                "\nDraft <group_goal> (field group_goal) is awaiting planning. Finalize acceptance criteria and stages and call room_action(kind=\"goal\", op=\"start\", acceptance=..., stages=...) to activate it, or ask the user for missing requirements.",
+            );
+            return;
+        }
         if is_admin_view {
             ctx["group_goal"] = json!({
                 "id": goal.id,
@@ -133,7 +152,73 @@ impl Account {
     }
 
     pub(super) fn enqueue_room_goal_check(&mut self, room_id: &str, auth: Value) -> bool {
-        self.enqueue_room_goal_check_excluding(room_id, auth, None)
+        self.enqueue_room_goal_check_excluding(room_id, auth, None, 0)
+    }
+
+    pub(super) fn enqueue_room_goal_check_after(
+        &mut self,
+        room_id: &str,
+        auth: Value,
+        delay_ms: i64,
+    ) -> bool {
+        self.enqueue_room_goal_check_excluding(room_id, auth, None, delay_ms)
+    }
+
+    pub(super) fn enqueue_room_goal_draft_plan(&mut self, room_id: &str, auth: Value) -> bool {
+        let conv = format!("room:{room_id}");
+        if self.jobs.values().any(|other| {
+            other.room_goal_check
+                && other.task.conversation_id == conv
+                && !other.task.state.terminal()
+        }) {
+            return false;
+        }
+        let Some(room) = self
+            .rooms
+            .get(room_id)
+            .filter(|r| !r.archived && r.idle_paused != Some(true))
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(goal) = room
+            .goal
+            .as_ref()
+            .filter(|g| g.status == BotGoalStatus::Drafting)
+        else {
+            return false;
+        };
+        if !self.room_has_active_admin(&room) {
+            return false;
+        }
+        let Ok(admin_cfg) = self.active(&room.host_id).cloned() else {
+            return false;
+        };
+        let plan_prompt = if goal.objective.trim().is_empty() {
+            format!(
+                "New group goal draft \"{}\" was created. Propose acceptance criteria and stages and call room_action(kind=\"goal\", op=\"start\", acceptance=..., stages=...) to activate it, or ask the user for any missing details.",
+                goal.title
+            )
+        } else {
+            format!(
+                "New group goal draft \"{}\" was created (objective: {}). Propose acceptance criteria and stages and call room_action(kind=\"goal\", op=\"start\", acceptance=..., stages=...) to activate it, or ask the user for any missing details.",
+                goal.title,
+                clip(goal.objective.trim(), 400),
+            )
+        };
+        let mut next = self.new_job(admin_cfg, auth, conv, plan_prompt.clone());
+        next.room_goal_check = true;
+        next.history_before = self.seq.saturating_add(1);
+        let to = next.task.target.clone();
+        self.event(&mut next, BotKind::Message, &plan_prompt, "system", &to);
+        if let Some(ev) = self.events.last_mut() {
+            ev.room_mode = Some(BotRoomMessageKind::Invite);
+            ev.visible = Some(false);
+            ev.audience = Some(BotAudience::Activity);
+        }
+        self.emit(&mut next, BotKind::Accepted, "");
+        self.save(next);
+        true
     }
 
     fn enqueue_room_goal_check_excluding(
@@ -141,6 +226,7 @@ impl Account {
         room_id: &str,
         auth: Value,
         exclude_task_id: Option<&str>,
+        delay_ms: i64,
     ) -> bool {
         let now_ms = now();
         if self.has_active_room_job(room_id, exclude_task_id)
@@ -187,6 +273,9 @@ impl Account {
         let conv = format!("room:{room_id}");
         let mut next = self.new_job(admin_cfg, auth, conv, check_prompt.clone());
         next.room_goal_check = true;
+        if delay_ms > 0 {
+            next.due = now_ms.saturating_add(delay_ms);
+        }
         next.history_before = self.seq.saturating_add(1);
         let to = next.task.target.clone();
         self.event(&mut next, BotKind::Message, &check_prompt, "system", &to);
@@ -289,7 +378,7 @@ impl Account {
             }
         }
 
-        self.enqueue_room_goal_check_excluding(room_id, j.auth.clone(), Some(&j.task.task_id));
+        self.enqueue_room_goal_check_excluding(room_id, j.auth.clone(), Some(&j.task.task_id), 0);
     }
 
     pub(super) fn mark_goal_waiting_user(&mut self, room_id: &str) {
