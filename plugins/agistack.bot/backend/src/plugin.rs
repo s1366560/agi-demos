@@ -1,6 +1,7 @@
 //! Bot plugin. Only this boundary knows the Host, user roles and plugin topics.
 pub mod bot_ports;
 mod legacy;
+mod routes;
 use agistack_bot_protocol::*;
 use agistack_bot_runtime::{Caller, MeteringBinding, Owner, Ports, Runtime, Store};
 use agistack_contracts::recovery::{FailureDomain, FailureInfo};
@@ -10,6 +11,7 @@ use agistack_plugin_sdk::native::{
     RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin,
 };
 use async_trait::async_trait;
+use routes::{failure_response, handle};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -21,6 +23,23 @@ const SUBSCRIBE: &str = "event:subscribe:host.plugin.activated";
 
 pub const LEGACY_GRANT: (&str, &str, &str) = (ID, "storage:bot:self", STORE);
 
+const V0_4_0_ROUTES: &[&str] = &[
+    "/bootstrap",
+    "/sections",
+    "/privacy/release",
+    "/rooms/stop",
+    "/rooms/todos",
+    "/rooms/tasks",
+    "/rooms/goal",
+    "/memories/journal",
+    "/memories/undo",
+    "/search",
+    "/side",
+    "/side/{id}",
+    "/usage",
+    "/bots/batch-model",
+];
+
 #[derive(Clone, Default)]
 pub struct BotFactory(agistack_bot_runtime::Publication);
 
@@ -29,28 +48,43 @@ impl PluginFactory for BotFactory {
         crate::manifest()
     }
     fn legacy_guest_contract(&self, _profile: &str, version: &str) -> Option<PluginManifestV2> {
-        if !matches!(version, "0.2.1" | "0.2.2" | "0.2.3") {
+        let is_pre_v2 = matches!(version, "0.2.1" | "0.2.2" | "0.2.3");
+        let is_v0_3 = matches!(
+            version,
+            "0.3.0" | "0.3.1" | "0.3.2" | "0.3.3" | "0.3.4" | "0.3.5" | "0.3.6"
+        );
+        if !is_pre_v2 && !is_v0_3 {
             return None;
         }
-        // The previous coordinator only polled bridge receipts. It has
-        // neither the V2 event grants nor the SSE route of the new package.
         let mut old = crate::manifest();
-        old.runtime.parallel = false;
+        old.version = version.to_string();
+        // Pre-0.4.0 guests lack the 0.4.0 team/mission/memory/console routes and grants.
         old.permissions.required.retain(|grant| {
-            !matches!(
-                grant.as_str(),
-                "event:publish:bot.v2.changed"
-                    | "event:subscribe:bot.v2.event.bridge"
-                    | "route:register:/stream"
-            )
+            grant
+                .strip_prefix("route:register:")
+                .is_none_or(|path| !V0_4_0_ROUTES.contains(&path))
         });
-        old.events
-            .publishes
-            .retain(|spec| spec.topic != TOPIC_BOT_CHANGED_V2);
-        old.events
-            .subscribes
-            .retain(|spec| spec.topic != TOPIC_BRIDGE_EVENT_V2);
-        old.routes.retain(|route| route.path != "/stream");
+        old.routes
+            .retain(|route| !V0_4_0_ROUTES.contains(&route.path.as_str()));
+        if is_pre_v2 {
+            // Polling 0.2.1-0.2.3 guests also lack parallel leases, V2 event grants, and SSE streaming.
+            old.runtime.parallel = false;
+            old.permissions.required.retain(|grant| {
+                !matches!(
+                    grant.as_str(),
+                    "event:publish:bot.v2.changed"
+                        | "event:subscribe:bot.v2.event.bridge"
+                        | "route:register:/stream"
+                )
+            });
+            old.events
+                .publishes
+                .retain(|spec| spec.topic != TOPIC_BOT_CHANGED_V2);
+            old.events
+                .subscribes
+                .retain(|spec| spec.topic != TOPIC_BRIDGE_EVENT_V2);
+            old.routes.retain(|route| route.path != "/stream");
+        }
         Some(old)
     }
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
@@ -62,6 +96,50 @@ struct Providers {
     host: ScopedHostApi,
     claims: tokio::sync::Mutex<()>,
 }
+
+fn is_legacy_decision_version(version: &str) -> bool {
+    matches!(
+        version,
+        "0.2.1"
+            | "0.2.2"
+            | "0.2.3"
+            | "0.3.0"
+            | "0.3.1"
+            | "0.3.2"
+            | "0.3.3"
+            | "0.3.4"
+            | "0.3.5"
+            | "0.3.6"
+    )
+}
+
+fn expected_decision_contract(version: &str, observe: bool, direct: bool) -> Value {
+    if is_legacy_decision_version(version) {
+        agistack_bot_contracts::decisions::legacy_contract(observe, direct)
+    } else {
+        agistack_bot_contracts::decisions::contract(observe, direct)
+    }
+}
+
+fn validate_decision_policy(
+    version: &str,
+    observe: bool,
+    direct: bool,
+    system: String,
+    tool: Value,
+) -> Result<(String, Value), String> {
+    let expected = expected_decision_contract(version, observe, direct);
+    if system.trim().is_empty()
+        || system.len() > 4096
+        || tool["name"] != expected["name"]
+        || tool["parameters"] != expected["parameters"]
+        || !tool["description"].is_string()
+    {
+        return Err("invalid Bot decision protocol".into());
+    }
+    Ok((system, tool))
+}
+
 fn caller(p: &PrincipalContext) -> Caller {
     let mut auth = p.clone();
     auth.email.clear();
@@ -174,11 +252,12 @@ impl Ports for Providers {
         direct: bool,
         report: bool,
     ) -> Result<(String, Value), String> {
-        let legacy = agistack_bot_contracts::decisions::contract(observe, direct);
+        let ver = self.host.manifest().version.as_str();
+        let expected = expected_decision_contract(ver, observe, direct);
         if !self.host.has_stream_policy() {
             return Ok((
                 agistack_bot_contracts::decisions::instruction(observe, direct || report).into(),
-                legacy,
+                expected,
             ));
         }
         let reply = self
@@ -194,15 +273,7 @@ impl Ports for Providers {
             serde_json::from_value(reply).map_err(|_| "invalid Bot policy")?;
         // The signed package owns prompts and the decision description. It
         // cannot replace the audited structured call or widen its argument schema.
-        if system.trim().is_empty()
-            || system.len() > 4096
-            || tool["name"] != legacy["name"]
-            || tool["parameters"] != legacy["parameters"]
-            || !tool["description"].is_string()
-        {
-            return Err("invalid Bot decision protocol".into());
-        }
-        Ok((system, tool))
+        validate_decision_policy(ver, observe, direct, system, tool)
     }
 
     async fn delegation_topic(&self, c: &Caller, target: &str) -> Result<String, String> {
@@ -306,6 +377,30 @@ impl Ports for Providers {
                     .await;
             }
         }
+    }
+
+    async fn resolve_folder(&self, c: &Caller, path: &str) -> Option<String> {
+        let p = self.principal(c).ok()?;
+        let h = &self.host;
+        let binding = h.bind_execution(&p).ok()?;
+        binding
+            .run(async {
+                if let Ok(folder) = bot_ports::system_folder(h, &p, path, true).await {
+                    if !folder.path.trim().is_empty() {
+                        return Some(folder.path);
+                    }
+                }
+                bot_ports::catalog_for(h, &p, path)
+                    .await
+                    .ok()
+                    .and_then(|v| {
+                        v["root"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_owned)
+                    })
+            })
+            .await
     }
 
     async fn request(&self, c: &Caller, topic: &str, input: Value) -> Result<Value, String> {
@@ -446,7 +541,7 @@ impl ZeroPrivilegePlugin for BotFactory {
         }
         for route in &host.manifest().routes {
             let (method, path) = (route.method.as_str(), route.path.as_str());
-            if (path.starts_with("/acp/") || path == "/stream")
+            if (path.starts_with("/acp/") || path == "/stream" || V0_4_0_ROUTES.contains(&path))
                 && host
                     .require_capability("default", &format!("route:register:{path}"))
                     .is_err()
@@ -494,259 +589,187 @@ impl ZeroPrivilegePlugin for BotFactory {
         Ok(())
     }
 }
-fn failure_response(msg: &str) -> PluginHttpResponse {
-    use FailureDomain::*;
-    // Parsing errors may quote user input. Never serialize the raw exception.
-    let (status, domain, code) = match msg {
-        "worker publication unavailable" => (503, Coordination,"BOT_WORKER_UNAVAILABLE"),
-        "storage unavailable" => (503, Storage, "OPERATION_UNCONFIRMED"),
-        "membership changed"
-        | "Bot permission revoked"
-        | "storage grant revoked"
-        | "Bot access denied" => (403, Permission, "PERMISSION_DENIED"),
-        "Bot input too large" => (413, Client, "INPUT_TOO_LARGE"),
-        "unknown Bot route" => (404, Client, "ROUTE_NOT_FOUND"),
-        "stale task revision" | "stale approval" | "concurrent update, retry" => {
-            (409, Client, "STALE_OPERATION")
-        }
-        "workspace or grant changed" | "approval grant changed" => {
-            (409, Workspace, "WORKSPACE_CHANGED")
-        }
-        "Insufficient context window. Increase the context window or narrow the scope before continuing." =>
-            (409, Model, "CONTEXT_WINDOW_INSUFFICIENT"),
-        "reconcile child outcomes first" => (409, Coordination, "OUTCOME_UNKNOWN"),
-        "memory full" => (400, Client, "MEMORY_FULL"),
-        "invalid private memory excerpt" => (400, Client, "INVALID_MEMORY_EXCERPT"),
-        "STREAM_INTERRUPTED"
-        | "INVALID_STREAM"
-        | "INCOMPLETE_TOOL_CALL"
-        | "FIRST_TOKEN_TIMEOUT"
-        | "STREAM_IDLE_TIMEOUT"
-        | "AUTH_ERROR"
-        | "INSUFFICIENT_QUOTA"
-        | "PROVIDER_GATEWAY_UNAVAILABLE"
-        | "PROVIDER_GATEWAY_TIMEOUT"
-        | "PROVIDER_OVERLOADED"
-        | "MODEL_CLIENT_UNAVAILABLE"
-        | "PROVIDER_SERVER_FAILED"
-        | "PROVIDER_INVALID_STATUS"
-        | "PROVIDER_REDIRECT"
-        | "MODEL_PORT_FAILED"
-        | "TLS_FAILED"
-        | "DNS_LOOKUP_FAILED"
-        | "CONNECT_FAILED"
-        | "TRANSPORT_FAILED"
-        | "PROVIDER_REQUEST_REJECTED"
-        | "PROVIDER_STREAM_REJECTED"
-        | "PROVIDER_UNAVAILABLE"
-        | "PROVIDER_FAILURE"
-        | "RATE_LIMITED"
-        | "OUTPUT_LIMIT"
-        | "MODEL_REFUSAL" => (502, Model, msg),
-        _ if msg.starts_with("SSRF_DENIED: ") => (403, Model, "SSRF_DENIED"),
-        _ if msg.starts_with("stale") || msg.contains("conflict") => {
-            (409, Client, "OPERATION_CONFLICT")
-        }
-        _ => (400, Client, "INVALID_OPERATION"),
-    };
-    let failure = FailureInfo::new(domain, code);
-    PluginHttpResponse::json(status, &json!({"error": code,"failure": failure}))
-}
 
-async fn handle(
-    rt: &Runtime,
-    ports: &Arc<Providers>,
-    r: PluginHttpRequest,
-) -> Result<PluginHttpResponse, String> {
-    let c = caller(&r.principal);
-    if ports.principal(&c).is_err() {
-        return Ok(failure_response("Bot access denied"));
-    }
-    if r.body.len() > 262144 {
-        return Ok(failure_response("Bot input too large"));
-    }
-    let key = &c.owner;
-    let channel = r
-        .query
-        .get("conversation_id")
-        .map(String::as_str)
-        .unwrap_or_default();
-    let task = r
-        .query
-        .get("task_id")
-        .map(String::as_str)
-        .unwrap_or_default();
-    let before = r
-        .query
-        .get("before")
-        .map(|s| s.parse::<i64>())
-        .transpose()
-        .map_err(|_| "invalid cursor")?
-        .unwrap_or(0);
-    if before < 0 {
-        return Err("invalid cursor".into());
-    }
-    let data = match r.relative_path.as_str() {
-        _ if r.path_params.contains_key("id") => {
-            json!(rt.operation(key, &r.path_params["id"]).await?)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_guest_contract_handles_0_2_and_0_3_releases_and_validates() {
+        let factory = BotFactory::default();
+        let current = PluginFactory::manifest(&factory);
+        assert_eq!(current.version, "0.4.0");
+        current
+            .validate()
+            .expect("current manifest must validate cleanly");
+        let new_routes = [
+            ("POST", "/bootstrap"),
+            ("POST", "/sections"),
+            ("POST", "/privacy/release"),
+            ("POST", "/rooms/stop"),
+            ("POST", "/rooms/todos"),
+            ("POST", "/rooms/tasks"),
+            ("POST", "/rooms/goal"),
+            ("GET", "/memories/journal"),
+            ("POST", "/memories/undo"),
+            ("GET", "/search"),
+            ("GET", "/side"),
+            ("POST", "/side"),
+            ("DELETE", "/side/{id}"),
+            ("GET", "/usage"),
+            ("POST", "/bots/batch-model"),
+        ];
+        for (method, path) in new_routes {
+            assert!(
+                current
+                    .routes
+                    .iter()
+                    .any(|r| r.path == path && r.method == method),
+                "current manifest must declare {method} {path}"
+            );
+            assert!(
+                current
+                    .permissions
+                    .required
+                    .iter()
+                    .any(|g| g == &format!("route:register:{path}")),
+                "current manifest must declare route:register:{path}"
+            );
         }
-        "/legacy" => return legacy::handle(rt, ports, &r).await,
-        "/runs" => json!(
-            rt.routine_history(
-                key,
-                r.query.get("routine_id").ok_or("missing routine")?,
-                before
-            )
-            .await?
-        ),
-        "/routines" => json!(rt.routines(key).await?),
-        "/routines/save" => json!(rt.save_routine(&c, r.json_body()?).await?),
-        "/routines/control" => json!(rt.control_routine(&c, r.json_body()?).await?),
-        "/suggest" => json!(
-            rt.suggest(&c, r.json_body()?, ports.capabilities(&c).await)
-                .await?
-        ),
-        "/history" if r.query.get("kind").is_some_and(|v| v == "tasks") => {
-            if channel.is_empty() && r.query.get("scope").is_some_and(|v| v == "all") {
-                json!(rt.all_task_history(key, before).await?)
-            } else {
-                json!(rt.task_history(key, channel, before).await?)
+        for current_or_unknown in ["0.4.0", "0.2.0", "0.2.4", "0.3.7", "0.4.1"] {
+            assert!(
+                factory
+                    .legacy_guest_contract("cloud", current_or_unknown)
+                    .is_none(),
+                "{current_or_unknown} must not return a legacy guest contract"
+            );
+        }
+        for version in [
+            "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5", "0.3.6",
+        ] {
+            let old = factory
+                .legacy_guest_contract("cloud", version)
+                .unwrap_or_else(|| panic!("{version} legacy guest contract"));
+            assert_eq!(old.version, version);
+            assert!(old.runtime.parallel);
+            old.validate()
+                .expect("0.3.x legacy guest contract must validate cleanly");
+            assert!(
+                old.routes.iter().any(|r| r.path == "/stream"),
+                "{version} must keep /stream"
+            );
+            assert!(
+                old.permissions
+                    .required
+                    .iter()
+                    .any(|g| g == "route:register:/stream"),
+                "{version} must keep route:register:/stream"
+            );
+            assert!(
+                old.permissions
+                    .required
+                    .iter()
+                    .any(|g| g == "event:publish:bot.v2.changed")
+                    && old
+                        .permissions
+                        .required
+                        .iter()
+                        .any(|g| g == "event:subscribe:bot.v2.event.bridge"),
+                "{version} must keep V2 event grants"
+            );
+            assert!(
+                old.events
+                    .publishes
+                    .iter()
+                    .any(|spec| spec.topic == TOPIC_BOT_CHANGED_V2)
+                    && old
+                        .events
+                        .subscribes
+                        .iter()
+                        .any(|spec| spec.topic == TOPIC_BRIDGE_EVENT_V2),
+                "{version} must keep V2 event specs"
+            );
+            for path in V0_4_0_ROUTES {
+                assert!(
+                    !old.routes.iter().any(|r| r.path == *path),
+                    "{version} legacy contract must exclude route {path}"
+                );
+                assert!(
+                    !old.permissions
+                        .required
+                        .iter()
+                        .any(|g| g == &format!("route:register:{path}")),
+                    "{version} legacy contract must exclude grant route:register:{path}"
+                );
             }
         }
-        "/history" if !channel.is_empty() => json!(rt.history(key, channel, task, before).await?),
-        "/exchange" if !task.is_empty() => json!(rt.history(key, channel, task, before).await?),
-        "/deliveries" => json!(rt.deliveries(key, channel, before).await?),
-        "/materials" => json!(rt.materials(key, channel, before).await?),
-        "/material" => {
-            let id = r.query.get("id").ok_or("missing material id")?;
-            let version = r
-                .query
-                .get("version")
-                .map(|s| s.parse::<u32>())
-                .transpose()
-                .map_err(|_| "invalid version")?
-                .unwrap_or(0);
-            json!(rt.material(key, channel, id, version).await?)
-        }
-        "/materials/save" => json!(rt.save_material(&c, r.json_body()?).await?),
-        "/memories" => json!(
-            rt.memories(key, r.query.get("bot_id").ok_or("missing bot")?)
-                .await?
-        ),
-        "/memories/control" => json!(rt.control_memory(&c, r.json_body()?).await?),
-        "/stream" => {
-            let after = r
-                .query
-                .get("after")
-                .or_else(|| r.headers.get("last-event-id"))
-                .map(|n| n.parse::<i64>())
-                .transpose()
-                .map_err(|_| "invalid cursor")?
-                .unwrap_or(0);
-            let stream_rt = rt.clone();
-            let stream_ports = Arc::clone(ports);
-            let stream_caller = c.clone();
-            let stream_owner = key.clone();
-            let stream = futures::stream::unfold(after, move |cursor| {
-                let rt = stream_rt.clone();
-                let ports = stream_ports.clone();
-                let caller = stream_caller.clone();
-                let owner = stream_owner.clone();
-                async move {
-                    if ports.principal(&caller).is_err() {
-                        return None;
-                    }
-                    let page = match rt.event_page(&owner, cursor, 15_000).await {
-                        Ok(page) => page,
-                        Err(_) => return None,
-                    };
-                    if ports.principal(&caller).is_err() {
-                        return None;
-                    }
-                    if page.revision == cursor && page.messages.is_empty() && page.tasks.is_empty()
-                    {
-                        return Some((Ok(b": keepalive\n\n".to_vec()), cursor));
-                    }
-                    let next_cursor = page.revision.max(cursor);
-                    let data = serde_json::to_string(&page).unwrap_or_else(|_| "{}".to_string());
-                    let frame = format!("id: {next_cursor}\nevent: snapshot\ndata: {data}\n\n")
-                        .into_bytes();
-                    Some((Ok(frame), next_cursor))
-                }
-            });
-            return Ok(PluginHttpResponse::sse(Box::pin(stream)));
-        }
-        "/snapshot" | "/events" => {
-            let after = r
-                .query
-                .get("after")
-                .map(|n| n.parse::<i64>())
-                .transpose()
-                .map_err(|_| "invalid cursor")?
-                .unwrap_or(0);
-            if r.relative_path == "/events" && r.query.get("page").is_some_and(|v| v == "1") {
-                let wait_ms = r
-                    .query
-                    .get("wait_ms")
-                    .map(|ms| ms.parse::<u64>())
-                    .transpose()
-                    .map_err(|_| "invalid wait")?
-                    .unwrap_or_default();
-                let page = rt.event_page(key, after, wait_ms).await;
-                // Waiting can straddle a role change or plugin revocation.
-                ports.principal(&c)?;
-                json!(page?)
-            } else if r.relative_path == "/events" {
-                json!(rt.changes(key, after).await?)
-            } else {
-                json!(rt.snapshot(key, after).await?)
+        for version in ["0.2.1", "0.2.2", "0.2.3"] {
+            let old = factory
+                .legacy_guest_contract("cloud", version)
+                .unwrap_or_else(|| panic!("{version} legacy guest contract"));
+            assert_eq!(old.version, version);
+            assert!(!old.runtime.parallel);
+            old.validate()
+                .expect("0.2.x legacy guest contract must validate cleanly");
+            assert!(
+                !old.events
+                    .publishes
+                    .iter()
+                    .any(|spec| spec.topic == TOPIC_BOT_CHANGED_V2)
+                    && !old
+                        .events
+                        .subscribes
+                        .iter()
+                        .any(|spec| spec.topic == TOPIC_BRIDGE_EVENT_V2),
+                "{version} legacy contract must exclude V2 events"
+            );
+            assert!(
+                !old.permissions
+                    .required
+                    .iter()
+                    .any(|g| g == "event:publish:bot.v2.changed"
+                        || g == "event:subscribe:bot.v2.event.bridge"),
+                "{version} legacy contract must exclude V2 event grants"
+            );
+            for path in std::iter::once(&"/stream").chain(V0_4_0_ROUTES.iter()) {
+                assert!(
+                    !old.routes.iter().any(|r| r.path == *path),
+                    "{version} legacy contract must exclude route {path}"
+                );
+                assert!(
+                    !old.permissions
+                        .required
+                        .iter()
+                        .any(|g| g == &format!("route:register:{path}")),
+                    "{version} legacy contract must exclude grant route:register:{path}"
+                );
             }
         }
-        "/status" => json!(rt.status(key).await?),
-        "/directories" if r.query.get("system").is_some_and(|flag| flag == "1") => {
-            let path = r.query.get("path").map(String::as_str).unwrap_or(".");
-            let resolve_only = r.query.get("resolve").is_some_and(|flag| flag == "1");
-            json!(
-                bot_ports::system_folder(&ports.host, &r.principal, path, resolve_only)
-                    .await
-                    .map_err(|_| "Directory unavailable or not authorized")?
-            )
+    }
+
+    #[test]
+    fn decision_policy_validates_legacy_pre_0_4_and_current_0_4_contracts_strictly() {
+        let legacy = agistack_bot_contracts::decisions::legacy_contract(false, false);
+        let current = agistack_bot_contracts::decisions::contract(false, false);
+        assert_ne!(legacy["parameters"], current["parameters"]);
+        let mut malformed = legacy.clone();
+        malformed["parameters"]["properties"]["action"]["enum"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("extra_action"));
+
+        for ver in ["0.2.3", "0.3.5", "0.3.6"] {
+            assert!(
+                validate_decision_policy(ver, false, false, "p".into(), legacy.clone()).is_ok()
+            );
+            assert!(
+                validate_decision_policy(ver, false, false, "p".into(), current.clone()).is_err()
+            );
+            assert!(
+                validate_decision_policy(ver, false, false, "p".into(), malformed.clone()).is_err()
+            );
         }
-        "/directories" => {
-            let path = r.query.get("path").map(String::as_str).unwrap_or(".");
-            json!(bot_ports::directories(&ports.host, &r.principal, path)
-                .await
-                .map_err(|_| "directory unavailable")?)
-        }
-        "/capabilities" => json!(ports.capabilities(&c).await),
-        "/bots" => {
-            let confirm_auto = r.query.get("confirm_auto").is_some_and(|v| v == "true");
-            json!(rt.save_definition(&c, r.json_body()?, confirm_auto).await?)
-        }
-        "/rooms" => json!(rt.room(key, r.json_body()?).await?),
-        "/acp/files" => json!(
-            rt.acp_files(&c, r.query.get("bot_id").ok_or("missing bot")?)
-                .await?
-        ),
-        "/acp/preview" => json!(rt.preview_acp(&c, r.json_body()?).await?),
-        "/acp/messages" => {
-            let message: BotMessage = r.json_body()?;
-            if message.acp_selection.is_none() {
-                return Err("missing ACP selection".into());
-            }
-            return Ok(PluginHttpResponse::json(202, &rt.send(&c, message).await?));
-        }
-        "/messages" => {
-            return Ok(PluginHttpResponse::json(
-                202,
-                &rt.send(&c, r.json_body()?).await?,
-            ))
-        }
-        "/control" => {
-            let receipt = rt.submit_control(&c, r.json_body()?).await?;
-            json!({"ok":true,"receipt":receipt})
-        }
-        _ => return Ok(failure_response("unknown Bot route")),
-    };
-    Ok(PluginHttpResponse::ok_json(&data))
+        assert!(validate_decision_policy("0.4.0", false, false, "p".into(), current).is_ok());
+        assert!(validate_decision_policy("0.4.0", false, false, "p".into(), legacy).is_err());
+    }
 }

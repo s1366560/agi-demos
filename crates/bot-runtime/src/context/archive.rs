@@ -45,16 +45,17 @@ impl Job {
         }
     }
 
-    pub(crate) fn archived_grants(&self, live: &BotDefinition) -> bool {
+    pub(crate) fn archived_grants(&self, account: &Account, live: &BotDefinition) -> bool {
         if self.context.repository.is_some()
-            && !(self.permits_tool(live, "read") && self.permits_tool(live, "list"))
+            && !(account.permits_tool_for(self, live, "read")
+                && account.permits_tool_for(self, live, "list"))
         {
             return false;
         }
         self.context
             .archives
             .values()
-            .all(|r| self.permits_tool(live, &r.tool))
+            .all(|r| account.permits_tool_for(self, live, &r.tool))
     }
 
     pub(crate) fn archived_authorized(&self, ports: &dyn Ports, caller: &Caller) -> bool {

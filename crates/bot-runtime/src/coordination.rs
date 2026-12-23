@@ -1,6 +1,7 @@
 //! Owner wakeups and interleaved control turns. Delegation is an outstanding
 //! obligation until a peer sends a terminal result or the user reconciles it.
 use super::*;
+mod observe;
 
 impl Account {
     pub(super) fn progress(&mut self, j: &mut Job, text: &str, announce: bool) {
@@ -187,7 +188,7 @@ impl Account {
             Some("update") if !text.trim().is_empty() => self.progress(j, text, true),
             Some("steer") if !text.trim().is_empty() && text.len() <= 65536 => {
                 let id = d["task_id"].as_str().ok_or("missing task")?;
-                let mut child = self
+                let child = self
                     .jobs
                     .get(id)
                     .filter(|x| {
@@ -212,7 +213,7 @@ impl Account {
                 } else if child.task.target.starts_with("acp:") {
                     self.unsupported_steer(j);
                 } else {
-                    if j.context.guarded
+                    if (j.context.guarded || j.is_strictly_guarded())
                         && !j.context.sources.iter().any(|(&i, s)| {
                             s.user_revision() == Some(j.context.revision)
                                 && j.input.get(i).is_some_and(|raw| s.user_excerpt(raw, text))
@@ -220,54 +221,49 @@ impl Account {
                     {
                         return Err("Only the current user supplement can be forwarded".into());
                     }
-                    self.append_from(&mut child, text, None)?;
-                    if child.task.target.starts_with("agent:") {
-                        if let Some(last) = child
-                            .task
-                            .steer_receipts
-                            .as_mut()
-                            .and_then(|r| r.last_mut())
-                        {
-                            last.revision = Some(j.context.revision);
-                        }
-                    } else {
-                        child.parent_revision = Some(j.context.revision);
+                    if j.is_private() {
+                        let target = child.task.target.clone();
+                        let proposal =
+                            json!({"phase":"observe","action":"steer","task_id":id,"text":text});
+                        let summary = json!({"kind":"peer","action":"steer","target":target,"task_id":id,"text":text});
+                        j.coordinator_inbox.clear();
+                        j.pending_supplement = false;
+                        self.pause_private_peer_observe(j, "steer", &target, proposal, summary)?;
+                        self.sync_mission_tasks_with(&j.task.conversation_id, Some(j));
+                        return Ok(());
                     }
-                    let recipient = child.task.target.clone();
-                    self.event(
-                        &mut child,
-                        BotKind::Message,
-                        text,
-                        &j.task.target,
-                        &recipient,
-                    );
-                    j.audit.push(json!({"action":"supplement_queued","revision":j.context.revision,"child":id,
-                        "seq":child.seq,"at":now()}));
-                    self.save(child);
+                    self.apply_observe_steer(j, child, id, text)?;
                 }
             }
             Some("spawn_child") => {
+                self.ensure_room_not_paused_for_job(j)?;
                 let target = d["target"].as_str().ok_or("missing target")?;
                 let objective = d["objective"]
                     .as_str()
                     .filter(|s| !s.trim().is_empty())
                     .or_else(|| (!text.trim().is_empty()).then_some(text))
                     .ok_or("missing objective")?;
-                let mut child = self.prepare_child(j, target, objective.to_string())?;
-                self.emit(&mut child, BotKind::Delegate, objective);
-                j.reviews.insert(
-                    child.task.task_id.clone(),
-                    review::Review::new(&child, true, j.context.revision),
-                );
-                let child_id = child.task.task_id.clone();
-                self.save(child);
-                self.record_mission_decision(
-                    &j.task.conversation_id,
-                    format!("spawn_child {child_id} -> {target}"),
-                );
-                if !text.trim().is_empty() && d["objective"].is_string() {
-                    self.progress(j, text, true);
+                let child = self.prepare_child(j, target, objective.to_string())?;
+                if j.is_private() {
+                    let proposal = json!({
+                        "phase":"observe","action":"spawn_child","target":target,
+                        "objective":objective,"text":text,"has_objective":d["objective"].is_string()
+                    });
+                    let summary = json!({"kind":"peer","action":"spawn_child","target":target,"objective":objective});
+                    j.coordinator_inbox.clear();
+                    j.pending_supplement = false;
+                    self.pause_private_peer_observe(j, "spawn_child", target, proposal, summary)?;
+                    self.sync_mission_tasks_with(&j.task.conversation_id, Some(j));
+                    return Ok(());
                 }
+                self.finish_observe_spawn(
+                    j,
+                    child,
+                    target,
+                    objective,
+                    text,
+                    d["objective"].is_string(),
+                );
             }
             Some("cancel_child") => {
                 let id = d["task_id"].as_str().ok_or("missing task")?;
@@ -285,6 +281,7 @@ impl Account {
                 }
             }
             Some("cancel_and_redelegate") => {
+                self.ensure_room_not_paused_for_job(j)?;
                 let old_id = d["task_id"].as_str().ok_or("missing task")?;
                 let old = self
                     .jobs
@@ -307,31 +304,30 @@ impl Account {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(&old.task.objective)
                     .to_string();
-                if !old.task.state.terminal() {
-                    self.cancel(old_id);
-                    if self.jobs[old_id].task.state != BotState::Cancelled {
-                        return Err("child cancellation not confirmed".into());
-                    }
+                // Validate replacement before cancelling or pausing for approval.
+                let _ = self.replacement_child(j, &old, &target, objective.clone())?;
+                if j.is_private() {
+                    let proposal = json!({
+                        "phase":"observe","action":"cancel_and_redelegate",
+                        "task_id":old_id,"target":target,"objective":objective,"text":text
+                    });
+                    let summary = json!({"kind":"peer","action":"cancel_and_redelegate","target":target,"task_id":old_id,"objective":objective});
+                    j.coordinator_inbox.clear();
+                    j.pending_supplement = false;
+                    self.pause_private_peer_observe(
+                        j,
+                        "cancel_and_redelegate",
+                        &target,
+                        proposal,
+                        summary,
+                    )?;
+                    self.sync_mission_tasks_with(&j.task.conversation_id, Some(j));
+                    return Ok(());
                 }
-                let mut replacement =
-                    self.replacement_child(j, &old, &target, objective.clone())?;
-                replacement.task.retry_of = Some(old_id.to_string());
-                self.emit(&mut replacement, BotKind::Delegate, &objective);
-                j.reviews.insert(
-                    replacement.task.task_id.clone(),
-                    review::Review::new(&replacement, true, j.context.revision),
-                );
-                let new_id = replacement.task.task_id.clone();
-                self.save(replacement);
-                self.record_mission_decision(
-                    &j.task.conversation_id,
-                    format!("cancel_and_redelegate {old_id} -> {new_id} ({target})"),
-                );
-                if !text.trim().is_empty() {
-                    self.progress(j, text, true);
-                }
+                self.apply_observe_redelegate(j, old_id, &old, &target, &objective, text)?;
             }
             Some("retry_child") => {
+                self.ensure_room_not_paused_for_job(j)?;
                 const MAX_AUTO_RETRIES: u32 = 2;
                 let old_id = d["task_id"].as_str().ok_or("missing task")?;
                 let old = self
@@ -360,31 +356,25 @@ impl Account {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(&old.task.objective)
                     .to_string();
-                let mut replacement =
-                    self.replacement_child(j, &old, &target, objective.clone())?;
-                replacement.task.retry_of = Some(old_id.to_string());
-                replacement.task.retry_count = Some(next_retry);
-                self.emit(&mut replacement, BotKind::Delegate, &objective);
-                j.reviews.insert(
-                    replacement.task.task_id.clone(),
-                    review::Review::new(&replacement, true, j.context.revision),
-                );
-                let new_id = replacement.task.task_id.clone();
-                self.save(replacement);
-                if let Some(prev) = self.jobs.get_mut(old_id) {
-                    prev.task.successor_id = Some(new_id.clone());
+                let replacement = self.replacement_child(j, &old, &target, objective.clone())?;
+                if j.is_private() {
+                    let proposal = json!({
+                        "phase":"observe","action":"retry_child",
+                        "task_id":old_id,"target":target,"objective":objective,
+                        "retry_count":next_retry,"text":text
+                    });
+                    let summary = json!({"kind":"peer","action":"retry_child","target":target,"task_id":old_id,"objective":objective});
+                    j.coordinator_inbox.clear();
+                    j.pending_supplement = false;
+                    self.pause_private_peer_observe(j, "retry_child", &target, proposal, summary)?;
+                    self.sync_mission_tasks_with(&j.task.conversation_id, Some(j));
+                    return Ok(());
                 }
-                self.record_mission_decision(
-                    &j.task.conversation_id,
-                    format!("retry_child {old_id} -> {new_id} (attempt {next_retry})"),
-                );
-                if !text.trim().is_empty() {
-                    self.progress(j, text, true);
-                }
+                self.finish_observe_retry(j, old_id, replacement, next_retry, &objective, text);
             }
             Some("answer_child") if !text.trim().is_empty() && text.len() <= 65536 => {
                 let child_id = d["task_id"].as_str().ok_or("missing task")?;
-                let mut child = self
+                let child = self
                     .jobs
                     .get(child_id)
                     .filter(|x| {
@@ -394,26 +384,24 @@ impl Account {
                     })
                     .ok_or("child is not waiting for input")?
                     .clone();
-                self.append_from(&mut child, text, None)?;
-                let recipient = child.task.target.clone();
-                self.event(
-                    &mut child,
-                    BotKind::Message,
-                    text,
-                    &j.task.target,
-                    &recipient,
-                );
-                self.save(child);
-                self.record_mission_decision(
-                    &j.task.conversation_id,
-                    format!("answer_child {child_id}"),
-                );
+                if j.is_private() {
+                    let target = child.task.target.clone();
+                    let proposal = json!({"phase":"observe","action":"answer_child","task_id":child_id,"text":text});
+                    let summary = json!({"kind":"peer","action":"answer_child","target":target,"task_id":child_id,"text":text});
+                    j.coordinator_inbox.clear();
+                    j.pending_supplement = false;
+                    self.pause_private_peer_observe(j, "answer_child", &target, proposal, summary)?;
+                    self.sync_mission_tasks_with(&j.task.conversation_id, Some(j));
+                    return Ok(());
+                }
+                self.apply_observe_answer_child(j, child, child_id, text)?;
             }
             _ => return Err("invalid observation".into()),
         }
         j.coordinator_inbox.clear();
         j.pending_supplement = false;
         j.set(BotState::WaitingChildren, Phase::Idle);
+        self.sync_mission_tasks_with(&j.task.conversation_id, Some(j));
         Ok(())
     }
 
@@ -487,14 +475,35 @@ impl Account {
             j.set(BotState::WaitingChildren, Phase::Observe);
         } else if j.task.state == BotState::WaitingApproval
             && j.task.changes.is_none()
-            && matches!(j.phase, Phase::Tool(_))
+            && (matches!(j.phase, Phase::Tool(_)) || j.pending_peer.is_some())
         {
-            // A pending, undispatched tool proposal was made against older
-            // requirements. A later click must not authorize the old action.
+            // A pending, undispatched tool or peer proposal was made against
+            // older requirements. A later click must not authorize the old action.
+            let observe_peer = j
+                .pending_peer
+                .as_ref()
+                .is_some_and(|p| p["phase"] == "observe");
+            let pending_children = observe_peer
+                && self.jobs.values().any(|x| {
+                    x.task.parent_task_id.as_ref() == Some(&j.task.task_id)
+                        && !x.task.state.terminal()
+                });
             j.audit.push(
                 json!({"action":"approval_superseded","revision":j.context.revision,"at":now()}),
             );
-            j.set(BotState::Planning, Phase::Decide);
+            if pending_children {
+                if self.jobs.values().any(|x| {
+                    x.task.parent_task_id.as_ref() == Some(&j.task.task_id)
+                        && x.task.target.starts_with("acp:")
+                        && !x.task.state.terminal()
+                }) {
+                    self.unsupported_steer(j);
+                }
+                j.pending_supplement = true;
+                j.set(BotState::WaitingChildren, Phase::Observe);
+            } else {
+                j.set(BotState::Planning, Phase::Decide);
+            }
         } else if j.task.state == BotState::WaitingInput {
             if j.task.budget_block.is_some() {
                 // Recheck the window when resuming with the new requirements.
@@ -599,6 +608,90 @@ impl Account {
             _ => BotKind::Failed,
         };
         self.emit(j, kind, text);
+        if state == BotState::Completed
+            && j.task.parent_task_id.is_none()
+            && j.task.control != Some(true)
+        {
+            self.mark_mission_completed(&j.task.conversation_id, j.context.origin.as_deref());
+        }
+        self.on_room_job_finished(j, state, text);
+        self.flush_cross_room_goal_checks(j);
         self.wake_owner(j, text);
+        self.sync_mission_tasks_with(&j.task.conversation_id, Some(j));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn private_parent_with_child(child_state: BotState) -> (Account, Job, String) {
+        let mut a = Account::default();
+        let parent_cfg = BotDefinition {
+            id: "priv".into(),
+            name: "Secret".into(),
+            private: Some(true),
+            autonomous: Some(false),
+            targets: vec!["bot:helper".into()],
+            ..Default::default()
+        };
+        let helper_cfg = BotDefinition {
+            id: "helper".into(),
+            name: "Helper".into(),
+            ..Default::default()
+        };
+        a.bots.insert(parent_cfg.id.clone(), parent_cfg.clone());
+        a.bots.insert(helper_cfg.id.clone(), helper_cfg.clone());
+
+        let mut parent = a.new_job(parent_cfg, Value::Null, "bot:priv".into(), "check".into());
+        let mut child = a.new_job(helper_cfg, Value::Null, "bot:priv".into(), "sub".into());
+        child.depth = 1;
+        child.task.parent_task_id = Some(parent.task.task_id.clone());
+        child.task.request_id = parent.task.request_id.clone();
+        child.task.root_task_id = parent.task.root_task_id.clone();
+        child.set(child_state, Phase::Idle);
+        let child_id = child.task.task_id.clone();
+        a.jobs.insert(child_id.clone(), child);
+
+        a.pause_private_peer_observe(
+            &mut parent,
+            "spawn_child",
+            "bot:helper",
+            json!({"phase":"observe","action":"spawn_child","target":"bot:helper","objective":"extra"}),
+            json!({"kind":"peer","action":"spawn_child","target":"bot:helper"}),
+        )
+        .unwrap();
+        assert_eq!(parent.task.state, BotState::WaitingApproval);
+        assert!(parent.pending_peer.is_some());
+        (a, parent, child_id)
+    }
+
+    #[test]
+    fn append_superseding_observe_pending_peer_preserves_waiting_children_when_active() {
+        let (mut a, mut parent, _child_id) = private_parent_with_child(BotState::Running);
+        a.append_from(&mut parent, "new instruction", Some(id()))
+            .unwrap();
+        assert_eq!(parent.task.state, BotState::WaitingChildren);
+        assert_eq!(parent.phase, Phase::Observe);
+        assert!(parent.pending_supplement);
+        assert!(parent.pending_peer.is_none());
+        assert!(parent.task.approval.is_none());
+        assert!(parent.task.approval_id.is_none());
+        assert!(parent
+            .audit
+            .iter()
+            .any(|row| row["action"] == "approval_superseded"));
+    }
+
+    #[test]
+    fn append_superseding_observe_pending_peer_plans_when_no_active_children_remain() {
+        let (mut a, mut parent, _child_id) = private_parent_with_child(BotState::Completed);
+        a.append_from(&mut parent, "new instruction", Some(id()))
+            .unwrap();
+        assert_eq!(parent.task.state, BotState::Planning);
+        assert_eq!(parent.phase, Phase::Decide);
+        assert!(!parent.pending_supplement);
+        assert!(parent.pending_peer.is_none());
+        assert!(parent.task.approval.is_none());
     }
 }

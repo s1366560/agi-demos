@@ -31,6 +31,23 @@ impl Unread {
             })
     }
 
+    pub(crate) fn by_conversation(&self, a: &Account) -> BTreeMap<String, u32> {
+        let mut out = BTreeMap::new();
+        for (channel, conv) in &self.0 {
+            let total = conv
+                .sources
+                .iter()
+                .filter(|(source, _)| a.bots.get(*source).is_none_or(|b| b.muted != Some(true)))
+                .fold(0u32, |acc, (_, count)| {
+                    acc.saturating_add(u32::try_from(*count).unwrap_or(u32::MAX))
+                });
+            if total > 0 {
+                out.insert(channel.clone(), total);
+            }
+        }
+        out
+    }
+
     // A legacy account can be read by several workers at once. The enclosing
     // compare-and-append commits these pages only for the revision we loaded.
     pub(super) async fn rebuild(store: &Store, key: &Owner, a: &Account) -> Result<Self> {

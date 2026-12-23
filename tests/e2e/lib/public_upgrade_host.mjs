@@ -13,6 +13,26 @@ const networkFailure = /MARKET_DNS_FAILED|MARKET_UNAVAILABLE(?!: \S+ HTTP 4\d\d)
 // Only approve the exact changes between the pinned public baselines
 // and the new releases. A different permission set needs a fresh review.
 const grantChanges = new Map([
+  ['agistack.bot', {
+    from: '0.3.0',
+    added: [
+      'route:register:/bootstrap',
+      'route:register:/sections',
+      'route:register:/privacy/release',
+      'route:register:/rooms/stop',
+      'route:register:/rooms/todos',
+      'route:register:/rooms/tasks',
+      'route:register:/rooms/goal',
+      'route:register:/memories/journal',
+      'route:register:/memories/undo',
+      'route:register:/search',
+      'route:register:/side',
+      'route:register:/side/{id}',
+      'route:register:/usage',
+      'route:register:/bots/batch-model',
+    ],
+    removed: [],
+  }],
   ['agistack.browser', {
     from:'0.3.0', to:'0.3.9', added:['ui:client_module', 'ui:slot:rightbar.tab.body'], removed:[],
   }],

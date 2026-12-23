@@ -17,7 +17,7 @@ export function StandaloneProvider({sdk,page,children}:PropsWithChildren<{sdk:Pl
     page.indicator(status?.unread ?? null,status?.pending_approvals ?? null);
   },[page,status]);
   useEffect(()=>{
-    const modal = () => page.modal(!!document.querySelector('dialog[open]'));
+    const modal = () => page.modal(!!document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]'));
     modal();
     document.addEventListener('bot-modal-change',modal);
     return ()=>document.removeEventListener('bot-modal-change',modal);

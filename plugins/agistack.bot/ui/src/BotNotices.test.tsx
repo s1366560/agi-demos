@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
-import type { PluginNotice } from '@agistack/plugin-ui-sdk';
+import { UiSurfaceProvider, type PluginNotice } from '@agistack/plugin-ui-sdk';
 import type { BotSnapshot } from '@agistack/bot-contracts/generated/BotSnapshot';
 import { BotHeaderAction } from './BotHeaderAction';
 import { botNotices } from './botNotices';
@@ -10,6 +10,7 @@ import { draftBot } from './client';
 import { task } from './fixtures';
 import { FailureNotice } from './FailureNotice';
 import { RecoveryActions } from './RecoveryActions';
+import { Section, TaskState } from './TaskFeed';
 
 function setup(fetch?: (path: string, init?: RequestInit) => Promise<unknown>) {
   const publishNotice = vi.fn<(notice: PluginNotice) => void>();
@@ -139,5 +140,71 @@ describe('Bot notice lifecycle', () => {
       <RecoveryActions task={current} tasks={[current]} control={vi.fn()} bots={[bot]} settings={vi.fn()} reply={vi.fn()} /></>);
     expect(document.body.textContent).not.toContain('private');
     expect(screen.queryByRole('button',{name:'Retry'})).toBeNull();
+  });
+
+  it('resolves TaskFeed labels through typed i18n keys in en, zh-CN, and host overrides', () => {
+    const blocked = task({
+      task_id: 'blocked-1',
+      state: 'waiting_input',
+      blocked_tool: 'bash',
+      revision: 3,
+      failure: { domain: 'permission', severity: 'error', effect: 'none', code: 'POLICY_DENIED', diagnostic_id: 'd1', actions: [] },
+    });
+    const surface = (locale: string, t: (key: string) => string = (k) => k) => ({
+      i18n: {
+        locale,
+        t,
+        formatDuration: (ms: number) => `${ms}ms`,
+        formatRelativeTime: (ts: number) => String(ts),
+      },
+      Outlet: ({ children, fallback }: { children?: React.ReactNode; fallback?: React.ReactNode }) => children ?? fallback ?? null,
+    });
+    const hostOverride = render(
+      <UiSurfaceProvider value={surface('en', (k) => k === 'bot.taskFeed.checkPermissions' ? 'HOST_CHECK_PERMS' : k)}>
+        <TaskState task={blocked} bots={[bot]} />
+      </UiSurfaceProvider>,
+    );
+    expect(screen.getByText('HOST_CHECK_PERMS')).toBeInTheDocument();
+    hostOverride.unmount();
+
+    const zhFeed = render(
+      <UiSurfaceProvider value={surface('zh-CN')}>
+        <Section
+          title="待处理"
+          prompts={new Map()}
+          data={{ ...data, tasks: [blocked], activity_reads: {} }}
+          tasks={[{ root: blocked, primary: blocked, members: [blocked], attention: true, active: true }]}
+          control={vi.fn(async () => true)}
+          select={vi.fn()}
+        />
+      </UiSurfaceProvider>,
+    );
+    expect(screen.getByText('权限待校验')).toBeInTheDocument();
+    expect(screen.getByText('本次操作尚未执行。请检查权限。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '标为已读' })).toBeInTheDocument();
+    expect(screen.getByText('查看任务')).toBeInTheDocument();
+    zhFeed.unmount();
+  });
+
+  it('localizes botNotices titles and action labels in en and zh-CN via typed i18n keys', () => {
+    for (const [locale, expectedTitle, expectedAction, expectedTaskAction] of [
+      ['en', 'Bot sync unavailable', 'Open Bot', 'View task'],
+      ['zh-CN', 'Bot 暂时无法同步', '打开 Bot', '查看任务'],
+    ] as const) {
+      const publishNotice = vi.fn<(notice: PluginNotice) => void>();
+      const withdrawNotice = vi.fn();
+      const { sdk } = createTestUiSdk('agistack.bot', {
+        scope: { locale },
+        ui: { publishNotice, withdrawNotice },
+      });
+      const notices = botNotices(sdk);
+      notices.sync(true);
+      expect(publishNotice.mock.lastCall?.[0]).toMatchObject({
+        title: expectedTitle,
+        action: expect.objectContaining({ label: expectedAction }),
+      });
+      notices.snapshot(data);
+      expect(publishNotice.mock.lastCall?.[0].action?.label).toBe(expectedTaskAction);
+    }
   });
 });

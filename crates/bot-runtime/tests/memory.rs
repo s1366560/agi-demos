@@ -138,6 +138,7 @@ async fn explicit_private_notes_are_exact_atomic_versioned_and_scoped() {
         version: row.version,
         action: BotMemoryAction::Edit,
         text: Some("end with next steps".into()),
+        ..Default::default()
     };
     let receipt = rt.control_memory(&c, edit.clone()).await.unwrap();
     assert_eq!(receipt.version, 2);
@@ -203,6 +204,7 @@ async fn check_revocation(open: impl AsyncFn() -> Store) {
         version: rows[0].version,
         action: BotMemoryAction::Delete,
         text: None,
+        ..Default::default()
     };
     let sync = Arc::new(tokio::sync::Barrier::new(2));
     let remove = |other: Runtime| {
@@ -351,6 +353,7 @@ async fn model_input_respects_confirmation_group_audience_and_forgetting() {
         version: suggested.version,
         action: BotMemoryAction::Confirm,
         text: None,
+        ..Default::default()
     };
     let ack = rt.control_memory(&c, cmd.clone()).await.unwrap();
     exchange(&rt, &c, &direct, "confirmed").await;
