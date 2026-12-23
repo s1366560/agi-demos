@@ -354,3 +354,105 @@ async fn cancelled_native_helper_is_killed_and_reaped_before_arbiter_releases_lo
         .expect("task join ok");
     assert!(res2.is_err());
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn x11_cancelled_mouse_drag_releases_pressed_mouse_button_before_arbiter_unlock() {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let tmp =
+        std::env::temp_dir().join(format!("agistack-x11-drag-cancel-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let log_file = tmp.join("xdotool.log");
+    let move_started = tmp.join("second-move.started");
+    let fake_xdotool = tmp.join("fake-xdotool");
+
+    let sleep_bin = ["/bin/sleep", "/usr/bin/sleep"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).is_file())
+        .expect("unix sleep binary required for drag cancel test");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = \"mousemove\" ] && [ \"$4\" = \"200\" ]; then\n  printf '1' > '{}'\n  exec '{sleep_bin}' 30\nfi\nexit 0\n",
+        log_file.display(),
+        move_started.display(),
+    );
+    fs::write(&fake_xdotool, script).unwrap();
+    fs::set_permissions(&fake_xdotool, Permissions::from_mode(0o755)).unwrap();
+
+    let driver = Arc::new(X11DesktopDriver::with_xdotool_override(fake_xdotool));
+    let arbiter = Arc::new(DesktopHardwareArbiter::new());
+
+    let drv_op = Arc::clone(&driver);
+    let drv_rel = Arc::clone(&driver);
+    let arb_task = Arc::clone(&arbiter);
+    let handle = tokio::spawn(async move {
+        arb_task
+            .run_with_epoch_guard(
+                move |_epoch| async move {
+                    drv_op
+                        .mouse_drag(10.0, 20.0, 200.0, 300.0, DesktopMouseButton::Left, None)
+                        .await
+                },
+                move || async move {
+                    let _ = drv_rel.release_all_modifiers().await;
+                },
+            )
+            .await
+    });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !move_started.is_file() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "fake xdotool should reach second mousemove after mousedown"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    arbiter.bump_epoch();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("cancelled X11 drag must return promptly")
+        .unwrap();
+    assert!(
+        outcome.is_err(),
+        "epoch bump must cancel in-flight X11 drag"
+    );
+
+    let lines: Vec<String> = fs::read_to_string(&log_file)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        lines.iter().any(|l| l == "mousedown -- 1"),
+        "drag must have pressed mouse button 1; log={lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l == "mouseup -- 1"),
+        "cancelled X11 drag must release mouse button 1 during cleanup; log={lines:?}"
+    );
+
+    // Subsequent release_all_modifiers after drain must not emit duplicate mouseup,
+    // and a normal completed drag must clear held_buttons so cleanup emits no extra mouseup.
+    fs::write(&log_file, "").unwrap();
+    driver
+        .mouse_drag(10.0, 20.0, 50.0, 60.0, DesktopMouseButton::Right, None)
+        .await
+        .expect("normal drag completes");
+    driver.release_all_modifiers().await.unwrap();
+    let post_lines: Vec<String> = fs::read_to_string(&log_file)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        post_lines.iter().filter(|l| l.as_str() == "mouseup -- 3").count(),
+        1,
+        "completed drag must clear held button so subsequent release_all_modifiers does not double-release; log={post_lines:?}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

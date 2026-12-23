@@ -27,6 +27,7 @@ pub(super) struct GnomeState {
     pub(super) watchdog_running: bool,
     pub(super) locked_window_id: Option<String>,
     pub(super) held_modifiers: Vec<u32>,
+    pub(super) held_buttons: Vec<i32>,
     pub(super) last_cursor: CursorPoint,
     pub(super) last_xkb: Option<XkbLayoutInfo>,
     pub(super) last_mutter_idle_ms: Option<u64>,
@@ -122,6 +123,7 @@ impl GnomeInner {
             }
             st.active_session = None;
             st.held_modifiers.clear();
+            st.held_buttons.clear();
             candidate_handle
         };
 
@@ -281,6 +283,45 @@ impl GnomeInner {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.held_modifiers.retain(|&k| k != sym);
         }
+    }
+
+    pub(super) async fn press_pointer_button_tracked(
+        &self,
+        session_handle: &str,
+        code: i32,
+    ) -> Result<(), String> {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.held_buttons.contains(&code) {
+                st.held_buttons.push(code);
+            }
+        }
+        if let Err(err) = self
+            .backend
+            .notify_pointer_button(session_handle, code, true)
+            .await
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.held_buttons.retain(|&b| b != code);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn release_pointer_button_tracked(
+        &self,
+        session_handle: &str,
+        code: i32,
+    ) -> Result<(), String> {
+        let res = self
+            .backend
+            .notify_pointer_button(session_handle, code, false)
+            .await;
+        if res.is_ok() {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.held_buttons.retain(|&b| b != code);
+        }
+        res
     }
 
     pub(super) async fn send_shift_insert(&self, session_handle: &str) -> Result<(), String> {

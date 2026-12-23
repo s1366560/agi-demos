@@ -81,6 +81,7 @@ impl GnomeWaylandDriver {
                     watchdog_running: false,
                     locked_window_id: None,
                     held_modifiers: Vec::new(),
+                    held_buttons: Vec::new(),
                     last_cursor: CursorPoint::default(),
                     last_xkb: None,
                     last_mutter_idle_ms: None,
@@ -156,8 +157,7 @@ impl GnomeWaylandDriver {
         for _ in 0..repeat {
             if let Err(err) = self
                 .inner
-                .backend
-                .notify_pointer_button(&session.session_handle, code, true)
+                .press_pointer_button_tracked(&session.session_handle, code)
                 .await
             {
                 click_res = Err(err);
@@ -165,8 +165,7 @@ impl GnomeWaylandDriver {
             }
             if let Err(err) = self
                 .inner
-                .backend
-                .notify_pointer_button(&session.session_handle, code, false)
+                .release_pointer_button_tracked(&session.session_handle, code)
                 .await
             {
                 click_res = Err(err);
@@ -244,16 +243,14 @@ impl DesktopNativeDriver for GnomeWaylandDriver {
         self.move_pointer_on_session(&lease.session, from_x, from_y)
             .await?;
         self.inner
-            .backend
-            .notify_pointer_button(&lease.session.session_handle, code, true)
+            .press_pointer_button_tracked(&lease.session.session_handle, code)
             .await?;
         let move_res = self
             .move_pointer_on_session(&lease.session, to_x, to_y)
             .await;
         let up_res = self
             .inner
-            .backend
-            .notify_pointer_button(&lease.session.session_handle, code, false)
+            .release_pointer_button_tracked(&lease.session.session_handle, code)
             .await;
         move_res?;
         up_res
@@ -349,8 +346,9 @@ impl DesktopNativeDriver for GnomeWaylandDriver {
     }
 
     async fn release_all_modifiers(&self) -> Result<(), String> {
-        let to_release = {
+        let (buttons_to_release, syms_to_release) = {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let buttons = std::mem::take(&mut st.held_buttons);
             let mut syms = std::mem::take(&mut st.held_modifiers);
             for default_sym in [
                 XKB_KEY_SHIFT_L,
@@ -362,10 +360,17 @@ impl DesktopNativeDriver for GnomeWaylandDriver {
                     syms.push(default_sym);
                 }
             }
-            syms
+            (buttons, syms)
         };
         if let Some(lease) = self.inner.try_acquire_existing_lease().await {
-            for sym in to_release {
+            for code in buttons_to_release.into_iter().rev() {
+                let _ = self
+                    .inner
+                    .backend
+                    .notify_pointer_button(&lease.session.session_handle, code, false)
+                    .await;
+            }
+            for sym in syms_to_release {
                 let _ = self
                     .inner
                     .backend
@@ -575,3 +580,185 @@ impl DesktopNativeDriver for GnomeWaylandDriver {
 #[cfg(test)]
 #[path = "driver_gnome_wayland_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod drag_cancel_tests {
+    use tokio::sync::Notify;
+
+    use super::*;
+    use crate::arbiter::DesktopHardwareArbiter;
+    use crate::driver::ValidatedAppLaunch;
+
+    struct DragCancelPortalBackend {
+        motion_count: StdMutex<usize>,
+        second_motion_entered: Arc<Notify>,
+        second_motion_release: Arc<Notify>,
+        button_events: StdMutex<Vec<(i32, bool)>>,
+    }
+
+    #[async_trait]
+    impl GnomePortalBackend for DragCancelPortalBackend {
+        async fn portal_capabilities(&self) -> GnomePortalCapabilities {
+            GnomePortalCapabilities {
+                remote_desktop: true,
+                screen_cast: true,
+                pipewire_capture: true,
+                idle_monitor: true,
+            }
+        }
+        async fn open_session(
+            &self,
+            _restore_token: Option<&str>,
+        ) -> Result<GnomePortalSessionInfo, String> {
+            Ok(GnomePortalSessionInfo {
+                session_handle: "/session/drag-1".into(),
+                pipewire_node_id: Some(7),
+                stream_width: 1920,
+                stream_height: 1080,
+                restore_token: None,
+            })
+        }
+        async fn close_session(&self, _session_handle: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn notify_pointer_motion_absolute(
+            &self,
+            _session_handle: &str,
+            _stream_node_id: u32,
+            _x: f64,
+            _y: f64,
+        ) -> Result<(), String> {
+            let count = {
+                let mut g = self.motion_count.lock().unwrap();
+                *g += 1;
+                *g
+            };
+            if count == 2 {
+                self.second_motion_entered.notify_one();
+                self.second_motion_release.notified().await;
+            }
+            Ok(())
+        }
+        async fn notify_pointer_button(
+            &self,
+            _session_handle: &str,
+            button_code: i32,
+            pressed: bool,
+        ) -> Result<(), String> {
+            self.button_events
+                .lock()
+                .unwrap()
+                .push((button_code, pressed));
+            Ok(())
+        }
+        async fn notify_pointer_axis(
+            &self,
+            _session_handle: &str,
+            _dx: f64,
+            _dy: f64,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        async fn notify_keyboard_keysym(
+            &self,
+            _session_handle: &str,
+            _keysym: u32,
+            _pressed: bool,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        async fn mutter_idle_time_ms(&self) -> Result<u64, String> {
+            Ok(0)
+        }
+        async fn active_xkb_layout(&self) -> Result<XkbLayoutInfo, String> {
+            Ok(XkbLayoutInfo::xkb("us"))
+        }
+        async fn capture_pipewire_frame(
+            &self,
+            _node_id: u32,
+            _display_id: Option<&str>,
+            _window_id: Option<&str>,
+            _format: Option<&str>,
+        ) -> Result<CapturedFrame, String> {
+            Err("unused".into())
+        }
+        async fn list_displays(&self) -> Result<Vec<DisplayInfo>, String> {
+            Ok(Vec::new())
+        }
+        async fn list_windows(&self, _include_minimized: bool) -> Result<Vec<WindowInfo>, String> {
+            Ok(Vec::new())
+        }
+        async fn foreground_identity(&self) -> Result<ForegroundWindowIdentity, String> {
+            Err("unused".into())
+        }
+        async fn clipboard_read(&self) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        async fn clipboard_write(&self, _text: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn clipboard_clear(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn spawn_allowlisted(&self, _validated: &ValidatedAppLaunch) -> Result<u32, String> {
+            Ok(1)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gnome_wayland_cancelled_drag_releases_pressed_pointer_button_before_unlock() {
+        let data_dir =
+            std::env::temp_dir().join(format!("agistack-gnome-drag-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let backend = Arc::new(DragCancelPortalBackend {
+            motion_count: StdMutex::new(0),
+            second_motion_entered: Arc::clone(&entered),
+            second_motion_release: Arc::clone(&release),
+            button_events: StdMutex::new(Vec::new()),
+        });
+        let driver = Arc::new(GnomeWaylandDriver::with_backend_and_clock(
+            data_dir.clone(),
+            Arc::clone(&backend) as Arc<dyn GnomePortalBackend>,
+            Arc::new(SystemMonotonicClock::new()),
+        ));
+        let arbiter = Arc::new(DesktopHardwareArbiter::new());
+
+        let drv_op = Arc::clone(&driver);
+        let drv_rel = Arc::clone(&driver);
+        let arb_task = Arc::clone(&arbiter);
+        let handle = tokio::spawn(async move {
+            arb_task
+                .run_with_epoch_guard(
+                    move |_epoch| async move {
+                        drv_op
+                            .mouse_drag(10.0, 10.0, 200.0, 200.0, DesktopMouseButton::Left, None)
+                            .await
+                    },
+                    move || async move {
+                        let _ = drv_rel.release_all_modifiers().await;
+                    },
+                )
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("drag should enter second motion after button press");
+        arbiter.bump_epoch();
+        let res = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("cancelled drag should return promptly")
+            .unwrap();
+        assert!(res.is_err());
+
+        let events = backend.button_events.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec![(BTN_LEFT, true), (BTN_LEFT, false)],
+            "cancelled drag must release pressed pointer button before unlocking arbiter"
+        );
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+}

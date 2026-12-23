@@ -32,6 +32,7 @@ const CLIPBOARD_CMD_TIMEOUT: Duration = Duration::from_secs(2);
 struct X11State {
     locked_window_id: Option<String>,
     held_modifiers: Vec<String>,
+    held_buttons: Vec<String>,
     last_cursor: CursorPoint,
     /// `(written_text, uuid_ownership_marker)` for single-owner `xclip` correlation.
     clipboard_ownership: Option<(String, String)>,
@@ -41,6 +42,8 @@ struct X11State {
 /// Linux native driver operating over X11 fixed-path utilities with `env_clear()`.
 pub struct X11DesktopDriver {
     state: StdMutex<X11State>,
+    #[cfg(test)]
+    xdotool_bin_override: Option<std::path::PathBuf>,
 }
 
 impl Default for X11DesktopDriver {
@@ -51,15 +54,7 @@ impl Default for X11DesktopDriver {
 
 impl X11DesktopDriver {
     pub fn new() -> Self {
-        Self {
-            state: StdMutex::new(X11State {
-                locked_window_id: None,
-                held_modifiers: Vec::new(),
-                last_cursor: CursorPoint::default(),
-                clipboard_ownership: None,
-                allowlist: AppLaunchAllowlist::default_platform(),
-            }),
-        }
+        Self::with_allowlist(AppLaunchAllowlist::default_platform())
     }
 
     pub fn with_allowlist(allowlist: AppLaunchAllowlist) -> Self {
@@ -67,11 +62,38 @@ impl X11DesktopDriver {
             state: StdMutex::new(X11State {
                 locked_window_id: None,
                 held_modifiers: Vec::new(),
+                held_buttons: Vec::new(),
                 last_cursor: CursorPoint::default(),
                 clipboard_ownership: None,
                 allowlist,
             }),
+            #[cfg(test)]
+            xdotool_bin_override: None,
         }
+    }
+
+    #[cfg(test)]
+    fn with_xdotool_override(path: std::path::PathBuf) -> Self {
+        let mut drv = Self::new();
+        drv.xdotool_bin_override = Some(path);
+        drv
+    }
+
+    async fn run_xdotool(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        #[cfg(test)]
+        if let Some(ref custom) = self.xdotool_bin_override {
+            let bin = custom.to_string_lossy();
+            return Self::run_fixed_tool(&bin, args).await;
+        }
+        Self::run_fixed_tool(XDOTOOL_BIN, args).await
+    }
+
+    fn can_run_xdotool(&self) -> bool {
+        #[cfg(test)]
+        if let Some(ref custom) = self.xdotool_bin_override {
+            return custom.is_file();
+        }
+        Path::new(XDOTOOL_BIN).is_file() && Self::has_display()
     }
 
     fn has_display() -> bool {
@@ -118,6 +140,17 @@ impl X11DesktopDriver {
             st.clipboard_ownership = None;
         }
         matched
+    }
+
+    fn set_button_held(&self, btn: &str, held: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if held {
+            if !st.held_buttons.iter().any(|b| b == btn) {
+                st.held_buttons.push(btn.to_string());
+            }
+        } else {
+            st.held_buttons.retain(|b| b != btn);
+        }
     }
 
     fn x11_button(button: DesktopMouseButton) -> &'static str {
@@ -182,7 +215,8 @@ impl DesktopNativeDriver for X11DesktopDriver {
         }
         let xs = (x.round() as i64).to_string();
         let ys = (y.round() as i64).to_string();
-        Self::run_fixed_tool(XDOTOOL_BIN, &["mousemove", "--sync", "--", &xs, &ys]).await?;
+        self.run_xdotool(&["mousemove", "--sync", "--", &xs, &ys])
+            .await?;
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.last_cursor = CursorPoint { x, y };
         Ok(())
@@ -253,9 +287,16 @@ impl DesktopNativeDriver for X11DesktopDriver {
     ) -> Result<(), String> {
         let btn = Self::x11_button(button);
         self.mouse_move(from_x, from_y).await?;
-        Self::run_fixed_tool(XDOTOOL_BIN, &["mousedown", "--", btn]).await?;
+        self.set_button_held(btn, true);
+        if let Err(err) = self.run_xdotool(&["mousedown", "--", btn]).await {
+            self.set_button_held(btn, false);
+            return Err(err);
+        }
         let move_res = self.mouse_move(to_x, to_y).await;
-        let up_res = Self::run_fixed_tool(XDOTOOL_BIN, &["mouseup", "--", btn]).await;
+        let up_res = self.run_xdotool(&["mouseup", "--", btn]).await;
+        if up_res.is_ok() {
+            self.set_button_held(btn, false);
+        }
         move_res?;
         up_res.map(|_| ())
     }
@@ -321,19 +362,23 @@ impl DesktopNativeDriver for X11DesktopDriver {
     }
 
     async fn release_all_modifiers(&self) -> Result<(), String> {
-        let to_release = {
+        let (buttons_to_release, mods_to_release) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let buttons = std::mem::take(&mut st.held_buttons);
             let mut mods = std::mem::take(&mut st.held_modifiers);
             for default_mod in ["Shift_L", "Control_L", "Alt_L", "Super_L"] {
                 if !mods.iter().any(|m| m == default_mod) {
                     mods.push(default_mod.to_string());
                 }
             }
-            mods
+            (buttons, mods)
         };
-        if Path::new(XDOTOOL_BIN).is_file() && Self::has_display() {
-            for modifier in to_release {
-                let _ = Self::run_fixed_tool(XDOTOOL_BIN, &["keyup", "--", &modifier]).await;
+        if self.can_run_xdotool() {
+            for btn in buttons_to_release.into_iter().rev() {
+                let _ = self.run_xdotool(&["mouseup", "--", &btn]).await;
+            }
+            for modifier in mods_to_release {
+                let _ = self.run_xdotool(&["keyup", "--", &modifier]).await;
             }
         }
         Ok(())
@@ -473,23 +518,17 @@ impl DesktopNativeDriver for X11DesktopDriver {
             if parts.len() < 8 {
                 continue;
             }
-            let id = parts[0].to_string();
-            let pid = parts[2].parse::<u32>().unwrap_or(0);
-            let x = parts[3].parse::<f64>().unwrap_or(0.0);
-            let y = parts[4].parse::<f64>().unwrap_or(0.0);
-            let width = parts[5].parse::<f64>().unwrap_or(0.0);
-            let height = parts[6].parse::<f64>().unwrap_or(0.0);
-            let title = parts[8..].join(" ");
+            let parse_f = |i: usize| parts[i].parse::<f64>().unwrap_or(0.0);
             out.push(WindowInfo {
-                id,
-                title,
+                id: parts[0].to_string(),
+                title: parts[8..].join(" "),
                 app_id: parts[7].to_string(),
-                pid,
+                pid: parts[2].parse::<u32>().unwrap_or(0),
                 bounds: ControlBounds {
-                    x,
-                    y,
-                    width,
-                    height,
+                    x: parse_f(3),
+                    y: parse_f(4),
+                    width: parse_f(5),
+                    height: parse_f(6),
                 },
                 minimized: false,
                 display_id: None,

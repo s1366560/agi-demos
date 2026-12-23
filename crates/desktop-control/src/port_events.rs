@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use agistack_runtime::{EventEnvelope, HostKernel, PrincipalContext};
+use agistack_runtime::{DesktopLeaseScope, EventEnvelope, HostKernel, PrincipalContext};
 use serde_json::{json, Value};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -209,4 +209,144 @@ pub fn normalize_bridge_displays(raw: Value) -> Result<Vec<DisplayInfo>, String>
         });
     }
     Ok(displays)
+}
+
+fn unique_display_id<'a>(mut iter: impl Iterator<Item = &'a DisplayInfo>) -> Option<String> {
+    let first = iter.next()?;
+    iter.next().is_none().then(|| first.id.clone())
+}
+
+fn scaled_close(actual: f64, target: f64) -> bool {
+    (actual - target).abs() <= 2.0
+}
+
+fn effective_scale(scale_factor: f64) -> f64 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    }
+}
+
+/// Reconciles a requested display ID (which may be a native OS output name such
+/// as X11 `HDMI-1` or Hyprland `DP-1`) against Electron `capture.displays` IDs.
+///
+/// Fails closed if `requested_id` cannot be uniquely mapped to a bridge display
+/// so captures never widen to an unintended monitor.
+pub fn match_native_display_to_bridge(
+    requested_id: &str,
+    native_displays: &[DisplayInfo],
+    bridge_displays: &[DisplayInfo],
+) -> Result<String, String> {
+    let req = requested_id.trim();
+    if req.is_empty() {
+        return Err("invalid empty display_id".into());
+    }
+    if bridge_displays.iter().any(|bd| bd.id == req) || req.starts_with("screen:") {
+        return Ok(req.to_owned());
+    }
+    let Some(native) = native_displays.iter().find(|nd| nd.id == req) else {
+        return Err(format!(
+            "display_id_not_found: display '{req}' does not match any Electron capture display"
+        ));
+    };
+
+    // 1. Unique case-insensitive connector/label match.
+    if let Some(id) = unique_display_id(bridge_displays.iter().filter(|bd| {
+        bd.name.eq_ignore_ascii_case(&native.name) || bd.name.eq_ignore_ascii_case(&native.id)
+    })) {
+        return Ok(id);
+    }
+
+    // 2. Unique exact logical geometry match.
+    if let Some(id) = unique_display_id(bridge_displays.iter().filter(|bd| {
+        bd.x == native.x
+            && bd.y == native.y
+            && bd.width == native.width
+            && bd.height == native.height
+    })) {
+        return Ok(id);
+    }
+
+    // 3. Unique scaled physical geometry match (HiDPI where native reports physical pixels
+    //    and Electron reports DIP bounds with `scale_factor`).
+    if let Some(id) = unique_display_id(bridge_displays.iter().filter(|bd| {
+        let s = effective_scale(bd.scale_factor);
+        let size_matches = scaled_close(f64::from(bd.width) * s, f64::from(native.width))
+            && scaled_close(f64::from(bd.height) * s, f64::from(native.height));
+        let pos_matches = (scaled_close(f64::from(bd.x) * s, f64::from(native.x))
+            && scaled_close(f64::from(bd.y) * s, f64::from(native.y)))
+            || (bd.x == native.x && bd.y == native.y);
+        size_matches && pos_matches
+    })) {
+        return Ok(id);
+    }
+
+    // 4. Unique physical/logical dimensions + primary role match (mixed-DPI multi-monitor
+    //    layouts where DIP origins differ from physical X11/RandR offsets).
+    if let Some(id) = unique_display_id(bridge_displays.iter().filter(|bd| {
+        let s = effective_scale(bd.scale_factor);
+        let size_matches = (bd.width == native.width && bd.height == native.height)
+            || (scaled_close(f64::from(bd.width) * s, f64::from(native.width))
+                && scaled_close(f64::from(bd.height) * s, f64::from(native.height)));
+        size_matches && bd.primary == native.primary
+    })) {
+        return Ok(id);
+    }
+
+    // 5. Unique primary/secondary role when native and bridge display counts match.
+    if native_displays.len() == bridge_displays.len()
+        && native_displays
+            .iter()
+            .filter(|nd| nd.primary == native.primary)
+            .count()
+            == 1
+    {
+        if let Some(id) = unique_display_id(
+            bridge_displays
+                .iter()
+                .filter(|bd| bd.primary == native.primary),
+        ) {
+            return Ok(id);
+        }
+    }
+
+    Err(format!(
+        "display_id_mismatch: native display '{}' could not be uniquely matched to an Electron capture display",
+        native.id
+    ))
+}
+
+impl DesktopControlPort {
+    /// Translates a requested `display_id` (which may come from native driver
+    /// enumeration such as X11 `xrandr` output names) into the matching Electron
+    /// `capture.displays` identifier before invoking Electron capture RPCs.
+    pub(crate) async fn resolve_bridge_display_id(
+        &self,
+        scope: &DesktopLeaseScope,
+        requested_display_id: &str,
+    ) -> Result<String, String> {
+        let req = requested_display_id.trim();
+        if req.is_empty() {
+            return Err("invalid empty display_id".into());
+        }
+        let Ok(raw) = self
+            .bridge
+            .request("capture.displays", Some(scope), json!({}))
+            .await
+        else {
+            return Ok(req.to_owned());
+        };
+        let Ok(bridge_displays) = normalize_bridge_displays(raw) else {
+            return Ok(req.to_owned());
+        };
+        if bridge_displays.is_empty() {
+            return Ok(req.to_owned());
+        }
+        if bridge_displays.iter().any(|bd| bd.id == req) || req.starts_with("screen:") {
+            return Ok(req.to_owned());
+        }
+        let native_displays = self.driver.list_displays().await.unwrap_or_default();
+        match_native_display_to_bridge(req, &native_displays, &bridge_displays)
+    }
 }

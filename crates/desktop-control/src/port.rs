@@ -233,13 +233,17 @@ impl DesktopControlPort {
                     && !native_err.contains("experimental_backend_restricted")
                     && !native_err.contains("window_lock_violation") =>
             {
+                let bridge_display_id = match (effective_window_ref, display_id) {
+                    (None, Some(did)) => Some(self.resolve_bridge_display_id(scope, did).await?),
+                    _ => display_id.map(str::to_owned),
+                };
                 let raw = self
                     .bridge
                     .request(
                         "capture.frame",
                         Some(scope),
                         json!({
-                            "display_id": display_id,
+                            "display_id": bridge_display_id,
                             "window_id": effective_window_ref,
                             "max_width": max_width,
                             "format": format,
@@ -757,3 +761,7 @@ mod audio_playback_tests;
 #[cfg(test)]
 #[path = "port_final_fix_tests.rs"]
 mod final_fix_tests;
+
+#[cfg(test)]
+#[path = "port_display_id_tests.rs"]
+mod display_id_tests;

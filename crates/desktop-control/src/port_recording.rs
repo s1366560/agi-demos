@@ -366,6 +366,11 @@ impl DesktopControlPort {
             return Err("desktop surface bridge is not connected".into());
         }
 
+        let bridge_display_id = match (effective_window.as_deref(), display_id.as_deref()) {
+            (None, Some(did)) => Some(self.resolve_bridge_display_id(scope, did).await?),
+            _ => display_id.clone(),
+        };
+
         let raw = self
             .bridge
             .request(
@@ -373,7 +378,7 @@ impl DesktopControlPort {
                 Some(scope),
                 json!({
                     "recording_id": rec_id,
-                    "display_id": display_id,
+                    "display_id": bridge_display_id,
                     "window_id": effective_window,
                     "fps": clamped_fps,
                     "max_duration_ms": clamped_ms,
