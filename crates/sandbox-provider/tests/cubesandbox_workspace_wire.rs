@@ -453,6 +453,95 @@ async fn ws_v4_anti_dind_downgrade_and_legacy_cubeapi_fail_closed() {
             .await
             .unwrap();
         assert!(!format!("{content:?}").contains("supersecret"));
+
+        // 4. Enabling DurableVolume with active rootfs-only leases MUST fail closed, and
+        //    reusing/resuming a lease in DurableVolume mode MUST validate actual volume mounts.
+        let transitional_mgr = SessionSandboxManager::new(
+            SandboxProviderRegistry::new(),
+            Arc::clone(&cube) as Arc<dyn CloudSandboxProvider>,
+            SessionSandboxConfig::cloud_durable_cubesandbox(),
+        );
+        let (_p, eph_lease) = transitional_mgr
+            .ensure_session_sandbox("t1", "s-trans", None, None)
+            .await
+            .unwrap();
+        transitional_mgr
+            .bind_session_volume_mounts(
+                "t1",
+                "s-trans",
+                vec![VolumeMountSpec {
+                    volume_id: vol_name.clone(),
+                    mount_path: "/workspace".into(),
+                    read_only: false,
+                }],
+            )
+            .unwrap();
+        assert!(matches!(
+            transitional_mgr.set_persistence_mode(WorkspacePersistenceMode::DurableVolume),
+            Err(SandboxProviderError::DurabilityViolation(_))
+        ));
+
+        // Once the ephemeral lease is destroyed, enabling DurableVolume succeeds and provisions
+        // with the bound volume. Rebinding to a new volume MUST NOT reuse or resume the old sandbox.
+        transitional_mgr
+            .destroy_sandbox_by_id("t1", &eph_lease.sandbox_id)
+            .await
+            .unwrap();
+        transitional_mgr
+            .set_persistence_mode(WorkspacePersistenceMode::DurableVolume)
+            .unwrap();
+        let (_p, dur_a) = transitional_mgr
+            .ensure_session_sandbox("t1", "s-trans", None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            cube.get_sandbox(&dur_a.sandbox_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .volume_mounts[0]
+                .volume_id,
+            vol_name
+        );
+
+        // Pause dur_a, rebind session to s3_vol, and verify ensure_session_sandbox supersedes dur_a
+        // rather than resuming a sandbox mounted on the wrong volume.
+        transitional_mgr
+            .pause_sandbox_by_id("t1", &dur_a.sandbox_id)
+            .await
+            .unwrap();
+        transitional_mgr
+            .bind_session_volume_mounts(
+                "t1",
+                "s-trans",
+                vec![VolumeMountSpec {
+                    volume_id: s3_vol.clone(),
+                    mount_path: "/workspace".into(),
+                    read_only: false,
+                }],
+            )
+            .unwrap();
+        // Direct resume_sandbox_by_id MUST also reject resuming the mismatched paused sandbox!
+        assert!(matches!(
+            transitional_mgr
+                .resume_sandbox_by_id("t1", &dur_a.sandbox_id)
+                .await,
+            Err(SandboxProviderError::DurabilityViolation(_))
+        ));
+        let (_p, dur_b) = transitional_mgr
+            .ensure_session_sandbox("t1", "s-trans", None, None)
+            .await
+            .unwrap();
+        assert_ne!(dur_b.sandbox_id, dur_a.sandbox_id);
+        assert_eq!(
+            cube.get_sandbox(&dur_b.sandbox_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .volume_mounts[0]
+                .volume_id,
+            s3_vol
+        );
     })
     .await;
 }

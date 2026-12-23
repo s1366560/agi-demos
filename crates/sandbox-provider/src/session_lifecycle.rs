@@ -9,11 +9,11 @@ use agistack_runtime::{SandboxExecRequest, SandboxExecResult};
 use tokio::sync::Mutex;
 
 use crate::provider::{
-    now_ms, CloudSandboxProvider, SandboxCreateSpec, SandboxProviderError, SandboxProviderRegistry,
-    SandboxProviderResult, SandboxState,
+    now_ms, CloudSandboxProvider, SandboxCreateSpec, SandboxInstance, SandboxProviderError,
+    SandboxProviderRegistry, SandboxProviderResult, SandboxState,
 };
 use crate::provider_workspace::{
-    validate_volume_mounts, VolumeMountSpec, WorkspacePersistenceMode,
+    ensure_durable_workdir_mount, validate_volume_mounts, VolumeMountSpec, WorkspacePersistenceMode,
 };
 use crate::session_fallback::{
     combine_dual_failure_error, is_degradable_error, EphemeralSandboxGuard, FallbackCircuitState,
@@ -59,10 +59,21 @@ impl SessionSandboxManager {
             .unwrap_or_else(|e| *e.into_inner())
     }
 
+    pub(crate) fn instance_matches_durable_mounts(
+        inst: &SandboxInstance,
+        expected: &[VolumeMountSpec],
+    ) -> bool {
+        ensure_durable_workdir_mount(&inst.volume_mounts, &inst.workdir).is_ok()
+            && expected.iter().all(|m| inst.volume_mounts.contains(m))
+    }
+
     pub fn set_persistence_mode(
         &self,
         mode: WorkspacePersistenceMode,
     ) -> SandboxProviderResult<()> {
+        let mut guard = self.persistence_mode.write().map_err(|_| {
+            SandboxProviderError::Execution("persistence_mode lock poisoned".into())
+        })?;
         if mode == WorkspacePersistenceMode::DurableVolume {
             let active = self.active_provider();
             if !active.capabilities().supports_durable_workspace {
@@ -71,15 +82,20 @@ impl SessionSandboxManager {
                     active.provider_id()
                 )));
             }
+            if *guard != WorkspacePersistenceMode::DurableVolume {
+                let active_leases = self.leases.read().map(|g| g.len()).unwrap_or(0);
+                if active_leases > 0 {
+                    return Err(SandboxProviderError::DurabilityViolation(format!(
+                        "cannot enable DurableVolume mode while {active_leases} pre-existing session lease(s) are active; destroy or detach them first"
+                    )));
+                }
+            }
             if let Ok(mut cfg) = self.config.write() {
                 cfg.fallback_enabled = false;
                 cfg.fallback_provider = None;
             }
             self.reset_circuit();
         }
-        let mut guard = self.persistence_mode.write().map_err(|_| {
-            SandboxProviderError::Execution("persistence_mode lock poisoned".into())
-        })?;
         *guard = mode;
         Ok(())
     }
@@ -199,6 +215,20 @@ impl SessionSandboxManager {
     ) -> SandboxProviderResult<SessionSandboxLease> {
         let lease = self.find_lease_by_sandbox_id(tenant_id, sandbox_id)?;
         let provider = self.resolve_provider(Some(&lease.provider_id))?;
+        self.enforce_provider_durability(&provider)?;
+        if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+            let mounts = self.session_volume_mounts(&lease.tenant_id, &lease.session_id);
+            let live = provider
+                .get_sandbox(sandbox_id)
+                .await?
+                .ok_or_else(|| SandboxProviderError::NotFound(sandbox_id.to_string()))?;
+            if mounts.is_empty() || !Self::instance_matches_durable_mounts(&live, &mounts) {
+                return Err(SandboxProviderError::DurabilityViolation(format!(
+                    "paused sandbox '{sandbox_id}' mounts do not satisfy DurableVolume bindings for session ({}, {})",
+                    lease.tenant_id, lease.session_id
+                )));
+            }
+        }
         let resumed = provider.resume_sandbox(sandbox_id).await?;
         let updated = SessionSandboxLease::from(&resumed);
         if let Ok(mut leases) = self.leases.write() {
