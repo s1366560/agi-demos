@@ -1,0 +1,332 @@
+// Client-First formal release readiness verifier and transitive deferral engine.
+// Verifies actual signed Desktop/Host GitHub Releases (6 platforms, 5 unified
+// manifests + Ed25519 signatures, SHA256SUMS.txt, and signed host-contracts.json).
+// Never treats PR CI green, draft releases, partial platform sets, or beta
+// releases (for stable plugins) as release readiness.
+import {
+  UNIFIED_MANIFEST_NAMES,
+  parseManifestYaml,
+  verifyDetachedEd25519,
+} from '../desktop-update-manifest.mjs';
+import { compareSemver, satisfiesRange } from './semver.mjs';
+
+export const DESKTOP_REQUIRED_PLATFORMS = Object.freeze([
+  'macos-x86_64',
+  'macos-aarch64',
+  'windows-x86_64',
+  'windows-aarch64',
+  'linux-x86_64',
+  'linux-aarch64',
+]);
+
+function compareSchemaVersions(a, b) {
+  const parse = (raw) => String(raw ?? '2.0').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const x = pa[i] ?? 0;
+    const y = pb[i] ?? 0;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+function toUtf8Buffer(value) {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof Uint8Array) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  if (typeof value === 'string') return Buffer.from(value, 'utf8');
+  return null;
+}
+
+function hasNonEmptyAsset(assets, name) {
+  if (!assets || typeof assets !== 'object') return false;
+  const val = assets[name];
+  if (typeof val === 'string') return val.trim().length > 0;
+  if (Buffer.isBuffer(val) || val instanceof Uint8Array) return val.byteLength > 0;
+  return false;
+}
+
+export function verifyClientReleaseReadiness({
+  release,
+  trustedKeys,
+  requiredChannel = 'stable',
+  requiredContracts = {},
+  requiredHostApi = null,
+  requiredSchemaVersion = null,
+  requiredCapabilities = [],
+} = {}) {
+  // 1) Reject PR CI or non-release sources fail-closed.
+  if (!release || typeof release !== 'object' || release.source === 'pr_ci' || (release.source && release.source !== 'github_release')) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_NOT_RELEASED',
+      message: `Client release source '${String(release?.source ?? 'missing')}' is not a formal GitHub Release; PR CI green is never release readiness`,
+    };
+  }
+
+  // 2) Reject unpublished draft releases.
+  if (release.draft === true) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_DRAFT_RELEASE',
+      message: `Client release '${String(release.tag ?? release.version ?? 'unknown')}' is still a draft`,
+    };
+  }
+
+  // 3) Enforce channel discipline: beta Desktop unlocks prerelease plugins ONLY, never stable.
+  const isBeta = release.prerelease === true || release.channel === 'beta';
+  if (requiredChannel === 'stable' && isBeta) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_CHANNEL_MISMATCH',
+      message: `Prerelease/beta Client '${String(release.version ?? release.tag)}' cannot unlock stable plugin publication`,
+    };
+  }
+
+  // 4) Enforce 6-platform matrix completeness (no partial releases).
+  const presentPlatforms = new Set(Array.isArray(release.platforms) ? release.platforms : []);
+  const missingPlatforms = DESKTOP_REQUIRED_PLATFORMS.filter((p) => !presentPlatforms.has(p));
+  if (missingPlatforms.length > 0) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_PARTIAL_PLATFORMS',
+      missing_platforms: missingPlatforms,
+      message: `Client release '${String(release.version ?? release.tag)}' is missing platform(s): ${missingPlatforms.join(', ')}`,
+    };
+  }
+
+  // 5) Verify all 5 unified update manifests, their detached .sig files, SHA256SUMS.txt, and signed host-contracts.json.
+  const assets = release.assets && typeof release.assets === 'object' ? release.assets : {};
+  const requiredAssetNames = [
+    ...UNIFIED_MANIFEST_NAMES,
+    ...UNIFIED_MANIFEST_NAMES.map((name) => `${name}.sig`),
+    'SHA256SUMS.txt',
+    'host-contracts.json',
+    'host-contracts.json.sig',
+  ];
+  const missingAssets = requiredAssetNames.filter((name) => !hasNonEmptyAsset(assets, name));
+  if (missingAssets.length > 0) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_ASSETS_INCOMPLETE',
+      missing_assets: missingAssets,
+      message: `Client release '${String(release.version ?? release.tag)}' is missing required asset(s): ${missingAssets.join(', ')}`,
+    };
+  }
+
+  // 6) Cryptographic Ed25519 signature verification over every manifest and host-contracts.json.
+  try {
+    for (const name of UNIFIED_MANIFEST_NAMES) {
+      const payloadBuf = toUtf8Buffer(assets[name]);
+      const sigRaw = typeof assets[`${name}.sig`] === 'string'
+        ? assets[`${name}.sig`]
+        : toUtf8Buffer(assets[`${name}.sig`])?.toString('utf8');
+      verifyDetachedEd25519(payloadBuf, sigRaw, trustedKeys);
+      const parsed = parseManifestYaml(payloadBuf.toString('utf8'));
+      if (release.version && parsed.version !== release.version) {
+        return {
+          ready: false,
+          code: 'BLOCK_CLIENT_SIGNATURE_INVALID',
+          message: `Manifest ${name} version '${parsed.version}' mismatches release version '${release.version}'`,
+        };
+      }
+    }
+    const contractsBuf = toUtf8Buffer(assets['host-contracts.json']);
+    const contractsSigRaw = typeof assets['host-contracts.json.sig'] === 'string'
+      ? assets['host-contracts.json.sig']
+      : toUtf8Buffer(assets['host-contracts.json.sig'])?.toString('utf8');
+    verifyDetachedEd25519(contractsBuf, contractsSigRaw, trustedKeys);
+  } catch (err) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_SIGNATURE_INVALID',
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  // 7) Parse signed host-contracts.json and verify contract satisfaction.
+  let hostContracts;
+  try {
+    hostContracts = JSON.parse(toUtf8Buffer(assets['host-contracts.json']).toString('utf8'));
+  } catch (err) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+      message: `Invalid host-contracts.json payload: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (requiredHostApi && (!hostContracts?.host_api || !satisfiesRange(hostContracts.host_api, requiredHostApi))) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+      message: `Client host_api '${String(hostContracts?.host_api ?? 'missing')}' does not satisfy '${requiredHostApi}'`,
+    };
+  }
+
+  if (
+    requiredSchemaVersion
+    && (!hostContracts?.max_schema_version || compareSchemaVersions(hostContracts.max_schema_version, requiredSchemaVersion) < 0)
+  ) {
+    return {
+      ready: false,
+      code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+      message: `Client max_schema_version '${String(hostContracts?.max_schema_version ?? 'missing')}' is below required '${requiredSchemaVersion}'`,
+    };
+  }
+
+  const hostCaps = new Set(Array.isArray(hostContracts?.capabilities) ? hostContracts.capabilities : []);
+  for (const cap of requiredCapabilities ?? []) {
+    if (!hostCaps.has(cap)) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+        message: `Client release '${String(release.version ?? hostContracts?.host_version)}' lacks required capability '${cap}'`,
+      };
+    }
+  }
+
+  const hostServiceContracts = hostContracts?.service_contracts && typeof hostContracts.service_contracts === 'object'
+    ? hostContracts.service_contracts
+    : {};
+  for (const [service, range] of Object.entries(requiredContracts ?? {})) {
+    const supported = Array.isArray(hostServiceContracts[service]) ? hostServiceContracts[service] : [];
+    const matched = supported.some((entry) => {
+      const ver = typeof entry === 'string' ? entry : entry?.contract_version;
+      return typeof ver === 'string' && satisfiesRange(ver, range);
+    });
+    if (!matched) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+        message: `Client release '${String(release.version ?? hostContracts?.host_version)}' does not satisfy service contract ${service}@${range}`,
+      };
+    }
+  }
+
+  return {
+    ready: true,
+    code: 'CLIENT_READY',
+    client_version: release.version ?? hostContracts.host_version,
+    channel: isBeta ? 'beta' : 'stable',
+    host_contracts: hostContracts,
+  };
+}
+
+export function findReadyClientRelease({
+  clientReleases = [],
+  trustedKeys = {},
+  requiredChannel = 'stable',
+  requiredContracts = {},
+  requiredHostApi = null,
+  requiredSchemaVersion = null,
+  requiredCapabilities = [],
+} = {}) {
+  const readyMatches = [];
+  const failures = [];
+  for (const release of clientReleases ?? []) {
+    const check = verifyClientReleaseReadiness({
+      release,
+      trustedKeys,
+      requiredChannel,
+      requiredContracts,
+      requiredHostApi,
+      requiredSchemaVersion,
+      requiredCapabilities,
+    });
+    if (check.ready) {
+      readyMatches.push(check);
+    } else {
+      failures.push({
+        tag: release?.tag ?? release?.version ?? 'unknown',
+        code: check.code,
+        message: check.message,
+      });
+    }
+  }
+  if (readyMatches.length > 0) {
+    readyMatches.sort((a, b) => compareSemver(b.client_version, a.client_version));
+    return { ready: true, match: readyMatches[0], failures };
+  }
+  return {
+    ready: false,
+    match: null,
+    failures: failures.length > 0
+      ? failures
+      : [{ tag: 'none', code: 'BLOCK_CLIENT_NOT_RELEASED', message: 'No released Client artifacts available' }],
+  };
+}
+
+export function evaluatePluginsClientReadiness({
+  items,
+  inventory,
+  clientReleases = [],
+  trustedKeys = {},
+}) {
+  const byId = new Map(items.map((item) => [item.plugin_id, item]));
+  const deferredPluginIds = new Set();
+
+  // Pass 1: defer contract-upgrading publish items whose Client release is not yet ready.
+  for (const item of items) {
+    if (item.action !== 'publish' || item.requires_client_first !== true) continue;
+    const plugin = inventory.byId.get(item.plugin_id);
+    const check = findReadyClientRelease({
+      clientReleases,
+      trustedKeys,
+      requiredChannel: item.prerelease ? 'beta' : 'stable',
+      requiredContracts: item.required_service_contracts ?? plugin?.serviceContracts ?? {},
+      requiredHostApi: item.host_api_range ?? plugin?.hostApiRange ?? null,
+      requiredSchemaVersion: item.schema_version ?? plugin?.schemaVersion ?? null,
+      requiredCapabilities: item.required_capabilities ?? plugin?.requiredCapabilities ?? [],
+    });
+    if (check.ready) {
+      item.satisfied_by_client_version = check.match.client_version;
+      continue;
+    }
+    item.deferred_target_version = item.to_version;
+    item.action = 'deferred_waiting_for_client';
+    item.verdict = 'DEFERRED_WAITING_FOR_CLIENT';
+    item.to_version = item.from_version;
+    item.client_readiness_failures = check.failures;
+    item.trigger_reasons = [
+      ...(item.trigger_reasons ?? []),
+      `waiting_for_client_release:${check.failures[0].code}`,
+    ];
+    deferredPluginIds.add(item.plugin_id);
+  }
+
+  // Pass 2: fixed-point transitive deferral for plugins depending on a deferred plugin's new version.
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const item of items) {
+      if (item.action !== 'publish') continue;
+      const plugin = inventory.byId.get(item.plugin_id);
+      if (!plugin) continue;
+      for (const dep of plugin.dependencies ?? []) {
+        if (dep.optional || !deferredPluginIds.has(dep.target)) continue;
+        const depItem = byId.get(dep.target);
+        const currentDepVer = depItem?.to_version ?? null;
+        const satisfiedByCurrent = currentDepVer
+          && (!dep.version_range || satisfiesRange(currentDepVer, dep.version_range));
+        if (!satisfiedByCurrent) {
+          item.deferred_target_version = item.to_version;
+          item.action = 'deferred_waiting_for_client';
+          item.verdict = 'DEFERRED_WAITING_FOR_CLIENT';
+          item.to_version = item.from_version;
+          item.blocked_by_dependency = dep.target;
+          item.trigger_reasons = [
+            ...(item.trigger_reasons ?? []),
+            `waiting_for_deferred_dependency:${dep.target}`,
+          ];
+          deferredPluginIds.add(item.plugin_id);
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  return { deferredPluginIds };
+}

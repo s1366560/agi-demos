@@ -1,6 +1,8 @@
 // Deterministic, content-addressed Release Planner and Markdown summary formatter.
 import { createHash } from 'node:crypto';
 import { VERDICT } from './change-detector.mjs';
+import { evaluatePluginsClientReadiness } from './client-readiness.mjs';
+import { auditPluginContractChange } from './contract-audit.mjs';
 import {
   PRERELEASE_TAGS,
   bumpVersion,
@@ -24,7 +26,12 @@ function sha256(str) {
   return createHash('sha256').update(str).digest('hex');
 }
 
-export function computePlanSha256({ consumed_changesets = [], items = [], blockers = [] }) {
+export function computePlanSha256({
+  consumed_changesets = [],
+  deferred_changesets = [],
+  items = [],
+  blockers = [],
+}) {
   const canonicalPayload = {
     schema_version: 1,
     consumed_changesets: [...consumed_changesets].map((c) => ({
@@ -33,6 +40,16 @@ export function computePlanSha256({ consumed_changesets = [], items = [], blocke
       sha256: c.sha256,
       summary: c.summary,
     })),
+    ...(deferred_changesets.length > 0
+      ? {
+        deferred_changesets: [...deferred_changesets].map((c) => ({
+          file: c.file,
+          id: c.id,
+          sha256: c.sha256,
+          summary: c.summary,
+        })),
+      }
+      : {}),
     items: [...items]
       .sort((a, b) => a.plugin_id.localeCompare(b.plugin_id))
       .map((item) => ({
@@ -46,6 +63,7 @@ export function computePlanSha256({ consumed_changesets = [], items = [], blocke
         prerelease: item.prerelease,
         content_digest: item.content_digest,
         missing_variants: item.missing_variants ?? [],
+        ...(item.requires_client_first === true ? { requires_client_first: true } : {}),
       })),
     blockers: [...blockers].map((b) => ({
       code: b.code,
@@ -104,6 +122,9 @@ export function buildReleasePlan({
   mode = 'plan',
   sourceSha = null,
   strictNoManualVersionBump = false,
+  enforceContractAudit = false,
+  clientReleases = null,
+  trustedClientKeys = null,
 }) {
   const blockers = [];
   const warnings = [];
@@ -233,6 +254,18 @@ export function buildReleasePlan({
     }
 
     if (det.verdict === VERDICT.PLAN_INITIAL) {
+      let contractMeta = {};
+      if (enforceContractAudit && plugin.origin === 'official' && plugin.manifest) {
+        const audit = auditPluginContractChange({ manifest: plugin.manifest, baselinePackage: null });
+        contractMeta = {
+          requires_client_first: audit.requiresClientFirst,
+          contract_fingerprint: audit.fingerprint,
+          required_service_contracts: audit.requiredContracts,
+          required_capabilities: audit.requiredCapabilities,
+          host_api_range: audit.hostApi,
+          schema_version: audit.schemaVersion,
+        };
+      }
       items.push({
         plugin_id: plugin.id,
         origin: plugin.origin,
@@ -247,9 +280,44 @@ export function buildReleasePlan({
         expected_checksums_sha256: det.checksumsSha256 ?? null,
         missing_variants: det.missingVariants ?? [],
         trigger_reasons: det.reasons,
+        ...contractMeta,
       });
       plannedVersions.set(plugin.id, plugin.version);
       continue;
+    }
+
+    let contractMeta = {};
+    if (enforceContractAudit && plugin.origin === 'official' && plugin.manifest) {
+      const audit = auditPluginContractChange({ manifest: plugin.manifest, baselinePackage: basePkg });
+      if (audit.blocked) {
+        blockers.push({ code: audit.code, plugin_id: plugin.id, message: audit.message });
+        items.push({
+          plugin_id: plugin.id,
+          origin: plugin.origin,
+          action: 'blocked',
+          verdict: audit.code,
+          from_version: fromVersion,
+          to_version: fromVersion,
+          bump_source: 'none',
+          prerelease: isPrerelease(fromVersion),
+          input_digest: node.inputDigest,
+          content_digest: node.contentDigest,
+          expected_checksums_sha256: det.checksumsSha256 ?? null,
+          missing_variants: det.missingVariants ?? [],
+          trigger_reasons: [audit.message],
+          contract_fingerprint: audit.fingerprint,
+        });
+        plannedVersions.set(plugin.id, fromVersion);
+        continue;
+      }
+      contractMeta = {
+        requires_client_first: audit.requiresClientFirst,
+        contract_fingerprint: audit.fingerprint,
+        required_service_contracts: audit.requiredContracts,
+        required_capabilities: audit.requiredCapabilities,
+        host_api_range: audit.hostApi,
+        schema_version: audit.schemaVersion,
+      };
     }
 
     const agg = resolveAggregatedBump(pluginChanges);
@@ -324,12 +392,32 @@ export function buildReleasePlan({
       expected_checksums_sha256: det.checksumsSha256 ?? null,
       missing_variants: det.missingVariants ?? [],
       trigger_reasons: det.reasons,
+      ...contractMeta,
     });
     plannedVersions.set(plugin.id, toVersion);
   }
 
+  let deferredPluginIds = new Set();
+  if (Array.isArray(clientReleases)) {
+    const readiness = evaluatePluginsClientReadiness({
+      items,
+      inventory,
+      clientReleases,
+      trustedKeys: trustedClientKeys ?? {},
+    });
+    deferredPluginIds = readiness.deferredPluginIds;
+    for (const item of items) {
+      if (deferredPluginIds.has(item.plugin_id)) {
+        plannedVersions.set(item.plugin_id, item.to_version);
+      }
+    }
+  }
+
   // Cross-plugin dependencies[*].version_range compatibility check
+  // Deferred plugins hold their prior published version; only active plugins must satisfy
+  // dependencies against the versions actually shipping in this release batch.
   for (const plugin of inventory.officialPlugins) {
+    if (deferredPluginIds.has(plugin.id)) continue;
     for (const dep of plugin.dependencies) {
       if (!dep.version_range) continue;
       const targetVer = plannedVersions.get(dep.target);
@@ -345,26 +433,37 @@ export function buildReleasePlan({
   }
 
   items.sort((a, b) => a.plugin_id.localeCompare(b.plugin_id));
-  const consumedChangesets = (changesets?.files ?? []).map((f) => ({
-    file: f.file,
-    id: f.id,
-    sha256: f.sha256,
-    summary: f.summary,
-  }));
+  const consumedChangesets = [];
+  const deferredChangesets = [];
+  for (const f of changesets?.files ?? []) {
+    const entry = {
+      file: f.file,
+      id: f.id,
+      sha256: f.sha256,
+      summary: f.summary,
+    };
+    const touchesDeferred = Array.isArray(f.changes)
+      && f.changes.some((c) => deferredPluginIds.has(c.plugin_id));
+    if (touchesDeferred) deferredChangesets.push(entry);
+    else consumedChangesets.push(entry);
+  }
 
   // Content-addressed hash excludes sourceSha and timestamps (AGENTS.md L12 compliant)
   const planSha256 = computePlanSha256({
     consumed_changesets: consumedChangesets,
+    deferred_changesets: deferredChangesets,
     items,
     blockers,
   });
   const publishCount = items.filter((i) => i.action === 'publish').length;
   const reuseCount = items.filter((i) => i.action === 'reuse').length;
   const pendingCount = items.filter((i) => i.action === 'pending_matrix_verify').length;
+  const deferredCount = items.filter((i) => i.action === 'deferred_waiting_for_client').length;
 
   let status;
   if (blockers.length > 0) status = 'BLOCKED';
   else if (mode === 'pr-precheck') status = 'PR_PRECHECK_OK';
+  else if (publishCount === 0 && deferredCount > 0) status = 'DEFERRED_WAITING_FOR_CLIENT';
   else if (publishCount === 0) status = 'NO_CHANGES';
   else status = 'READY';
 
@@ -376,10 +475,12 @@ export function buildReleasePlan({
     plan_sha256: planSha256,
     base_source_sha: sourceSha,
     consumed_changesets: consumedChangesets,
+    ...(deferredChangesets.length > 0 ? { deferred_changesets: deferredChangesets } : {}),
     summary: {
       total: items.length,
       publish: publishCount,
       reuse: reuseCount,
+      ...(deferredCount > 0 ? { deferred_waiting_for_client: deferredCount } : {}),
       pending_matrix_verify: pendingCount,
       blocked: blockers.length,
       warnings: warnings.length,

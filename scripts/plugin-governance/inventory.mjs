@@ -2,6 +2,7 @@
 // curated packages, toolchain pins, and trusted publisher identities.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { extractManifestContractSummary } from './contract-audit.mjs';
 import { parseToml } from './toml.mjs';
 
 function readJsonIfExists(filePath) {
@@ -130,6 +131,7 @@ function loadOfficialPlugin(repoRoot, pluginDirName) {
       ...Object.keys(uiPkg.peerDependencies ?? {}),
     ])].sort()
     : [];
+  const contractSummary = extractManifestContractSummary(manifest);
 
   return {
     id: manifest.id,
@@ -143,6 +145,12 @@ function loadOfficialPlugin(repoRoot, pluginDirName) {
     execution: runtime.execution ?? null,
     activation: runtime.activation ?? null,
     hostApiRange: manifest.compatibility?.host_api ?? null,
+    manifest,
+    serviceNames: contractSummary.serviceNames,
+    contractFingerprint: contractSummary.contractFingerprint,
+    serviceContracts: contractSummary.serviceContracts,
+    profiles: contractSummary.profiles,
+    requiredCapabilities: contractSummary.requiredCapabilities,
     dependencies,
     mcpPrograms,
     hasUi: manifest.assets?.ui_dir === 'ui',

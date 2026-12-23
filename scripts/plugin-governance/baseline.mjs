@@ -69,12 +69,22 @@ function normalizeDshV1Index(doc, trustedKeyIds) {
       signer_key_id: signer,
       trusted,
       corrupted,
+      ...(typeof activeEntry?.contract_fingerprint === 'string'
+        ? { contract_fingerprint: activeEntry.contract_fingerprint }
+        : {}),
+      ...(activeEntry?.service_contracts && typeof activeEntry.service_contracts === 'object'
+        ? { service_contracts: activeEntry.service_contracts }
+        : {}),
+      ...(typeof activeEntry?.host_api === 'string' ? { host_api: activeEntry.host_api } : {}),
+      ...(Array.isArray(activeEntry?.required_capabilities)
+        ? { required_capabilities: activeEntry.required_capabilities }
+        : {}),
     };
   }
 
   return {
     schema_version: 1,
-    source_format: 'dsh_v1_index',
+    source_format: doc.version === 2 ? 'dsh_v2_index' : 'dsh_v1_index',
     trusted_publisher_key_id: trustedKeyIds?.[0] ?? null,
     packages,
   };
@@ -85,7 +95,7 @@ export function loadBaseline(filePath, { trustedKeyIds = [] } = {}) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
     throw new Error(`Invalid baseline JSON at ${filePath}`);
   }
-  if (doc.version === 1 && Array.isArray(doc.packages)) {
+  if ((doc.version === 1 || doc.version === 2) && Array.isArray(doc.packages)) {
     return normalizeDshV1Index(doc, trustedKeyIds);
   }
   if (doc.schema_version === 1 && doc.packages && typeof doc.packages === 'object' && !Array.isArray(doc.packages)) {
@@ -162,6 +172,10 @@ export function buildSnapshotBaseline(inventory, graph) {
       signer_key_id: signer,
       trusted: signer !== null,
       corrupted: false,
+      ...(plugin.contractFingerprint ? { contract_fingerprint: plugin.contractFingerprint } : {}),
+      ...(plugin.serviceContracts && Object.keys(plugin.serviceContracts).length > 0
+        ? { service_contracts: plugin.serviceContracts }
+        : {}),
     };
   }
   return {

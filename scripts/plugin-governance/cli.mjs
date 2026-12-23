@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { buildDigestlessBaseline, buildSnapshotBaseline, loadBaseline } from './baseline.mjs';
 import { loadChangesets } from './changesets.mjs';
 import { detectChanges } from './change-detector.mjs';
+import { auditPluginContractChange } from './contract-audit.mjs';
 import { affectedPluginsForFiles, resolvePluginGraph } from './dependency-graph.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
 import { createMockMarketAdapter } from './mock-market.mjs';
@@ -21,9 +22,10 @@ import { buildReleasePlan, formatPlanMarkdown } from './version-planner.mjs';
 const USAGE = `Usage: node scripts/plugin-governance/cli.mjs <command> [options]
   inventory         [--root <dir>] [--json]
   deps              [--root <dir>] [--plugin <id>] [--changed-files <a,b>] [--json]
+  contract-audit    [--root <dir>] [--baseline <file>] [--json]
   snapshot-baseline [--root <dir>]
-  precheck          [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--format json|markdown] [--strict-no-manual-bump]
-  plan              [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--source-sha <sha>] [--format json|markdown]
+  precheck          [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--enforce-contract-audit] [--client-releases <file>] [--trusted-client-keys <file>] [--format json|markdown] [--strict-no-manual-bump]
+  plan              [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--enforce-contract-audit] [--client-releases <file>] [--trusted-client-keys <file>] [--source-sha <sha>] [--format json|markdown]
   apply-plan        [--root <dir>] --plan <file> [--dry-run] [--write]
   verify-plan       [--root <dir>] [--plan <file>] [--baseline <file>] [--allow-resume]
   publish-dry-run   [--root <dir>] [--plan <file>] [--baseline <file>]
@@ -197,6 +199,12 @@ function runPlanMode(root, opts, mode) {
     changedFilesImpact,
     mode,
   });
+  const clientReleases = typeof opts['client-releases'] === 'string'
+    ? JSON.parse(readFileSync(path.resolve(root, opts['client-releases']), 'utf8'))
+    : null;
+  const trustedClientKeys = typeof opts['trusted-client-keys'] === 'string'
+    ? JSON.parse(readFileSync(path.resolve(root, opts['trusted-client-keys']), 'utf8'))
+    : null;
   const plan = buildReleasePlan({
     inventory: inv,
     graph,
@@ -206,6 +214,9 @@ function runPlanMode(root, opts, mode) {
     mode,
     sourceSha: typeof opts['source-sha'] === 'string' ? opts['source-sha'] : null,
     strictNoManualVersionBump: opts['strict-no-manual-bump'] === true,
+    enforceContractAudit: opts['enforce-contract-audit'] === true,
+    clientReleases,
+    trustedClientKeys,
   });
   const format = opts.format === 'markdown' ? 'markdown' : 'json';
   if (format === 'markdown') {
@@ -280,6 +291,35 @@ function runPublishDryRun(root, opts) {
   return receipt.state === PUBLISH_STATE.COMPLETED ? 0 : 1;
 }
 
+function runContractAudit(root, opts) {
+  const inv = loadWorkspaceInventory(root);
+  const defaultStatePath = path.join(root, 'market/release-state.json');
+  const baseline = opts.baseline
+    ? loadBaseline(path.resolve(root, String(opts.baseline)), { trustedKeyIds: inv.trustedPublisherKeyIds })
+    : existsSync(defaultStatePath)
+      ? loadBaseline(defaultStatePath, { trustedKeyIds: inv.trustedPublisherKeyIds })
+      : null;
+  const results = inv.officialPlugins.map((plugin) => {
+    const basePkg = baseline?.packages?.[plugin.id] ?? null;
+    const audit = auditPluginContractChange({ manifest: plugin.manifest, baselinePackage: basePkg });
+    return {
+      plugin_id: plugin.id,
+      version: plugin.version,
+      service_names: plugin.serviceNames,
+      ...audit,
+    };
+  });
+  const blockedCount = results.filter((r) => r.blocked).length;
+  const payload = {
+    repo_root: inv.repoRoot,
+    total_official: results.length,
+    blocked: blockedCount,
+    results,
+  };
+  process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+  return blockedCount > 0 ? 1 : 0;
+}
+
 export function runCli(argv) {
   const [command, ...rest] = argv;
   if (!command || command === '--help' || command === '-h') {
@@ -293,6 +333,8 @@ export function runCli(argv) {
       return runInventory(root, opts);
     case 'deps':
       return runDeps(root, opts);
+    case 'contract-audit':
+      return runContractAudit(root, opts);
     case 'snapshot-baseline': {
       const inv = loadWorkspaceInventory(root);
       const graph = resolvePluginGraph(root, inv);

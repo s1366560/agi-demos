@@ -202,7 +202,11 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
   }
 
   // Re-verify every cross-plugin dependency range against planned target versions before writing
+  const deferredIds = new Set(
+    plan.items.filter((item) => item.action === 'deferred_waiting_for_client').map((item) => item.plugin_id),
+  );
   for (const plugin of activeInventory.officialPlugins) {
+    if (deferredIds.has(plugin.id)) continue;
     for (const dep of plugin.dependencies) {
       const range = dep.version_range;
       if (!range) continue;
@@ -246,13 +250,35 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
     deletes.add(cs.file);
   }
 
+  const deferredChangesetFiles = new Set();
+  for (const cs of plan.deferred_changesets ?? []) {
+    if (typeof cs?.file !== 'string' || typeof cs?.sha256 !== 'string') {
+      throw new Error('Stale or malformed plan: deferred_changesets entry missing file or sha256');
+    }
+    const abs = path.resolve(repoRoot, cs.file);
+    const csRoot = path.resolve(repoRoot, changesetsDir);
+    if (!abs.startsWith(`${csRoot}${path.sep}`)) {
+      throw new Error(`Invalid deferred changeset path outside ${changesetsDir}: '${cs.file}'`);
+    }
+    if (!existsSync(abs)) {
+      throw new Error(`Stale plan: deferred changeset '${cs.file}' is missing from workspace`);
+    }
+    const actualSha = createHash('sha256').update(readFileSync(abs, 'utf8')).digest('hex');
+    if (actualSha !== cs.sha256) {
+      throw new Error(
+        `Stale plan: deferred changeset '${cs.file}' was modified since plan generation (sha256 mismatch)`,
+      );
+    }
+    deferredChangesetFiles.add(cs.file);
+  }
+
   const csDirAbs = path.join(repoRoot, changesetsDir);
   if (existsSync(csDirAbs)) {
     const onDisk = readdirSync(csDirAbs, { withFileTypes: true })
       .filter((d) => d.isFile() && d.name.endsWith('.json'))
       .map((d) => `${changesetsDir}/${d.name}`)
       .sort();
-    const unconsumed = onDisk.filter((rel) => !expectedChangesetFiles.has(rel));
+    const unconsumed = onDisk.filter((rel) => !expectedChangesetFiles.has(rel) && !deferredChangesetFiles.has(rel));
     if (unconsumed.length > 0) {
       throw new Error(`Stale plan: unconsumed changeset(s) present on disk: ${unconsumed.join(', ')}`);
     }
@@ -266,6 +292,9 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
     plan_sha256: plan.plan_sha256,
     base_source_sha: plan.base_source_sha ?? null,
     consumed_changesets: plan.consumed_changesets ?? [],
+    ...(Array.isArray(plan.deferred_changesets) && plan.deferred_changesets.length > 0
+      ? { deferred_changesets: plan.deferred_changesets }
+      : {}),
     summary: plan.summary,
     items: plan.items,
     blockers: [],
