@@ -651,3 +651,101 @@ test('resolvePluginGraph traverses target-specific Cargo dependencies and build-
   assert.notEqual(graph2.nodes.get('agistack.alpha').contentDigest, wasmNode1.contentDigest);
   assert.equal(graph2.nodes.get('agistack.mcp-demo').contentDigest, mcpNode1.contentDigest);
 });
+
+test('resolvePluginGraph evaluates build-dependency and proc-macro descendants in host context', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gov-cargo-host-ctx-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (rel, content) => {
+    const full = path.join(dir, rel);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  };
+
+  write('rust-toolchain.toml', '[toolchain]\nchannel = "1.100.1"\n');
+  write('.node-version', '26.15.1\n');
+  write('market/trusted-publishers.json', JSON.stringify({
+    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: { public_key_ed25519: 'AAAA', label: 'Test' },
+  }));
+  write('Cargo.toml', [
+    '[workspace]',
+    'members = ["crates/host-gen-helper", "crates/build-gen", "crates/host-macro-helper", "crates/my-macro", "crates/target-native-only", "crates/shared-target", "plugins/agistack.alpha/backend"]',
+    '[workspace.package]',
+    'version = "0.2.0"',
+  ].join('\n'));
+
+  write('crates/host-gen-helper/Cargo.toml', '[package]\nname = "host-gen-helper"\nversion = "0.2.0"\n');
+  write('crates/host-gen-helper/src/lib.rs', 'pub const GEN_CONST: u32 = 1;\n');
+  write('crates/build-gen/Cargo.toml', [
+    '[package]',
+    'name = "build-gen"',
+    'version = "0.2.0"',
+    '[target.\'cfg(not(target_arch = "wasm32"))\'.dependencies]',
+    'host-gen-helper = { path = "../host-gen-helper" }',
+  ].join('\n'));
+  write('crates/build-gen/src/lib.rs', 'pub fn gen() {}\n');
+
+  write('crates/host-macro-helper/Cargo.toml', '[package]\nname = "host-macro-helper"\nversion = "0.2.0"\n');
+  write('crates/host-macro-helper/src/lib.rs', 'pub const MACRO_CONST: u32 = 1;\n');
+  write('crates/my-macro/Cargo.toml', [
+    '[package]',
+    'name = "my-macro"',
+    'version = "0.2.0"',
+    '[lib]',
+    'proc-macro = true',
+    '[target.\'cfg(not(target_arch = "wasm32"))\'.dependencies]',
+    'host-macro-helper = { path = "../host-macro-helper" }',
+  ].join('\n'));
+  write('crates/my-macro/src/lib.rs', 'pub fn expand() {}\n');
+
+  write('crates/target-native-only/Cargo.toml', '[package]\nname = "target-native-only"\nversion = "0.2.0"\n');
+  write('crates/target-native-only/src/lib.rs', 'pub fn native() {}\n');
+  write('crates/shared-target/Cargo.toml', [
+    '[package]',
+    'name = "shared-target"',
+    'version = "0.2.0"',
+    '[target.\'cfg(not(target_arch = "wasm32"))\'.dependencies]',
+    'target-native-only = { path = "../target-native-only" }',
+  ].join('\n'));
+  write('crates/shared-target/src/lib.rs', 'pub fn target_only() {}\n');
+
+  write('plugins/agistack.alpha/agistack-plugin.toml', [
+    'schema_version = "2.1"',
+    'id = "agistack.alpha"',
+    'name = "Alpha"',
+    'version = "0.3.0"',
+    '[compatibility]',
+    'host_api = "^0.2.0"',
+    '[runtime]',
+    'kind = "wasm_module"',
+    'entry = "backend/plugin.wasm"',
+  ].join('\n'));
+  write('plugins/agistack.alpha/backend/Cargo.toml', [
+    '[package]',
+    'name = "agistack-alpha"',
+    'version = "0.3.0"',
+    '[dependencies]',
+    'my-macro = { path = "../../../crates/my-macro" }',
+    'shared-target = { path = "../../../crates/shared-target" }',
+    '[build-dependencies]',
+    'build-gen = { path = "../../../crates/build-gen" }',
+  ].join('\n'));
+  write('plugins/agistack.alpha/backend/src/lib.rs', 'pub fn run() -> u32 { 1 }\n');
+
+  const graph1 = resolvePluginGraph(dir, loadWorkspaceInventory(dir));
+  const node1 = graph1.nodes.get('agistack.alpha');
+  assert.ok(node1.workspaceCrateDirs.includes('crates/host-gen-helper'));
+  assert.ok(node1.workspaceCrateDirs.includes('crates/host-macro-helper'));
+  assert.equal(node1.workspaceCrateDirs.includes('crates/target-native-only'), false);
+  assert.equal(affectedPluginsForFiles(graph1, ['crates/host-gen-helper/src/lib.rs']).has('agistack.alpha'), true);
+  assert.equal(affectedPluginsForFiles(graph1, ['crates/host-macro-helper/src/lib.rs']).has('agistack.alpha'), true);
+
+  write('crates/host-gen-helper/src/lib.rs', 'pub const GEN_CONST: u32 = 2;\n');
+  const node2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  assert.notEqual(node2.contentDigest, node1.contentDigest);
+  assert.notEqual(node2.inputDigest, node1.inputDigest);
+
+  write('crates/host-macro-helper/src/lib.rs', 'pub const MACRO_CONST: u32 = 2;\n');
+  const node3 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  assert.notEqual(node3.contentDigest, node2.contentDigest);
+  assert.notEqual(node3.inputDigest, node2.inputDigest);
+});
