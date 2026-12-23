@@ -152,6 +152,9 @@ fn contract_semver_matching_handles_ranges_and_prereleases() {
     assert!(contract_version_satisfies("2.1.0-rc.10", ">2.1.0-rc.2").unwrap());
     assert!(contract_version_satisfies("2.1.0-beta.2", ">=2.1.0-beta.1 <2.2.0").unwrap());
     assert!(!contract_version_satisfies("2.2.0-beta.1", ">=2.1.0-beta.1 <2.2.0").unwrap());
+    assert!(!contract_version_satisfies("2.0.0-alpha", "^1.0.0 >=2.0.0-alpha").unwrap());
+    assert!(!contract_version_satisfies("2.2.0-alpha", "<=2.1 >=2.2.0-alpha").unwrap());
+    assert!(!contract_version_satisfies("2.2.0-alpha", "~2.1 >=2.2.0-alpha").unwrap());
     assert!(contract_version_satisfies("bad", "^2.0.0").is_err());
     assert!(contract_version_satisfies("2.0.0", "invalid-range").is_err());
 }
