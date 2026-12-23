@@ -183,7 +183,7 @@ flowchart LR
 2. **开发 PR 做什么**：
    - 保持上述版本文件与 `origin/main` 完全一致（维持上一已发布版本）。
    - 在 `.changesets/<unique-id>.json` 中新增**独立文件**声明变更等级与摘要（因文件名按 PR/分支/时间唯一，并行 PR 之间 100% 零文件冲突）。
-   - 若为**全新插件**（尚未出现在 `market/release-state.json` 与 GitHub Releases 中），开发 PR 可在其新建的 `agistack-plugin.toml` 中设置初始候选版本（如 `0.1.0` 或 `0.1.0-alpha.1`），并在 changeset 中标记 `"initial": true`，由 Release PR 校验未占用后正式分配并纳入已发布基线。
+   - 若为**全新插件**（尚未出现在 `market/release-state.json` 与 GitHub Releases 中），开发 PR 可在其新建的 `agistack-plugin.toml` 中设置初始候选版本（如 `0.1.0` 或 `0.1.0-alpha.1`），并在 changeset 中标记 `"initial": true`，由 Release PR 校验未占用后正式分配并纳入已发布基线。为避免未首次发布的新插件在开发窗口期内导致在线校验失败，Stage 4B 切换时同步更新 `scripts/check-market-publication.mjs`（`officialPlugins`）以及 `tests/e2e/plugin_online_packages.mjs`、`tests/e2e/plugin_online.mjs`、`tests/e2e/lib/public_upgrade_catalog.mjs`：在线发布校验仅断言已登记在 `market/release-state.json` 中的已发布插件集合，而 PR 期源码严格检查与离线签名包测试仍覆盖新插件。
 3. **契约子包版本归属**：
    - `plugins/*/contracts/Cargo.toml` 与 `plugins/*/contracts/package.json` 归属**契约 API 版本**（当前 workspace 统一 `0.2.0`），不随插件常规 patch 发布联动滚动，避免无谓污染消费方依赖；历史遗留的 `cloud-edge/contracts/package.json`（`0.2.10`）与 `cloud-sandbox/contracts/package.json`（`0.2.1`）在迁移后保持稳定不回退、不强制同步。
 
@@ -306,10 +306,13 @@ stateDiagram-v2
 1. **无强推（Zero Force-Push）分支策略**：
    - 每次生成新 Release PR 时创建独立单调分支 `release/plugins/<short-base-sha>-<seq>`（常规 `git push`，绝不使用 `--force` / `--force-with-lease`）。
    - 若已存在旧的未合并 Release PR 且 `main` 新增了影响插件的提交或新 changeset：关闭旧 Release PR（附指向新 PR 的说明），基于最新 `main` 创建新 Release PR。
-2. **并发计划重校验（基于可执行内容重算，兼顾主线漂移防护与 Merge Queue）**：
-   - Release PR 上的 `verify-release-plan` 检查不以静态 `base_source_sha` 比对替代可执行校验，而是直接在当前合并树（`merge(main, release-pr)`）与在线受信发布基线上**重新执行确定性规划计算**：
-     - 核对所有插件的当前 `input_digest`、三层清单版本、`Cargo.lock`、依赖约束以及未消费 `.changesets/` 是否与 `market/release-plan.json` 中内容寻址的 `plan_sha256` 一致；若并发合入的 `main` 提交改变了任一插件的输入或新增了 changeset，实时重算结果与 `plan_sha256` 不一致 -> 返回 `STALE_PLAN_REPLAN_REQUIRED`，阻断合入并要求重算（若 `main` 仅合入了与插件完全无关的文档提交，则可执行内容校验保持通过，不产生无意义的 SHA 误阻断）。
-     - 若外部 GitHub Releases 出现计划外新版本 -> 实时基线核验发现目标版本冲突 -> 返回 `PUBLISHED_VERSION_DRIFT_REPLAN_REQUIRED`，阻断合入并要求重算。
+2. **并发计划重校验（独立的事务后校验模式 `verify-release-plan`，不重复分配版本）**：
+   - Release PR 上的 `verify-release-plan` 明确与“分配新版本”的规划模式分离（避免对已写入目标版本且已归档 changeset 的 Release PR 树再次触发二次递增）：它在当前合并树（`merge(main, release-pr)`）与在线受信发布基线上执行**事务后可执行校验**：
+     - 重新计算已提交 `market/release-plan.json` 的内容摘要，验证 `plan_sha256` 未被手工篡改；
+     - 断言当前合并树中不再残留未消费的 `.changesets/*.json`（若并发合入的 `main` 提交新增了 changeset，直接返回 `STALE_PLAN_REPLAN_REQUIRED`）；
+     - 逐插件重算剥离自身版本字段后的 `content_digest`，核对与 `release-plan.json` 中 `item.content_digest` 完全一致（若并发合入的 `main` 提交改动了任一插件源码、共享依赖或关联锁项，即刻返回 `STALE_PLAN_REPLAN_REQUIRED`；若 `main` 仅合入了与插件完全无关的文档提交，则可执行校验保持通过，不产生无意义的 SHA 误阻断）；
+     - 核对当前 `agistack-plugin.toml`、`backend/Cargo.toml`、`ui/package.json`、`Cargo.lock` 与 `item.to_version` 严格一致，并重验 `host_api` 与跨插件 `dependencies[*].version_range` 约束；
+     - 核对在线受信 GitHub Releases：对 `action = publish` 项确认线上已发布版本仍严格低于 `item.to_version`（且与 `item.from_version` 一致，或新插件尚未发布），对 `action = reuse` 项确认线上存在且签名受信完整；若线上出现计划外新版本 -> 返回 `PUBLISHED_VERSION_DRIFT_REPLAN_REQUIRED`，阻断合入并要求重算。
    - 当仓库后续经用户批准启用 GitHub Merge Queue 后，只需在同一工作流增加 `merge_group:` 触发器即可无缝适配入队复检，无需重构状态机。
 3. **All-or-Nothing 预检门禁**：
    - `VERIFY_ALL` 阶段必须在**任何一次** `gh release create` 执行前完成全部变更包的编译、签名、验签、已有资产 `--same-payload-as` 检查以及全部复用包的受信核验。
@@ -357,7 +360,7 @@ stateDiagram-v2
 | **Stage 2（独立只读规划模块）** | 新增 `scripts/plugin-governance/{inventory,dependency-graph,change-detector,version-planner,cli}.mjs` 及合成 fixtures 与 `node:test` 测试集 | Stage 1 评审通过；可与 `#256` 修复并行，**不改任何现有文件** | 只读分析 + 合成 fixtures + 本仓只读 dry-run 报告；零密钥、零写操作 |
 | **Stage 3（Release PR 与串行状态机源码及离线测试）** | 新增 `scripts/plugin-governance/{release-pr,plan-validator,publish-state-machine,tx-sync}.mjs` 及离线 mock/临时仓库测试集；文档化 dry-run CLI 入口 | Stage 2 合入；仍**不改动**现有 `.github/workflows/plugin-*.yml` 与现存版本文件 | 仅在隔离临时 git 仓库与离线 mock 市场/Release 服务上验证 dry-run 与恢复逻辑；不触碰真实凭据、不触发真实发布 |
 | **Stage 4A（合成防御验收与 Shadow 试运行）** | 补齐完整防御性验收套件（全部 10 类合成场景）；可选在**用户明确批准**后以只读 Shadow 作业接入 PR 报告（不阻断、不发布） | `#256/main` 修复完成、协调者确认 `#253/#254/#260` 窗口并明确批准工作流变更 | 只读 Shadow / Dry-Run，不改真实发布路径 |
-| **Stage 4B（正式切换，须另行经用户批准）** | 1. 生成初始 `market/release-state.json` 基线（从当时绿色的已发布索引初始化）。<br>2. 切换 `plugin-market-index.yml` 消费 `market/release-plan.json`（仅发变更包、复用未变包、全量预检门禁）。<br>3. 收敛 `plugin-release.yml` 禁止绕过 `main` 抢发官方插件。<br>4. 启用非 Release PR 禁止手改正式版本的门禁检查；可选按用户决策启用 Merge Queue。 | **必须另行经用户明确批准**（涉及真实发布行为、审批/分支策略与正式部署切换） | 沿用既有 `PLUGIN_SIGNING_KEY_B64` / `MARKET_SIGNING_KEY_B64` 与既有权限，零权限扩充 |
+| **Stage 4B（正式切换，须另行经用户批准）** | 1. 生成初始 `market/release-state.json` 基线（从当时绿色的已发布索引初始化）。<br>2. 切换 `plugin-market-index.yml` 消费 `market/release-plan.json`（仅发变更包、复用未变包、全量预检门禁），并更新 `scripts/check-market-publication.mjs` 与 `tests/e2e/plugin_online*.mjs` / `public_upgrade_catalog.mjs` 按 `market/release-state.json` 区分已发布插件与未首发的全新插件。<br>3. 收敛 `plugin-release.yml` 禁止绕过 `main` 抢发官方插件。<br>4. 启用非 Release PR 禁止手改正式版本的门禁检查；可选按用户决策启用 Merge Queue。 | **必须另行经用户明确批准**（涉及真实发布行为、审批/分支策略与正式部署切换） | 沿用既有 `PLUGIN_SIGNING_KEY_B64` / `MARKET_SIGNING_KEY_B64` 与既有权限，零权限扩充 |
 
 ### 7.3 兼容过渡期策略（处理已在途 PR）
 
