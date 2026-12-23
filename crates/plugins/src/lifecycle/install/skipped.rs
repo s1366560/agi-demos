@@ -24,7 +24,7 @@ impl PluginManager {
         } else {
             self.installed_dir.join(id)
         };
-        let (old, trust) = self.read_package_metadata(&dir).ok()?;
+        let (old, contracts, trust) = self.read_package_metadata_with_contracts(&dir).ok()?;
         if !trust.trusted
             || !trust.portable
             || trust.signer_key_id.is_none()
@@ -35,7 +35,10 @@ impl PluginManager {
             || old.runtime.parallel != parallel
             || session_module(&old)
             || service_name(&old).ok()?.is_none()
-            || self.kernel.preflight_guest_service(&old).is_ok()
+            || self
+                .kernel
+                .preflight_guest_service_with_contracts(&old, &contracts)
+                .is_ok()
         {
             return None;
         }
