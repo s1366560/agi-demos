@@ -160,14 +160,16 @@ async fn desktop_upgrade_accepts_only_the_original_polling_bot_contracts() {
         cap.strip_prefix("route:register:")
             .is_none_or(|path| !v0_4_0_routes.contains(&path))
     });
-    for version in ["0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5"] {
+    for version in [
+        "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5", "0.3.6",
+    ] {
         bot_v0_3.version = version.into();
         kernel.preflight_guest_service(&bot_v0_3).unwrap();
         let mut invalid = bot_v0_3.clone();
         invalid.permissions.required.push("sandbox:exec".into());
         assert!(kernel.preflight_guest_service(&invalid).is_err());
     }
-    bot_v0_3.version = "0.3.6".into();
+    bot_v0_3.version = "0.3.7".into();
     assert!(kernel.preflight_guest_service(&bot_v0_3).is_err());
 
     let mut bot = bot_v0_3;

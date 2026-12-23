@@ -27,13 +27,19 @@ describe('ChatWorkbench', () => {
         content: [{ kind: 'text', text: 'Previously sent' }], source: { kind: 'user' } } },
     }], {
       session_id: 'restoring', event_count: 1, active_surface_count: 1, current_turn: 1, plugin_projections: {},
-      total_usage: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 },
+      total_usage: { prompt_tokens: 30000, completion_tokens: 2000, cached_tokens: 0, cache_write_tokens: 0 },
       tool_cards: [], team_tasks: [], pending_inbox_next_turn: 0, pending_inbox_next_step: 0,
       pending_hitl_calls: [], last_turn_end_reason: null,
     }));
     expect(screen.getByTestId('agent-timeline')).toHaveTextContent('Previously sent');
     expect(screen.getByRole('textbox')).toBe(input);
     expect(input).toHaveFocus();
+    const meter = screen.getByRole('button', { name: /Context usage/ });
+    fireEvent.click(meter);
+    expect(screen.getByRole('progressbar', { name: 'Context usage (estimated)' })).toHaveAttribute('aria-valuenow', '25');
+    expect(screen.getByTestId('context-meter-count')).toHaveTextContent('32.0k / 128.0k');
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled();
+    expect(screen.getByTestId('context-meter-compact-btn')).toBeDisabled();
   });
 
   it('reloads missing approval details and keeps ordinary chat separate from approval', async () => {
@@ -219,7 +225,9 @@ describe('ChatWorkbench', () => {
   });
 
   it('renders Execute/Plan switcher, Plan Review approval card, and Live Todo checklist', async () => {
-    const onChangeExecutionMode = vi.fn();
+    let confirm!: () => void;
+    const onChangeExecutionMode = vi.fn(() => new Promise<void>(resolve => { confirm = resolve; }));
+    const onSend = vi.fn();
     const onApprovePlan = vi.fn();
 
     const store = useSessionStore.getState();
@@ -257,7 +265,7 @@ describe('ChatWorkbench', () => {
       <PlanProvider sdk={{ ...sdk, routes }}>
         <Hydrate />
         <ChatWorkbench
-        onSend={vi.fn()}
+        onSend={onSend}
         onSteer={vi.fn()}
         onCancel={vi.fn()}
         onFork={vi.fn()}
@@ -278,8 +286,20 @@ describe('ChatWorkbench', () => {
 
     planStatus = 'approved';
     await act(async () => { await refreshPlanRef?.('sess-plan'); });
+    expect(screen.queryByRole('button', { name: 'Execute' })).toBeNull();
+    const editor = screen.getByRole('textbox', { name: 'Message' });
+    fireEvent.change(editor, { target: { value: 'Keep this draft' } });
+    fireEvent.click(screen.getByTestId('composer-plus-btn'));
     fireEvent.click(screen.getByRole('button', { name: 'Execute' }));
+    expect(screen.queryByTestId('plus-command-popover')).toBeNull();
     expect(onChangeExecutionMode).toHaveBeenCalledWith('execute');
+    expect(editor).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(onSend).not.toHaveBeenCalled();
+    await act(async () => confirm());
+    expect(editor).toHaveValue('Keep this draft');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
   });
 
   it('renders centered welcome starter prompts and collapsed sidebar toggle', async () => {
@@ -432,10 +452,13 @@ describe('ChatWorkbench', () => {
       />,
     );
 
-    // Even without an active stream_frame, Stop & Steer stay active during running tool execution
+    // Stop is immediately available. Typing also exposes the mid-turn guidance action.
     expect(screen.getByRole('button', { name: /Stop/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull();
     const input = screen.getByPlaceholderText(/steer/i);
     fireEvent.change(input, { target: { value: 'Skip slow tests' } });
+    expect(screen.getByRole('button', { name: 'Steer' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled();
 
     // IME composition Enter (keyCode 229) must NOT submit
     fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });

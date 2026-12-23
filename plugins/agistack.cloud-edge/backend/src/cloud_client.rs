@@ -57,7 +57,9 @@ impl Connection {
 }
 
 const STORAGE_DEVICE_ID: &str = "client/device_id";
-const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+// Leave room for a delayed renewal even with the shortest server lease.
+pub(crate) const DEFAULT_HEARTBEAT_INTERVAL: Duration =
+    Duration::from_secs(crate::device_registry::MIN_HEARTBEAT_TTL_SECS / 3);
 const DEFAULT_STABLE_CONNECTION_DURATION: Duration = Duration::from_secs(30);
 
 /// Manages Desktop/Client outbound Cloud binding, reverse WS tunnel, and session target routing.
@@ -213,20 +215,28 @@ impl CloudEdgeClient {
         build_inbound_execution_principal(binding.as_ref())
     }
 
-    pub async fn init_identity(&self) {
-        if let Ok(Some(val)) = self.host.storage_get("default", STORAGE_DEVICE_ID).await {
-            if let Some(existing) = val.as_str().filter(|s| !s.trim().is_empty()) {
-                if let Ok(mut g) = self.device_id.write() {
-                    *g = existing.to_string();
-                }
-                return;
+    pub async fn init_identity(&self) -> RuntimeResult<()> {
+        let invalid = || RuntimeError::Other("device identity unavailable".into());
+        let saved = self.host.storage_get("default", STORAGE_DEVICE_ID).await?;
+        let id = match saved {
+            Some(Value::String(id))
+                if crate::device_registry::valid_id(&id) && !id.starts_with("web-") =>
+            {
+                id
             }
-        }
-        let generated = self.device_id();
-        let _ = self
-            .host
-            .storage_set("default", STORAGE_DEVICE_ID, Value::String(generated))
-            .await;
+            Some(_) => return Err(invalid()),
+            None => {
+                let id = crate::binding_store::previous_device_id(&self.host)
+                    .await?
+                    .unwrap_or_else(|| self.device_id());
+                self.host
+                    .storage_set("default", STORAGE_DEVICE_ID, json!(id))
+                    .await?;
+                id
+            }
+        };
+        *self.device_id.write().map_err(|_| invalid())? = id;
+        Ok(())
     }
 
     pub(crate) async fn enter_auth_required(&self, msg: String, abort_tunnel: bool) {
@@ -465,6 +475,8 @@ impl CloudEdgeClient {
             connection.generation
         };
 
+        // A failed startup write must never allow a transient ID to be paired.
+        self.init_identity().await?;
         let requested_name = req
             .device_name
             .as_deref()

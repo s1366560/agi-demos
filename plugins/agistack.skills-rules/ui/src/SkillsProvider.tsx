@@ -105,7 +105,7 @@ export function SkillsProvider({ sdk, children }: ClientPluginProviderProps) {
     if (!issue) return;
     sdk.ui.publishNotice?.({
       id: noticeId, title: text[issue], viewId, suppressWhenVisible: true,
-      action: { label: text.open, run: () => {
+      action: { id: 'open_record',  label: text.open, run: () => {
         if (owner.active && owner.raised) sdk.ui.navigate(viewId);
       } },
     });

@@ -27,7 +27,7 @@ function identity(sdk: PluginUiSdk) {
   return JSON.stringify([sdk.pluginId,user?.tenant_id,user?.project_id,user?.user_id]);
 }
 
-// Header and standalone view share one SDK activation. Only local callbacks
+// The observer and workspace share one SDK activation. Only local callbacks
 // retain targets. The shell receives no task IDs, text, paths or server errors.
 const sessions = new WeakMap<PluginUiSdk['routes'], BotNotices>();
 
@@ -99,7 +99,7 @@ class BotNotices {
     this.sdk.ui.publishNotice({
       id:entry.id, viewId, inline, title:lookupBotMessage(locale, summaryKeys[entry.kind]),
       context:entry.time ? new Date(entry.time).toLocaleString(locale) : undefined,
-      action:{
+      action:{ id: 'open_record',
         label:lookupBotMessage(locale, task ? 'bot.notice.viewTask' : 'bot.notice.openBot'),
         run:() => {
           if (!this.valid() || this.entries.get(key) !== entry) return;

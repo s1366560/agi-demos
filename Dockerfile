@@ -24,6 +24,7 @@ COPY apps/browser-mcp apps/browser-mcp
 COPY apps/cua-mcp apps/cua-mcp
 COPY apps/lsp-mcp apps/lsp-mcp
 COPY apps/guest-adapters apps/guest-adapters
+COPY apps/operator apps/operator
 COPY tests tests
 COPY plugins plugins
 COPY schemas schemas

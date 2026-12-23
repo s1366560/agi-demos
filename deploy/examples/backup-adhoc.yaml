@@ -1,0 +1,26 @@
+# On-demand PostgreSQL + S3 backup of an AgiStackCluster.
+# Inherits spec.backup.destination and spec.backup.toolsImage from the target cluster
+# unless explicitly overridden below.
+#
+# Apply with:
+#   kubectl apply -n agistack -f deploy/examples/backup-adhoc.yaml
+apiVersion: agistack.io/v1alpha1
+kind: AgiStackBackup
+metadata:
+  name: agistack-prod-manual-backup
+spec:
+  clusterRef: agistack-prod
+  includeS3Artifacts: true
+  # Keep remote S3 backup objects if this manual AgiStackBackup CR is deleted.
+  deleteRemoteOnDelete: false
+  activeDeadlineSeconds: 3600
+  # Optional overrides:
+  # toolsImage: ghcr.io/s1366560/agistack-backup:0.2.0
+  # destination:
+  #   bucket: agistack-prod-backups
+  #   region: us-east-1
+  #   prefix: adhoc
+  #   credentialsSecretRef:
+  #     name: agistack-prod-backup-s3
+  #     accessKeyIdKey: accessKeyId
+  #     secretAccessKeyKey: secretAccessKey

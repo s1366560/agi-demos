@@ -132,6 +132,29 @@ fn open_credential_vault_returns_none_without_panicking_when_vault_path_is_block
     assert!(open_credential_vault(tmp.path()).is_none());
 }
 
+#[test]
+fn cli_parses_metrics_bind_flag_and_env() {
+    let from_flag = HostCli::parse_from_args_with_env(
+        ["--profile", "cloud", "--metrics-bind", "0.0.0.0:9090"],
+        |_| None,
+    );
+    assert_eq!(from_flag.metrics_bind.as_deref(), Some("0.0.0.0:9090"));
+
+    let from_env = HostCli::parse_from_args_with_env(["--profile", "cloud"], |k| {
+        (k == "AGISTACK_METRICS_BIND").then(|| "127.0.0.1:9191".to_string())
+    });
+    assert_eq!(from_env.metrics_bind.as_deref(), Some("127.0.0.1:9191"));
+
+    let flag_overrides_env = HostCli::parse_from_args_with_env(
+        ["--profile", "cloud", "--metrics-bind", "0.0.0.0:9090"],
+        |k| (k == "AGISTACK_METRICS_BIND").then(|| "127.0.0.1:9191".to_string()),
+    );
+    assert_eq!(
+        flag_overrides_env.metrics_bind.as_deref(),
+        Some("0.0.0.0:9090")
+    );
+}
+
 #[tokio::test]
 async fn desktop_storage_bundle_wires_sqlite_checkpoints_vectors_and_durable_inbox() {
     let dir = std::env::temp_dir().join(format!("agistack-main-st-{}", uuid::Uuid::new_v4()));
@@ -141,6 +164,7 @@ async fn desktop_storage_bundle_wires_sqlite_checkpoints_vectors_and_durable_inb
     let cli = HostCli {
         profile: HostProfile::Desktop,
         bind: Some("127.0.0.1:0".into()),
+        metrics_bind: None,
         data_dir: dir.clone(),
         data_dir_explicit: true,
         workspace: dir.clone(),
@@ -152,6 +176,7 @@ async fn desktop_storage_bundle_wires_sqlite_checkpoints_vectors_and_durable_inb
         disable_external_plugins: false,
         seed_plugins_dir: None,
         local_market_dir: None,
+        dev_market_fake_dns: false,
         skip_default_plugins: true,
     };
     let preconnected =

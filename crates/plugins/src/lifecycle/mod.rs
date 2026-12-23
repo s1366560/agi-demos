@@ -22,6 +22,7 @@ mod restart;
 mod session_modules;
 mod staged;
 mod toggle;
+mod ui_contract;
 mod uninstall;
 
 /// Time out the activation callback *inside* the runtime's mount boundary.

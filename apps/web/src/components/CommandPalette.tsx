@@ -1,3 +1,4 @@
+import { focusSurface } from '@/host/frame/focus';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Command, CornerDownLeft, Search } from 'lucide-react';
 import { useI18n } from '@/i18n/localeRuntime';
@@ -15,6 +16,12 @@ export interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   actions: CommandAction[];
+}
+
+function dismissDialog(dialog: HTMLDialogElement | null) {
+  if (!dialog?.open) return;
+  if (typeof dialog.close === 'function') dialog.close();
+  else dialog.removeAttribute('open');
 }
 
 export function CommandPalette({
@@ -58,21 +65,11 @@ export function CommandPalette({
     const focusTimer = setTimeout(() => inputRef.current?.focus(), 0);
     return () => {
       clearTimeout(focusTimer);
-      if (dialog) {
-        if (typeof dialog.close === 'function' && dialog.open) {
-          try {
-            dialog.close();
-          } catch {
-            dialog.removeAttribute('open');
-          }
-        } else {
-          dialog.removeAttribute('open');
-        }
-      }
+      dismissDialog(dialog);
       const prev = opener.current;
       opener.current = null;
       if (prev && prev.isConnected) {
-        queueMicrotask(() => prev.focus({ preventScroll: true }));
+        queueMicrotask(() => focusSurface(prev));
       }
     };
   }, [open]);
@@ -93,7 +90,10 @@ export function CommandPalette({
 
   const execute = (action: CommandAction | undefined): void => {
     if (!action) return;
-    opener.current?.focus({ preventScroll: true });
+    // A new dialog opened by the command needs to capture the original launcher.
+    dismissDialog(dialogRef.current);
+    focusSurface(opener.current);
+    opener.current = null;
     onClose();
     action.run();
   };

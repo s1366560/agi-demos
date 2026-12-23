@@ -9,7 +9,7 @@ import type { TodoItemDto } from '@agistack/plan-todo-contracts/generated/TodoIt
 
 import { en, zhCN } from './locale';
 
-type Snapshot = { mode: string; plan: PlanDocumentDto | null; todos: TodoItemDto[]; failed?: boolean; deciding?: boolean };
+export type Snapshot = { mode: string; plan: PlanDocumentDto | null; todos: TodoItemDto[]; failed?: boolean; deciding?: boolean };
 const initial: Snapshot = { mode: 'unknown', plan: null, todos: [] };
 const noRefresh = async () => {};
 const inactive = {
@@ -28,14 +28,14 @@ type Actions = {
   onResume: (fn: (id: string) => void) => () => void;
 };
 type Value = Snapshot & Actions & { sdk?: PluginUiSdk; modeUnconfirmed?: boolean };
-const Context = createContext<Value | null>(null);
+export const PlanContext = createContext<Value | null>(null);
 const session = createSessionContext<Value>();
 const empty: Value = { ...initial, ...inactive };
 export function needsApproval(plan:PlanDocumentDto|null) {
   return plan?.status === 'pending_approval';
 }
 export function usePlan() {
-  const local = useContext(Context);
+  const local = useContext(PlanContext);
   const published = session.useValue();
   const state = local ?? published ?? empty;
   return { ...state, pendingApproval: needsApproval(state.plan) };
@@ -228,17 +228,17 @@ export function PlanProvider({ sdk, children }: { sdk: PluginUiSdk; children: Re
     sdk.ui.publishNotice?.({
       id: 'mode', sessionId, title: text['plan.modeUnconfirmed'],
       viewId: 'agistack.agent-runtime:chat', suppressWhenVisible: true,
-      action: { label: text['plan.checkMode'], run: () => {
+      action: { id: 'open_record',  label: text['plan.checkMode'], run: () => {
         if (live && sdk.scope.getSnapshot().sessionId === sessionId) return actions.verifyMode();
       } },
     });
     return () => { live = false; };
   }, [sdk, sessionId, locale, modeUnconfirmed, actions]);
   const value = useMemo(() => ({ ...current, ...actions, sdk, modeUnconfirmed }), [current, actions, sdk, modeUnconfirmed]);
-  return <Context.Provider value={value}>
+  return <PlanContext.Provider value={value}>
     <session.Publish value={value} />
     {children}
-  </Context.Provider>;
+  </PlanContext.Provider>;
 }
 
 export function usePlanHydration() {

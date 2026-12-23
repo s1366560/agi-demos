@@ -251,6 +251,16 @@ impl PluginManager {
             active_plugins: vec![id.clone()],
             ..Default::default()
         };
+        // Leases pin code for continuity, never notification rights. Only the
+        // active signed artifact may publish through the current host.
+        if self
+            .current_ui_pin(id)
+            .is_some_and(|pin| pin == lease.pins[id])
+        {
+            self.project_ui_policy(&mut assembly, &manifest);
+        } else if manifest.ui.sandboxed() {
+            assembly.sandbox_plugins.push(id.clone());
+        }
         for view in manifest
             .ui
             .views

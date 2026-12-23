@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { localeRuntime, useI18n, type I18nKey } from '@/i18n/localeRuntime';
+import { localeRuntime, useI18n, type I18nKey, type TranslationParams } from '@/i18n/localeRuntime';
 import type { PluginNavigation } from '@/components/PluginsPanel';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import { canOpen, targetOf } from '../settings/catalog';
@@ -44,7 +44,7 @@ class Panel {
   private visible = 0;
   private listeners = new Set<() => void>();
   constructor(
-    store: NotificationStore,
+    private readonly store: NotificationStore,
     readonly target: Destination,
     private open: (target: Destination) => void,
     private pluginLabel?: () => string | undefined,
@@ -56,6 +56,7 @@ class Panel {
     const t = localeRuntime.translate.bind(localeRuntime);
     this.publisher.publishNotice({
       id,
+      viewId: this.target === 'setup' || this.target.startsWith('plugins:') ? 'host:plugins' : undefined,
       title: t(issue.key),
       detail: issue.detail ?? this.pluginLabel?.(),
       inline: this.visible > 0,
@@ -87,6 +88,10 @@ class Panel {
   };
   read = () => this.issues;
   active = () => (this.controller.signal.aborted ? null : this);
+  remember = (key: I18nKey, detail?: string, params?: TranslationParams) => {
+    if (this.controller.signal.aborted) return;
+    this.store.remember('', [localeRuntime.translate(key, params), detail].filter(Boolean).join(' · '));
+  };
   report = (id: string, key: I18nKey, detail?: string) => {
     if (this.controller.signal.aborted) return;
     const old = this.issues.get(id);
@@ -185,7 +190,7 @@ export function PanelFeedback({
         store,
         (target) => {
           const { assembly, openSettings, select } = latest.current;
-          if (target === 'setup') return select('installed');
+          if (target === 'setup') return select(assembly.host_access?.can_manage_plugins ? 'tasks' : 'installed');
           if (target.startsWith('plugins:')) {
             if (assembly.host_access?.can_inspect_plugins) select(target.slice(8) as Tab);
           } else if (target.startsWith('config:')) {

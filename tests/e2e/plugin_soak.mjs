@@ -1,3 +1,4 @@
+import { layoutFrame, chat, sessionList } from './lib/plugin_frames.mjs';
 // Run node --test tests/e2e/plugin_soak.mjs with a built Host, SPA and Chrome.
 // AGISTACK_SOAK_ROUNDS=1 runs a diagnostic cycle. Only the default is a 30-round sample.
 // AGISTACK_HOST_BIN, AGISTACK_WEB_DIST and CHROME_BIN can point to isolated builds.
@@ -10,6 +11,7 @@ import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { REPO_ROOT, randomSecret, waitUntil } from './lib/env.mjs';
 import { installLocalPluginAndWait, startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
+import { assertGuestBoundary, guestSelector } from './lib/plugin_frames.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
 import { feed, id, pack, root, session } from './lib/plugin_soak_fixture.mjs';
 import { monitor, summarize } from './lib/plugin_soak_metrics.mjs';
@@ -20,13 +22,14 @@ const rounds = Number(process.env.AGISTACK_SOAK_ROUNDS ?? 30);
 assert.ok(Number.isInteger(rounds) && rounds > 0);
 const clock = () => performance.now();
 const pathOf = request => new URL(request.url()).pathname;
-const panel = (page,v) => page.getByTestId('notes-'+v);
-const sidebar = page => page.getByTestId('right-sidebar-host');
+const bodySelector = v => guestSelector(id,'rightbar.tab.body','1.0.'+v);
+const panel = (page,v) => page.frameLocator(bodySelector(v)).getByTestId('notes-'+v);
+const sidebar = page => layoutFrame(page).getByTestId('right-sidebar-host');
 const input = 'Orbit';
 
 async function open(page,version) {
   const side = sidebar(page);
-  if(!await side.isVisible()) await page.getByTestId('toggle-rightbar-btn').click();
+  if(!await side.isVisible()) await chat(page).getByTestId('toggle-rightbar-btn').click();
   await side.getByTestId('rightbar-add-btn').waitFor();
   if(!await side.getByTestId('rightbar-guide').isVisible()) await side.getByTestId('rightbar-add-btn').click();
   const guide=side.getByTestId('rightbar-guide-notes').filter({hasText:'Notes '+version});
@@ -35,7 +38,7 @@ async function open(page,version) {
   const request=page.waitForRequest(req=>pathOf(req)==='/api/v1/ui/leases' && req.method()==='POST' &&
     req.postDataJSON()?.plugin_id===id).then(()=>Date.now());
   const entry=page.waitForResponse(res=>pathOf(res).startsWith(root+'/leases/') &&
-    pathOf(res).endsWith('/ui/client.mjs') && res.request().resourceType()==='script');
+    pathOf(res).endsWith('/ui/client.mjs') && ['fetch','script'].includes(res.request().resourceType()));
   await guide.click();
   const [first,loaded]=await Promise.all([request,entry]);
   assert.ok(loaded.ok());
@@ -43,7 +46,10 @@ async function open(page,version) {
   const entryMs=loaded.request().timing().responseEnd;
   assert.ok(entryMs>=0,'entry timing unavailable');
   const body=panel(page,version);
-  await page.locator('[data-testid="notes-'+version+'"][data-ready=true]').waitFor();
+  await page.frameLocator(bodySelector(version)).locator('[data-testid="notes-'+version+'"][data-ready=true]').waitFor();
+  await page.frameLocator(guestSelector(id,'rightbar.tab.title','1.0.'+version))
+    .getByText('Notes '+version,{exact:true}).waitFor({state:'attached'});
+  await assertGuestBoundary(body);
   await waitUntil(async()=>await body.evaluate(el=>getComputedStyle(el).letterSpacing)===version+'.125px',
     {label:'leased stylesheet'});
   assert.equal(await body.getByRole('button').textContent(),'Apply '+version);
@@ -70,8 +76,8 @@ async function action(page,item) {
 
 async function float(page,item) {
   await sidebar(page).getByTestId('rightbar-tab-notes').click({button:'right'});
-  await page.getByTestId('rightbar-move-float').click();
-  await page.getByTestId('rightbar-window').getByTestId('notes-'+item.version).waitFor();
+  await layoutFrame(page).getByTestId('rightbar-move-float').click();
+  await panel(page.locator('[data-host-region=overlay]'),item.version).waitFor();
   await panel(page,item.version).getByRole('textbox').fill(input);
 }
 
@@ -81,13 +87,13 @@ async function close(page,item,floating) {
   const start=clock();
   const deleted=page.waitForResponse(res=>res.request().method()==='DELETE' &&
     pathOf(res)==='/api/v1/ui/leases/'+item.lease);
-  if(floating) await page.getByTestId('rightbar-window-title').getByRole('button').last().click();
+  if(floating) await layoutFrame(page).getByTestId('rightbar-window-title').getByRole('button').last().click();
   else {
     await sidebar(page).getByTestId('rightbar-tab-notes').click({button:'right'});
-    await page.getByTestId('rightbar-close-tab').click();
+    await layoutFrame(page).getByTestId('rightbar-close-tab').click();
   }
   assert.equal((await deleted).status(),204);
-  await panel(page,item.version).waitFor({state:'detached'});
+  await page.locator(bodySelector(item.version)).waitFor({state:'detached'});
   const status=await read();
   assert.ok([401,403,404,410].includes(status),'old entry still accessible after release');
   return clock()-start;
@@ -145,8 +151,8 @@ test('one Chrome document releases both generations across signed upgrades and r
       const auth={bearer:(await (await login).json()).token};
       const api=(method,url,json)=>host.json(method,url,{auth,json});
       await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-      await page.getByTestId('session-item-'+session).locator('.session-item-hit').click();
-      await page.locator('[data-session-id="'+session+'"]').first().waitFor();
+      await sessionList(page).getByTestId('session-item-'+session).locator('.session-item-hit').click();
+      await chat(page).locator('[data-session-id="'+session+'"]').first().waitFor();
       const artifact={1:(await api('GET',root+'/release')).artifact};
       const verify=async active=>{
         const leases=(await api('GET','/api/v1/ui/leases')).filter(lease=>lease.plugin_id===id);

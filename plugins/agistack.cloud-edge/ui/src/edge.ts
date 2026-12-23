@@ -77,7 +77,8 @@ export function useWebPresence(sdk: PluginUiSdk, cloud: boolean) {
       }
     };
     void heartbeat();
-    const id = setInterval(heartbeat, 15000);
+    // Renew before the minimum 15-second server timeout.
+    const id = setInterval(heartbeat, 10_000);
     return () => { clearInterval(id); abort.abort(); };
   }, [sdk, enabled]);
 }

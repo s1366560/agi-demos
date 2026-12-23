@@ -108,7 +108,7 @@ required = [
     "route:register:/usage",
     "route:register:/bots/batch-model",
 ]
-optional = []
+optional = ["ui:notify"]
 
 [[permissions.declares]]
 id = "agistack.bot:use"
@@ -504,6 +504,7 @@ secret_fields = []
 [settings.ui_schema]
 
 [ui]
+isolation = "sandbox"
 external_imports = []
 
 [[ui.views]]
@@ -540,3 +541,7 @@ view_id = "agistack.bot:workspace"
 
 [assets]
 ui_dir = "ui"
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]

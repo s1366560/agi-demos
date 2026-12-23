@@ -1,11 +1,22 @@
 //! Apply staged grants to an activation before committing the profile.
 //! Explicit legacy revocations retain their original fail-closed semantics.
-use agistack_runtime::{FiberState, PluginManifestV2};
+use std::collections::BTreeSet;
+
+use agistack_runtime::{manifest::PERM_UI_NOTIFY, FiberState, PluginManifestV2};
 use serde_json::json;
 
 use crate::fiber_bridge::PluginPermissionsUpdateResult;
 use crate::manager::PluginManager;
 use crate::manifest::CompatibilityState;
+
+fn only_notification_changed(before: &[String], after: &[String]) -> bool {
+    let before: BTreeSet<_> = before.iter().map(String::as_str).collect();
+    let after: BTreeSet<_> = after.iter().map(String::as_str).collect();
+    before
+        .symmetric_difference(&after)
+        .copied()
+        .eq([PERM_UI_NOTIFY])
+}
 
 impl PluginManager {
     pub async fn update_plugin_permissions(
@@ -29,12 +40,22 @@ impl PluginManager {
             .manifest_for(plugin_id)
             .ok_or_else(|| format!("plugin '{plugin_id}' not found"))?;
         validate_grants(&manifest, &grants)?;
+        let previous = tx
+            .next
+            .granted_permissions_for(plugin_id, &manifest.permissions.required);
         tx.next
             .set_granted_permissions(plugin_id, grants.clone(), &manifest.permissions.required);
 
         let state = self.runtime().fiber_info(plugin_id).map(|f| f.state);
         let was_active = state == Some(FiberState::Active);
-        let retry_failed = state == Some(FiberState::Failed)
+        let live = self.kernel.permissions().plugin_grants(plugin_id);
+        // The notification policy is read live, even by pinned UI leases. A
+        // mixed change or a divergent live authority still takes the full path.
+        let notification_only = manifest.ui.notifications.is_some()
+            && only_notification_changed(&previous, &grants)
+            && (!was_active || only_notification_changed(&live, &grants));
+        let retry_failed = !notification_only
+            && state == Some(FiberState::Failed)
             && tx
                 .next
                 .is_enabled(plugin_id, self.is_default_enabled(plugin_id))
@@ -43,21 +64,19 @@ impl PluginManager {
                 .required_dependency_targets()
                 .iter()
                 .all(|target| self.kernel.is_dependency_satisfied(target));
-        let reloaded = was_active || retry_failed;
-        let affected = if was_active {
+        let reloaded = (was_active && !notification_only) || retry_failed;
+        let affected = if was_active && reloaded {
             self.runtime().plugin_registry().teardown_order(plugin_id)
         } else if retry_failed {
             self.tracked_dependents(plugin_id)
         } else {
             Vec::new()
         };
-        let revoking = self
-            .kernel
-            .permissions()
-            .plugin_grants(plugin_id)
-            .iter()
-            .any(|cap| !grants.contains(cap));
-        let revoked = self.runtime().plugin_registry().teardown_order(plugin_id);
+        let revoked = if !notification_only && live.iter().any(|cap| !grants.contains(cap)) {
+            self.runtime().plugin_registry().teardown_order(plugin_id)
+        } else {
+            Vec::new()
+        };
         let mut change = self.stage_lifecycle(
             std::iter::once(plugin_id).chain(affected.iter().map(String::as_str)),
         )?;
@@ -124,16 +143,20 @@ impl PluginManager {
                         return Err(error);
                     }
                 }
-                if let Err(error) = self
-                    .revoke_ui_leases(plugin_id)
-                    .and_then(|()| self.publish_patch(tx))
-                {
+                let leases = if notification_only {
+                    Ok(())
+                } else {
+                    self.revoke_ui_leases(plugin_id)
+                };
+                if let Err(error) = leases.and_then(|()| self.publish_patch(tx)) {
                     change.rollback().await;
                     return Err(error);
                 }
-                self.kernel
-                    .permissions()
-                    .set_plugin_grants(plugin_id, grants.clone());
+                if was_active || !notification_only {
+                    self.kernel
+                        .permissions()
+                        .set_plugin_grants(plugin_id, grants.clone());
+                }
                 if retry_failed {
                     self.track_dependents(plugin_id, Vec::new());
                 }
@@ -153,13 +176,14 @@ impl PluginManager {
                 Ok::<_, String>((change.commit(), Ok(result)))
             })
             .await?;
-        if revoking {
-            for id in &revoked {
-                self.kernel.events().revoke_executions(id);
-            }
+        for id in &revoked {
+            self.kernel.events().revoke_executions(id);
         }
         drop(serial);
         notify.await;
+        if notification_only {
+            self.kernel.notify_ui_changed().await;
+        }
         result
     }
 }
@@ -171,6 +195,7 @@ pub(super) fn validate_grants(
     let allowed = &manifest.permissions;
     if grants.iter().any(|grant| {
         grant.is_empty()
+            || (grant == PERM_UI_NOTIFY && manifest.ui.notifications.is_none())
             || !allowed
                 .required
                 .iter()

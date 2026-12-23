@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.agent-runtime"
 name = "Agent Loop & Sessions"
-version = "0.3.10"
+version = "0.3.13"
 description = "Event-sourced SessionLog, AgentLoopDriver, CompactionSeam, HITL approvals, and attachments."
 category = "runtime"
 keywords = ["agent", "sessions", "chat", "loop", "approvals"]
@@ -96,7 +96,7 @@ required = [
     "event:subscribe:host.plugin.activated",
     "event:subscribe:host.plugin.deactivated",
 ]
-optional = []
+optional = ["ui:notify"]
 
 [[permissions.declares]]
 id = "agistack.agent-runtime:read"
@@ -474,6 +474,7 @@ help = "Controls live approval gating for mutating and elevated tools."
 label = "Tool Permission Preset"
 
 [ui]
+isolation = "sandbox"
 slots = []
 external_imports = []
 
@@ -510,3 +511,9 @@ entry = "ui/client.mjs"
 
 [assets]
 ui_dir = "ui"
+
+[ui.notifications]
+types = ["notice", "action_required"]
+actions = ["open_record"]
+reasons = ["tool_outcome_unknown"]
+pending_source = "/operations/pending-notices"

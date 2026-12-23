@@ -10,6 +10,7 @@ import {startHost} from './lib/host_process.mjs';
 import {startMockLlm} from './lib/mock_llm.mjs';
 import {installLocalPluginAndWait} from './lib/scenario_helpers.mjs';
 import {signedPackages} from './lib/signed_packages.mjs';
+import {botSurfaces,assertGuestBoundary} from './lib/plugin_frames.mjs';
 import {release} from './lib/stream_upgrade.mjs';
 
 const {chromium}=createRequire(join(REPO_ROOT,'apps/web/package.json'))('playwright-core');
@@ -83,8 +84,9 @@ test('Bot pages keep their original UI and send work to the live version through
     }
     async function checkUi(doc){
       await doc.page.bringToFront();
-      const app=doc.page.locator('.bot-app');
+      const app=botSurfaces(doc.page).app;
       await app.locator('.bt-island').getByText(botName,{exact:true}).first().waitFor();
+      await assertGuestBoundary(app);
       assert.equal(await app.getAttribute('data-test-version'),doc.next?'0.3.1':null);
     }
     async function open(next,{early=false}={}){
@@ -110,9 +112,11 @@ test('Bot pages keep their original UI and send work to the live version through
         if(path.startsWith(api+'/') && !response.ok()) failures.push(path+' '+response.status());
       });
       await page.goto(host.url);
+      const openButton=botSurfaces(page).header;
+      await assertGuestBoundary(openButton);
       const [snapshot]=await Promise.all([
         page.waitForResponse(r=>new URL(r.url()).pathname===api+'/snapshot'),
-        page.getByTestId('open-bot-workspace').click().finally(gate.resolve),
+        openButton.click().finally(gate.resolve),
       ]);
       assert.equal(snapshot.status(),200);
       const key=snapshot.request().headers()['x-agistack-ui-lease'];
@@ -129,7 +133,7 @@ test('Bot pages keep their original UI and send work to the live version through
     async function send(doc,next){
       await checkUi(doc);
       const index=calls.length;
-      const input=doc.page.locator('.bot-composer textarea');
+      const input=botSurfaces(doc.page).app.locator('.bot-composer textarea');
       await input.fill('Check release request '+index);
       const [response]=await Promise.all([
         doc.page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname===api+'/messages'),
@@ -158,11 +162,11 @@ test('Bot pages keep their original UI and send work to the live version through
       assert.equal(events.filter(m=>m.from==='user').length,1);
       const answers=events.filter(m=>m.type==='task.result');
       assert.equal(answers.length,1);
-      const row=doc.page.locator('.bot-thread [data-message-id="'+answers[0].message_id+'"]');
+      const row=botSurfaces(doc.page).app.locator('.bot-thread [data-message-id="'+answers[0].message_id+'"]');
       await row.getByText(reply,{exact:true}).first().waitFor();
     }
     async function draft(doc){
-      const input=doc.page.locator('.bot-composer textarea');
+      const input=botSurfaces(doc.page).app.locator('.bot-composer textarea');
       await input.fill('Unsent message');
       const element=await input.elementHandle();
       return async()=>assert.ok(await element.evaluate(el=>el.isConnected && el.value==='Unsent message'),

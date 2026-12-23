@@ -1,4 +1,5 @@
 // Never runs in the default suite. Only synthetic pixels are used for the live task.
+import { chat } from '../lib/plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -27,16 +28,16 @@ function prompt(id, phase) {
 
 async function task(page, probe, phase, transport) {
   if (phase > 1) await probe.change(phase);
-  const input = page.locator('.composer-textarea');
+  const input = chat(page).locator('.composer-textarea');
   const start = Date.now();
   const observed = transport.requests.length;
   const previousFrames = transport.frames.length;
   const prior =
     phase > 1
-      ? await page.locator('[data-testid^="assistant-reply-"]').last().getAttribute('data-testid')
+      ? await chat(page).locator('[data-testid^="assistant-reply-"]').last().getAttribute('data-testid')
       : null;
   await input.fill(prompt(probe.id, phase));
-  await page.locator('.composer-send-btn').click();
+  await chat(page).locator('.composer-send-btn').click();
   let last = -1;
   let events = [];
   const deadline = start + 210000;
@@ -71,8 +72,8 @@ async function task(page, probe, phase, transport) {
       );
     }
     if (findEventsByType(events, 'turn_end').length >= phase) break;
-    if (await page.locator('[data-testid^="approval-card-"]').count()) throw new Error('Pending approval');
-    if (await page.locator('[data-testid^="turn-error-"]').count()) break;
+    if (await chat(page).locator('[data-testid^="approval-card-"]').count()) throw new Error('Pending approval');
+    if (await chat(page).locator('[data-testid^="turn-error-"]').count()) break;
   }
   const end = findEventsByType(events, 'turn_end');
   const recent = events.filter((e) => e.seq > (end[phase - 2]?.seq ?? -1));
@@ -152,7 +153,7 @@ async function task(page, probe, phase, transport) {
   assert.equal(data.selected, data.color);
   assert.ok(data.attempts >= 1 && data.attempts <= 3);
   assert.equal(header.model, model);
-  const reply = page
+  const reply = chat(page)
     .locator('[data-testid^="timeline-turn-"]')
     .last()
     .locator('[data-testid^="assistant-reply-"]')
@@ -167,7 +168,7 @@ async function task(page, probe, phase, transport) {
     'final response must report the correct color',
   );
   assert.ok(/成功|完成|SUCCESS/.test(text), 'final response must confirm the result');
-  await page.locator('.composer-stop-btn').waitFor({ state: 'hidden' });
+  await chat(page).locator('.composer-stop-btn').waitFor({ state: 'hidden' });
   await reply.scrollIntoViewIfNeeded();
   if (output) await page.screenshot({ path: join(output, 'phase-' + phase + '.png'), scale: 'css' });
 }

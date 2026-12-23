@@ -15,7 +15,9 @@ import { useI18n } from '@/i18n/localeRuntime';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { usePackageComposition } from '@/plugins/packages/composition';
 import { groupIssues, isLocal, type NotificationStore } from './store';
+import { IncompatibleUi } from '../clientBootGraph';
 import { displayText } from './displayText';
+import { leaseCoordinator, subscribeCoordinatorState } from '../leaseCoordinator';
 import { useStorageRisks } from './storage';
 import './notifications.css';
 
@@ -33,6 +35,7 @@ type Props = {
   localIssue?: string;
   overlaySource?: string;
   closeOverlay?: () => void;
+  openPlugins?: () => void;
   runtime?: string | null;
   stale?: boolean;
   refresh: () => Promise<void>;
@@ -126,7 +129,7 @@ export function TransientFeedback({ message }: { message: string }) {
   );
 }
 
-function Retry({ run, name }: { run: () => void | Promise<void>; name?: string }) {
+function Retry({ run }: { run: () => void | Promise<void> }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   return (
@@ -134,7 +137,6 @@ function Retry({ run, name }: { run: () => void | Promise<void>; name?: string }
       type="button"
       className="btn sm"
       disabled={busy}
-      aria-label={name ? t('notice.retry', { name }) : undefined}
       onClick={async () => {
         setBusy(true);
         try {
@@ -262,6 +264,65 @@ function useOutages({ store, status, session, runtime, stale }: Props) {
   return broken;
 }
 
+const getRecoveryState = () => leaseCoordinator.isRecovering();
+
+function PluginOutages({ rows, refresh, name, update }: {
+  update?: () => void;
+  rows: PackageState[];
+  refresh: Props['refresh'];
+  name: (id: string) => string;
+}) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const actionable = rows.filter(row => !(row.loaded?.error instanceof IncompatibleUi) && (row.loaded || row.denied));
+  const retry = async (selected: PackageState[]) => {
+    if (busy || !selected.length) return;
+    setBusy(selected.length === 1 ? selected[0].id : '*');
+    setFailed(false);
+    try {
+      // A single assembly read covers all missing bindings. Never repeat an
+      // install or another plugin operation from a notification.
+      const callbacks = selected.flatMap(row => row.loaded?.retry ? [row.loaded.retry] : []);
+      const jobs: Array<() => void | Promise<void>> = [...callbacks];
+      if (callbacks.length !== selected.length) jobs.push(refresh);
+      const results = await Promise.allSettled(jobs.map(async run => run()));
+      setFailed(results.some(result => result.status === 'rejected'));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  return (
+    <details>
+      <summary>
+        <Puzzle size={14} />
+        {t(rows.length === 1 ? 'notice.one' : 'notice.many', { count: rows.length })}
+        <ChevronRight size={14} />
+      </summary>
+      {rows.map(row => (
+        <div key={row.id} className="notice-row">
+          {name(row.id)}
+          {row.loaded?.error instanceof IncompatibleUi ? update
+            ? <button type="button" className="btn sm" onClick={update}>{t('notice.updatePlugin')}</button>
+            : <small>{t('notice.contactAdmin')}</small>
+          : row.loaded || row.denied ? (
+            <button type="button" className="btn sm" aria-label={t('notice.retry', { name: name(row.id) })}
+              disabled={!!busy} onClick={() => void retry([row])}>
+              {t(busy === row.id ? 'common.loading' : 'auth.retry')}
+            </button>
+          ) : <small>{t('common.loading')}</small>}
+        </div>
+      ))}
+      {actionable.length > 1 && (
+        <button type="button" className="btn sm" disabled={!!busy} onClick={() => void retry(actionable)}>
+          {t(busy === '*' ? 'common.loading' : 'shell.retryAll')}
+        </button>
+      )}
+      {failed && <p role="alert">{t('notice.failed')}</p>}
+    </details>
+  );
+}
+
 export function NotificationCenter(props: Props) {
   const { store, assembly, owner, view, session, localIssue, stale, runtime, refresh, origin, onOpen } = props;
   const { t, formatRelativeTime } = useI18n();
@@ -276,10 +337,15 @@ export function NotificationCenter(props: Props) {
   );
   const warning = (receipt: boolean) => t(receipt ? 'notice.receipt' : 'notice.draft');
   const backgroundStorage = storage.filter((row) => row !== local);
-  const issues = current.filter((item) => !isLocal(item, view, session, props.overlaySource));
-  const broken = useOutages(props).filter((row) => row.id !== localIssue);
+  const recovering = useSyncExternalStore(subscribeCoordinatorState, getRecoveryState, getRecoveryState);
+  const outside = (item: (typeof current)[number]) => !isLocal(item, view, session, props.overlaySource);
+  // A plugin task can be inspected in its tab and in the bell. Only mark it
+  // for attention while the tab is away. The active view retains its own retry.
+  const issues = current.filter(item => outside(item) || (!item.source && item.viewId === 'host:plugins'));
+  const broken = useOutages(props);
   const runtimeIssue = runtime && runtime !== localIssue && !broken.some((row) => row.id === runtime);
-  const pending = !!(broken.length || issues.length || stale || runtimeIssue || backgroundStorage.length);
+  const pending = !!(recovering || broken.some(row => row.id !== localIssue) || issues.some(outside)
+    || stale || runtimeIssue || backgroundStorage.length);
   const name = (id: string) => {
     if (!id) return t('shell.brand');
     const key = 'notice.source.' + id;
@@ -325,10 +391,10 @@ export function NotificationCenter(props: Props) {
         <Panel origin={origin} close={close}>
           <section>
             <h3>{t('notice.current')}</h3>
-            {!pending && <p>{t('notice.empty')}</p>}
+            {!pending && !issues.length && !broken.length && <p>{t('notice.empty')}</p>}
             {groupIssues(issues).map(({ id, first, rows }) => (
               <article key={id}>
-                <small>{[name(first.source), first.context].filter(Boolean).join(' · ')}</small>
+                <small>{[first.kind === 'action_required' && first.title !== t('notice.required') && t('notice.required'), name(first.source), first.context].filter(Boolean).join(' · ')}</small>
                 {rows.length > 1 && (
                   <div className="notice-group-heading">
                     <span>{first.title}</span>
@@ -387,25 +453,11 @@ export function NotificationCenter(props: Props) {
                 <Retry run={refresh} />
               </article>
             )}
-            {!!broken.length && (
-              <details>
-                <summary>
-                  <Puzzle size={14} />
-                  {t(broken.length === 1 ? 'notice.one' : 'notice.many', { count: broken.length })}
-                  <ChevronRight size={14} />
-                </summary>
-                {broken.map(({ id, loaded, denied }) => (
-                  <div key={id} className="notice-row">
-                    {name(id)}
-                    {loaded || denied ? (
-                      <Retry run={loaded?.retry ?? refresh} name={name(id)} />
-                    ) : (
-                      <small>{t('common.loading')}</small>
-                    )}
-                  </div>
-                ))}
-              </details>
-            )}
+            {recovering ? (
+              <article role="status">{t('shell.reconnectingWorkspace')}</article>
+            ) : !!broken.length && <PluginOutages rows={broken} refresh={refresh} name={name}
+                update={assembly.host_access?.can_manage_plugins && props.openPlugins
+                  ? () => { close(); props.openPlugins?.(); } : undefined} />}
           </section>
           <section>
             <h3>{t('notice.recent')}</h3>

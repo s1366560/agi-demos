@@ -1,0 +1,111 @@
+# Default values for agistack-operator.
+
+# Number of operator replicas. With leaderElection.enabled=true (default),
+# exactly one replica holds the coordination.k8s.io/v1 Lease and actively
+# reconciles. Both leader and standby replicas return 200 on /healthz and /readyz
+# while healthy (supporting HA rollouts, PDBs, and metrics scraping); /leaderz
+# returns 200 strictly on the active leader.
+replicaCount: 1
+
+image:
+  repository: ghcr.io/s1366560/agistack-operator
+  # Overrides the image tag whose default is the chart appVersion.
+  tag: ""
+  # Optional immutable image digest (for example, sha256:...).
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Namespace to watch. Empty string watches all namespaces using ClusterRole/ClusterRoleBinding.
+# Set to a single namespace name to scope controller permissions to Role/RoleBinding in that namespace.
+watchNamespace: ""
+
+# Default backup/restore runner image used when an AgiStackCluster, AgiStackBackup,
+# or AgiStackRestore CR does not specify spec.toolsImage.
+defaultBackupToolsImage: ghcr.io/s1366560/agistack-backup:0.2.0
+
+leaderElection:
+  enabled: true
+  leaseName: agistack-operator-leader
+  # Defaults to Release.Namespace when empty.
+  leaseNamespace: ""
+
+metrics:
+  bindAddress: 0.0.0.0:8081
+  port: 8081
+
+# Tracing filter passed via RUST_LOG.
+logLevel: "agistack_operator=info,warn"
+
+# Additional environment variables appended to the operator container.
+extraEnv: []
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+  automountServiceAccountToken: true
+
+rbac:
+  create: true
+  # Grant permissions on monitoring.coreos.com/servicemonitors so AgiStackCluster
+  # can reconcile Prometheus Operator ServiceMonitors.
+  serviceMonitor: true
+
+service:
+  type: ClusterIP
+  port: 8081
+  annotations: {}
+
+serviceMonitor:
+  enabled: false
+  namespace: ""
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+
+pdb:
+  enabled: false
+  minAvailable: null
+  maxUnavailable: 1
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+terminationGracePeriodSeconds: 30
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []

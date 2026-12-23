@@ -7,4 +7,4 @@ trusted_keys: ./trusted-publishers.json
 
 sources:
   - kind: git
-    url: https://api.github.com/repos/s1366560/agi-demos/releases?per_page=100
+    url: https://api.github.com/repos/s1366560/agi-stack/releases?per_page=100

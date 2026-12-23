@@ -8,6 +8,7 @@ import {
   type ThemePreference,
 } from '@/theme/themeRuntime';
 
+import { DesktopUpdateCard } from './DesktopUpdateCard';
 import { GeneralSettingsContributions } from './GeneralSettingsContributions';
 
 export function GeneralSettingsPane(): React.JSX.Element {
@@ -179,6 +180,8 @@ export function GeneralSettingsPane(): React.JSX.Element {
       </section>
 
       <GeneralSettingsContributions />
+
+      <DesktopUpdateCard />
 
       {/* Shortcuts & Vault Group */}
       <details className="settings-group">

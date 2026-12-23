@@ -9,6 +9,7 @@ packages:
 allowBuilds:
   esbuild: true
   electron: true
+  electron-winstaller: false
 
 overrides:
   "@types/node": "^26.6.12"

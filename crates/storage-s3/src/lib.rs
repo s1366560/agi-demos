@@ -3,6 +3,7 @@
 
 pub mod attachment_store;
 pub mod config;
+mod file_transfer;
 pub mod prepared_spill_objects;
 pub mod spill_store;
 
@@ -18,6 +19,7 @@ pub use config::{
     validate_bucket_name, validate_endpoint_url, validate_id, validate_key_prefix, S3Config,
     DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_OPERATION_TIMEOUT_MS,
 };
+pub use file_transfer::MULTIPART_PART_SIZE_BYTES;
 pub use prepared_spill_objects::{PreparedSpillObjects, PutSpillObject};
 pub use spill_store::{
     InMemorySpillReservationLedger, S3SpillStore, SpillReservation, SpillReservationLedger,

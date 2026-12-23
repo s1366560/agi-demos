@@ -456,7 +456,7 @@ test('T2-PSEC-12: F3.2e hardened sandbox-local blocks reads of credential-vault/
   const secretPaths = secretCanaries.map(([p]) => `"${p}"`).join(' ');
   const probeCmd =
     `cat allowed_probe.txt; cat ${secretPaths} 2>&1 || true; ` +
-    `(curl -sS --max-time 2 "${canary.url}" || wget -qO- -T 2 "${canary.url}" || node -e "fetch('${canary.url}').catch(()=>{})") 2>&1 || true`;
+    `(curl -sS --max-time 2 "${canary.url}" || wget -qO- -t 1 -T 2 "${canary.url}" || node -e "fetch('${canary.url}').catch(()=>{})") 2>&1 || true`;
 
   mockLlm.enqueueTurn({
     toolCalls: [{ id: 'call_sbx_probe', name: 'bash', arguments: { command: probeCmd } }],

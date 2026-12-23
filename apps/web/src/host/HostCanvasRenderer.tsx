@@ -1,4 +1,4 @@
-import React, { Suspense } from 'react';
+import React, { Suspense, useMemo } from 'react';
 
 import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
 import { usePackageBindings } from '@/plugins/packages/composition';
@@ -28,6 +28,7 @@ export interface HostCanvasRendererProps {
   activePluginView: UiAssemblyViewDto | undefined;
   assembly: UiAssemblyDto;
   profile?: string;
+  pageUpdates?: readonly string[];
   navigation?: PluginNavigation;
   onConfigure?: (plugin: InstalledPluginDto) => void;
   principal: PrincipalDto | null;
@@ -42,13 +43,17 @@ export function HostCanvasRenderer({
   activeViewId,
   activePluginView,
   assembly,
-  profile, navigation, onConfigure,
+  profile, pageUpdates, navigation, onConfigure,
   hostContext,
   makeSdk,
   onRefreshAssembly,
 }: HostCanvasRendererProps): React.JSX.Element {
   const { t } = useI18n();
   const lease = usePackageBindings().pages?.get(activePluginView?.plugin_id ?? '');
+
+  const owner = activePluginView?.plugin_id;
+  const clientHost = useMemo(() => owner
+    ? {...hostContext, onNotify: makeSdk(owner).ui.notify} : hostContext, [hostContext, owner, makeSdk]);
 
   const loadingFallback = (
     <div className="workspace-body">
@@ -69,6 +74,7 @@ export function HostCanvasRenderer({
           <div className="workspace-body">
             <LazyPluginsPanel
               profile={profile}
+              pageUpdates={pageUpdates}
               navigation={navigation}
               access={assembly.host_access}
               sections={assembly.settings_sections}
@@ -122,18 +128,19 @@ export function HostCanvasRenderer({
       && clientPluginRegistry.getView(activePluginView.full_view_id);
     if (ClientComp) {
       return <div data-plugin={sdk.pluginId} style={{ display: 'contents' }}>
-        <PluginSdkProvider sdk={sdk}><ClientComp sdk={sdk} host={hostContext} /></PluginSdkProvider>
+        <PluginSdkProvider sdk={sdk}><ClientComp sdk={sdk} host={clientHost} /></PluginSdkProvider>
       </div>;
     }
     if (activePluginView.module_url) {
       return (
         <ExternalClientModuleHost
+          assembly={assembly}
           fullViewId={activePluginView.full_view_id}
           title={activePluginView.view.title}
           moduleUrl={lease?.entry ?? activePluginView.module_url}
           lease={lease}
           sdk={sdk}
-          host={hostContext}
+          host={clientHost}
         />
       );
     }

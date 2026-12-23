@@ -24,7 +24,7 @@ pub(super) struct Source {
 pub(super) struct Sources<'a> {
     manager: &'a PluginManager,
     seed: Option<PathBuf>,
-    catalog: Option<Vec<MarketPluginSummary>>,
+    catalog: Option<Result<Vec<MarketPluginSummary>, String>>,
     seed_manifests: Option<Vec<PluginManifestV2>>,
 }
 
@@ -91,15 +91,15 @@ impl<'a> Sources<'a> {
     async fn remote(&mut self, id: &str) -> Result<ResolvedRemotePackage, String> {
         // Cache failures as well: one unreachable index must cost one request per plan.
         if self.catalog.is_none() {
-            self.catalog = Some(
-                self.manager
-                    .market
-                    .default_catalog()
-                    .await
-                    .unwrap_or_default(),
-            );
+            self.catalog = Some(self.manager.market.default_catalog().await);
         }
-        let mut entries = self.catalog.iter().flatten().filter(|item| item.id == id);
+        let items = self
+            .catalog
+            .as_ref()
+            .expect("catalog loaded")
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let mut entries = items.iter().filter(|item| item.id == id);
         let item = entries.next().ok_or("unknown package")?;
         if entries.next().is_some() {
             return Err("ambiguous official package".into());

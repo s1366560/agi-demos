@@ -15,7 +15,10 @@
 mod adapters;
 mod auth_bootstrap;
 mod cli;
+mod cloud_bootstrap;
 mod desktop_watchdog;
+mod headless;
+mod identity_adapter;
 #[cfg(test)]
 use agistack_llm::echo as mock_model;
 mod plugin_cli;
@@ -35,13 +38,12 @@ use std::sync::Arc;
 
 use agistack_api::{build_router, ApiState};
 use agistack_core::agent::tool_pipeline::{SpillPolicyConfig, ToolExecutionPipeline};
-use agistack_harness::acp_bus::{ensure_agent_runtime_active, run_acp_stdio_via_kernel};
-use agistack_harness::event_contracts::TOPIC_AGENT_CMD_SEND;
+use agistack_harness::acp_bus::run_acp_stdio_via_kernel;
 use agistack_harness::{HarnessConfig, HarnessRuntime, PermissionPreset, PresetCatalog};
 use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
 use agistack_plugins::{PluginBootstrapOptions, PluginManager};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
-use agistack_runtime::{EventEnvelope, HostKernel, PrincipalContext};
+use agistack_runtime::HostKernel;
 use agistack_sandbox_docker::DockerContainerRuntime;
 use agistack_storage_sqlite::SqliteStore;
 use agistack_tools_builtin::BuiltinToolsHost;
@@ -49,11 +51,11 @@ use agistack_tools_builtin::BuiltinToolsHost;
 use agistack_vault_auth::TenantRole;
 use agistack_vault_auth::TenantUserStore;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::adapters::{
-    load_legacy_settings_map, HostSandboxConfig, HostScopedSandboxAdapter,
-    SqliteScopedStorageAdapter, VaultScopedSecretAdapter,
+    load_legacy_settings_map, resolve_shared_vault_cipher, HostSandboxConfig,
+    HostScopedSandboxAdapter, PgScopedSecretAdapter, SqliteScopedStorageAdapter,
+    VaultScopedSecretAdapter,
 };
 #[cfg(test)]
 use crate::auth_bootstrap::{is_strong_jwt_secret, resolve_bootstrap_admin_config};
@@ -62,6 +64,7 @@ use crate::auth_bootstrap::{
     resolve_desktop_ipc_secret,
 };
 use crate::cli::{HostCli, HostProfile};
+use crate::identity_adapter::{HostIdentity, PgIdentityBackend};
 use crate::plugins::migrate_legacy_provider_keys_to_plugin_secrets;
 use crate::sandbox_wiring::resolve_sandbox_config;
 use crate::storage_wiring::{open_storage, prepare_cloud_storage};
@@ -91,15 +94,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let mut arguments = std::env::args().skip(1);
-    if arguments.next().as_deref() == Some("plugin") {
-        plugin_cli::run(&arguments.collect::<Vec<_>>())
-            .await
-            .map_err(std::io::Error::other)?;
-        return Ok(());
+    match arguments.next().as_deref() {
+        Some("plugin") => {
+            plugin_cli::run(&arguments.collect::<Vec<_>>())
+                .await
+                .map_err(std::io::Error::other)?;
+            return Ok(());
+        }
+        Some("migrate") => {
+            cloud_bootstrap::run_migrate_cli().await?;
+            return Ok(());
+        }
+        _ => {}
     }
 
     // 1. Parse CLI, strictly load & validate profile YAML, resolve bind address,
-    //    and validate Cloud auth policy BEFORE touching storage (fail-closed security).
+    //    and validate Cloud auth & vault policies BEFORE touching storage (fail-closed security).
     let mut cli = HostCli::from_env_and_args();
     let profile_cfg = load_runtime_profile(cli.profile)?;
     let bind_addr: Option<SocketAddr> = match cli.profile {
@@ -114,6 +124,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         HostProfile::Headless | HostProfile::Acp => None,
     };
+    let metrics_bind_addr: Option<SocketAddr> = match (&cli.metrics_bind, cli.profile) {
+        (Some(raw), HostProfile::Desktop | HostProfile::Cloud) => Some(
+            raw.parse()
+                .map_err(|e| format!("invalid --metrics-bind address '{raw}': {e}"))?,
+        ),
+        _ => None,
+    };
+    let dev_market_fake_dns = cli.dev_market_fake_dns_for(bind_addr)?;
+    if cli.profile == HostProfile::Cloud {
+        // Stay strict during startup until the profile's persisted policy is available.
+        agistack_net_guard::set_global_policy(
+            agistack_net_guard::GlobalNetworkPolicyConfig::strict(),
+        );
+    }
+    if dev_market_fake_dns {
+        agistack_net_guard::enable_dev_market_fake_dns();
+        tracing::warn!(
+            "development Fake DNS enabled for the official plugin market on loopback Cloud"
+        );
+    }
     if let Some(dir) = &cli.local_market_dir {
         if !bind_addr.is_some_and(|addr| addr.ip().is_loopback()) {
             return Err(
@@ -134,6 +164,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let require_shared_vault = cloud_bootstrap::parse_bool_flag(
+        std::env::var("AGISTACK_REQUIRE_SHARED_VAULT")
+            .ok()
+            .as_deref(),
+    )
+    .unwrap_or(false);
+    let shared_vault_cipher = resolve_shared_vault_cipher(
+        require_shared_vault,
+        std::env::var("AGISTACK_VAULT_MASTER_KEY").ok().as_deref(),
+    )?;
     let desktop_ipc_secret =
         if cli.profile == HostProfile::Desktop || profile_cfg.host.require_ipc_secret {
             let ipc_env = std::env::var("AGISTACK_IPC_SECRET").ok();
@@ -151,6 +191,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             false,
         )?;
     let preconnected_cloud = prepare_cloud_storage(&cli, &profile_cfg, bind_addr).await?;
+    let cloud_pg = match preconnected_cloud.as_ref() {
+        Some(storage_wiring::PreconnectedCloudStorage::PostgresAndS3 { pg, .. }) => {
+            Some(pg.clone())
+        }
+        _ => None,
+    };
+    if require_shared_vault && cloud_pg.is_none() {
+        return Err("AGISTACK_REQUIRE_SHARED_VAULT=1 requires Cloud PostgreSQL storage".into());
+    }
 
     std::fs::create_dir_all(&cli.data_dir)?;
     agistack_sandbox_local::register_default_denied_read_path(
@@ -172,12 +221,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cli.data_dir.join("blobs"),
     )?;
     let state_store = sqlite.state();
-    let identity = Arc::new(
-        TenantUserStore::open_file(&cli.data_dir.join("identity.db"))
-            .map_err(std::io::Error::other)?,
-    );
-    let vault = open_credential_vault(&cli.data_dir);
-    migrate_legacy_provider_keys_to_plugin_secrets(vault.as_deref());
+    let identity = if let Some(pg) = &cloud_pg {
+        let store = Arc::new(TenantUserStore::with_backend(Arc::new(
+            PgIdentityBackend::new(pg.identity_store()),
+        )));
+        let _ = store.ensure_tenant("default", "Default Workspace Tenant");
+        store
+    } else {
+        Arc::new(
+            TenantUserStore::open_file(&cli.data_dir.join("identity.db"))
+                .map_err(std::io::Error::other)?,
+        )
+    };
+    let vault = if cloud_pg.is_some() && shared_vault_cipher.is_some() {
+        None
+    } else {
+        let local = open_credential_vault(&cli.data_dir);
+        migrate_legacy_provider_keys_to_plugin_secrets(local.as_deref());
+        local
+    };
 
     let legacy = load_legacy_settings_map(&state_store);
     let env_sandbox_mode = std::env::var("AGISTACK_SANDBOX_MODE").ok();
@@ -241,6 +303,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .scoped_storage
             .unwrap_or_else(|| Arc::new(SqliteScopedStorageAdapter::new(state_store.clone()))),
     );
+    // First-boot provisioning and plugin activation can reach the market before
+    // the HTTP server starts. Use the same policy manager as the admin API.
+    let cloud_network_policy = if cli.profile == HostProfile::Cloud {
+        let policy = agistack_api::HostNetworkPolicyManager::for_profile(cli.profile.as_str());
+        policy
+            .load_from_storage(&kernel, cli.profile.as_str())
+            .await;
+        Some(Arc::new(policy))
+    } else {
+        None
+    };
     kernel.attach_sandbox_port(Arc::new(HostScopedSandboxAdapter::with_config_and_kernel(
         HostSandboxConfig {
             endpoint_sources: plugins::DUPLEX_ENDPOINT_SOURCES,
@@ -254,9 +327,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         kernel.clone(),
     )));
-    if let Some(v) = vault.clone() {
-        kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(v)));
+    if let (Some(pg), Some(cipher)) = (&cloud_pg, shared_vault_cipher) {
+        let adapter = Arc::new(PgScopedSecretAdapter::new(pg.secret_store(), cipher));
+        tracing::info!(
+            key_fingerprint = %adapter.key_fingerprint(),
+            "attached multi-replica PostgreSQL encrypted secret vault"
+        );
+        kernel.attach_secret_port(adapter);
+    } else {
+        if cloud_pg.is_some() {
+            tracing::warn!(
+                "cloud PostgreSQL mode booting without AGISTACK_VAULT_MASTER_KEY; falling back to pod-local ApplicationCredentialVault (set AGISTACK_VAULT_MASTER_KEY + AGISTACK_REQUIRE_SHARED_VAULT=1 for multi-replica)"
+            );
+        }
+        if let Some(v) = vault.clone() {
+            kernel.attach_secret_port(Arc::new(VaultScopedSecretAdapter::new(v)));
+        }
     }
+    cloud_bootstrap::apply_cubesandbox_env_seeding(
+        &kernel,
+        &cloud_bootstrap::CubeSandboxEnvConfig::from_process_env(),
+    )
+    .await;
 
     // 4. Hydrate initial plugin defaults (lossless migration from legacy SQLite rows if present).
     let local_attachments = Arc::new(SqliteAttachmentAdapter(sqlite.attachments()));
@@ -417,6 +509,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         kernel.clone(),
         Arc::clone(&ptc_runtime) as Arc<dyn agistack_runtime::WasmJsExecutorPort>,
     );
+    if let Some(ui_lease_backend) = storage.ui_lease_backend {
+        plugin_manager.attach_ui_lease_backend(ui_lease_backend);
+    }
     plugin_manager.enforce_package_trust();
     session_document::register(
         &plugin_manager,
@@ -452,6 +547,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             project_id.clone(),
         )),
         schedule_persistence: Arc::new(SqliteScheduleAdapter(sqlite.schedules())),
+        tunnel_relay: storage.tunnel_relay,
         default_provider: provider_name,
         default_model: model_name,
         default_base_url: initial_base_url,
@@ -519,7 +615,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 7. Serve selected runtime profile purely over HostKernel / HostEventBus.
     match cli.profile {
-        HostProfile::Headless => run_headless(&cli, &kernel).await?,
+        HostProfile::Headless => headless::run_headless(&cli, &kernel).await?,
         HostProfile::Acp => run_acp_stdio_via_kernel(&kernel).await?,
         HostProfile::Desktop | HostProfile::Cloud => {
             let bind_addr = bind_addr.expect("bind address validated for HTTP profiles");
@@ -582,11 +678,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ws_backend) = storage.ws_ticket_backend {
                 state.ws_tickets = state.ws_tickets.with_backend(ws_backend);
             }
+            if let Some(asset_backend) = storage.asset_ticket_backend {
+                state = state.with_asset_ticket_backend(asset_backend);
+            }
+            if let Some(readiness) = storage.readiness_check {
+                state = state.with_readiness_check(readiness);
+            }
+            if cloud_pg.is_some() {
+                state = state
+                    .with_deterministic_plugin_generations(true)
+                    .with_require_plugin_bootstrap_ready(!skip_first_boot);
+            }
             state.project_id = project_id;
-            state
-                .network_policy
-                .load_from_storage(&kernel, cli.profile.as_str())
-                .await;
+            if let Some(policy) = cloud_network_policy {
+                state.network_policy = policy;
+            } else {
+                state
+                    .network_policy
+                    .load_from_storage(&kernel, cli.profile.as_str())
+                    .await;
+            }
 
             if let Some(secret) = desktop_ipc_secret {
                 state = state.with_ipc_secret(secret);
@@ -612,9 +723,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let candidate = Path::new("apps/web/dist");
                 candidate.exists().then(|| candidate.to_path_buf())
             });
-            let app = build_router(state, static_web);
+            let app = build_router(state.clone(), static_web);
             let listener = tokio::net::TcpListener::bind(bind_addr).await?;
             let actual_addr = listener.local_addr()?;
+            let metrics_listener = match metrics_bind_addr {
+                Some(addr) => Some(tokio::net::TcpListener::bind(addr).await?),
+                None => None,
+            };
 
             // Structured handshake line consumed by apps/desktop Electron shell.
             println!(
@@ -628,35 +743,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
             );
 
-            if !desktop_watchdog
-                .as_ref()
-                .is_some_and(desktop_watchdog::ParentDeathWatchdog::is_triggered)
-            {
-                let shutdown_for_signal = shutdown_token.clone();
-                let wd_for_signal = desktop_watchdog.clone();
-                let graceful_trigger = async move {
-                    desktop_watchdog::shutdown_signal(wd_for_signal).await;
-                    shutdown_for_signal.cancel();
-                };
-                let serve_fut = axum::serve(listener, app).with_graceful_shutdown(graceful_trigger);
-                let drain_cap_secs = if desktop_watchdog.is_some() { 3 } else { 30 };
-                let drain_guard = async {
-                    shutdown_token.cancelled().await;
-                    tokio::time::sleep(std::time::Duration::from_secs(drain_cap_secs)).await;
-                };
-                tokio::select! {
-                    res = serve_fut => {
-                        res?;
-                    }
-                    _ = drain_guard => {
-                        tracing::warn!(
-                            drain_cap_secs,
-                            "shutdown drain cap reached; forcing server exit"
-                        );
-                    }
-                }
-            }
-            shutdown_token.cancel();
+            let drain_cfg = cloud_bootstrap::resolve_shutdown_drain_config(
+                cli.profile,
+                bind_addr,
+                desktop_watchdog.is_some(),
+                std::env::var("AGISTACK_SHUTDOWN_PRE_DRAIN_SECS")
+                    .ok()
+                    .as_deref(),
+                std::env::var("AGISTACK_SHUTDOWN_DRAIN_CAP_SECS")
+                    .ok()
+                    .as_deref(),
+            );
+            cloud_bootstrap::serve_http_with_drain(
+                listener,
+                app,
+                state,
+                metrics_listener,
+                shutdown_token,
+                desktop_watchdog.clone(),
+                drain_cfg,
+            )
+            .await?;
         }
     }
 
@@ -672,83 +779,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     } else {
         kernel.dispose().await;
-    }
-    Ok(())
-}
-
-struct HostIdentity {
-    desktop: bool,
-    identity: Arc<TenantUserStore>,
-}
-
-impl agistack_runtime::ScopedIdentityPort for HostIdentity {
-    fn principal_for(&self, tenant: &str, user: &str) -> Option<PrincipalContext> {
-        if self.desktop && tenant == "default" && user == "local-owner" {
-            return Some(PrincipalContext::local_desktop());
-        }
-        let role = self.identity.get_membership_role(tenant, user).ok()??;
-        Some(PrincipalContext {
-            tenant_id: tenant.to_owned(),
-            user_id: user.to_owned(),
-            email: String::new(),
-            role: role.as_str().into(),
-            permissions: Default::default(),
-            auth_method: "jwt".into(),
-        })
-    }
-}
-
-async fn run_headless(
-    cli: &HostCli,
-    kernel: &HostKernel,
-) -> Result<(), Box<dyn std::error::Error>> {
-    ensure_agent_runtime_active(kernel).map_err(std::io::Error::other)?;
-    let principal = PrincipalContext::local_desktop();
-
-    if let Some(prompt) = &cli.prompt {
-        let resp = kernel
-            .events()
-            .request(EventEnvelope::new(
-                TOPIC_AGENT_CMD_SEND,
-                "host.headless",
-                &principal,
-                json!({
-                    "session_id": cli.session_id,
-                    "message": prompt,
-                    "preset_id": cli.preset,
-                    "attachment_ids": [],
-                }),
-            ))
-            .await
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        println!("{}", resp);
-        return Ok(());
-    }
-
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    while let Some(line) = lines.next_line().await? {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed == "/exit" {
-            break;
-        }
-        let resp = kernel
-            .events()
-            .request(EventEnvelope::new(
-                TOPIC_AGENT_CMD_SEND,
-                "host.headless",
-                &principal,
-                json!({
-                    "session_id": cli.session_id,
-                    "message": trimmed,
-                    "preset_id": cli.preset,
-                    "attachment_ids": [],
-                }),
-            ))
-            .await
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        if let Some(text) = resp.get("final_text").and_then(Value::as_str) {
-            println!("{text}");
-        }
     }
     Ok(())
 }

@@ -127,6 +127,8 @@ export function Rightbar({ props: port, sdk }: PluginSlotProps<RightbarLayoutPro
   const issues = useLayoutIssues(sdk, port, model, layout, prefs, show, mobile, t);
 
   const [nodes] = useState(() => new Map<string, HTMLElement>());
+  const parking = useRef<HTMLDivElement>(null);
+  const mounted = new Set<string>();
   const byId = new Map(entries.map(entry => [entry.id, entry]));
   const contents = layout.tabs.map(tab => {
     const entry = byId.get(tab.entryId);
@@ -136,6 +138,7 @@ export function Rightbar({ props: port, sdk }: PluginSlotProps<RightbarLayoutPro
       show[region] && !!(region === 'right' ? right : bottom) &&
       (layout[region].active === tab.id || (!mobile && layout[region].side === tab.id));
     if (!visible && !entry.keep_mounted) return null;
+    mounted.add(tab.id);
     let node = nodes.get(tab.id);
     if (!node) {
       node = document.createElement('div');
@@ -146,14 +149,17 @@ export function Rightbar({ props: port, sdk }: PluginSlotProps<RightbarLayoutPro
       node={node} visible={visible} renderTab={renderTab} model={model} />;
   });
   useLayoutEffect(() => {
-    const alive = new Set(layout.tabs.map(tab => tab.id));
-    for (const id of nodes.keys()) if (!alive.has(id)) nodes.delete(id);
-  }, [layout.tabs, nodes]);
+    for (const [id,node] of nodes) if (!mounted.has(id)) {
+      if (node.parentNode === parking.current) node.remove();
+      nodes.delete(id);
+    }
+  }, [mounted, nodes]);
 
   return <Context.Provider value={{
     port, sdk, model, layout, entries: byId, prefs, setPrefs, t, issues,
-    mobile, nodes, menu, dragging,
+    mobile, nodes, parking, menu, dragging,
   }}>
+    <div hidden inert ref={parking} data-rb-parking="" />
     {show.right && right && surface(<Panel region="right" />, right, 'right')}
     {show.bottom && bottom && surface(<Panel region="bottom" />, bottom, 'bottom')}
     {port.overlay && surface(<>

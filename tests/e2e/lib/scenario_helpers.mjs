@@ -107,12 +107,13 @@ export async function provisionTenantActors(host, superadminAuth, { tenantId, te
 // Test fixtures use private ephemeral profiles. Raw development fixtures require
 // explicit consent on Desktop. Never switch Cloud into a development profile.
 export async function installLocalPluginAndWait(host, specPath, {
-  auth, allowIncompatible = false, acceptRisk = host.profile === 'desktop', timeoutMs,
+  auth, allowIncompatible = false, acceptRisk = host.profile === 'desktop', timeoutMs, notificationApproval,
 } = {}) {
   const task = await host.json('POST', '/api/v1/plugins/install', {
     auth,
     json: {
       spec: specPath,
+      ...(notificationApproval && {allow_notifications:true, expected_sha256:notificationApproval}),
       allow_incompatible: allowIncompatible,
       accept_risk: acceptRisk,
       risk_reason: acceptRisk ? 'Local E2E fixture in a disposable profile' : null,

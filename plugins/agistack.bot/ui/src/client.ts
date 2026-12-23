@@ -256,6 +256,10 @@ export function useBotClient(sdk: PluginUiSdk) {
         }
       } catch (e) {
         if (abort.signal.aborted || !mounted.current) return;
+        if ((e as {failure?:FailureInfo})?.failure?.code === 'STREAM_IN_USE') {
+          poll();
+          return;
+        }
         streamController.current = null;
         const status = statusOf(e);
         if (!receivedFrame && status !== 401 && status !== 403) {
@@ -291,7 +295,8 @@ export function useBotClient(sdk: PluginUiSdk) {
       const delay = executing(current.current) ? 800 : 3000;
       timer.current = setTimeout(() => void refreshRef.current(), delay);
     };
-    if (navigator.locks) {
+    // Opaque frames delegate the mutex to the host's authenticated SSE bridge.
+    if (window.origin !== 'null' && navigator.locks) {
       void navigator.locks.request('agistack.bot.stream', {ifAvailable: true}, lock =>
         lock ? open() : poll()
       ).catch(poll);

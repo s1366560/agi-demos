@@ -244,19 +244,21 @@
   display: inline-flex;
   align-items: center;
   padding: 2px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-control);
-  border: 1px solid var(--border-hairline);
-  margin-right: 4px;
+  border-radius: 10px;
+  background: var(--bg-track);
+  height: 34px;
+  margin: 3px;
 }
 
 .mode-toggle button {
+  flex: 1;
   border: none;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   cursor: pointer;
-  padding: 3px 10px;
-  border-radius: 6px;
+  padding: 0 11px;
+  height: 30px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -265,6 +267,13 @@
 
 .mode-toggle button.active {
   background: var(--bg-elevated-card);
+  color: var(--text-primary);
+  font-weight: 600;
+  cursor: default;
+  box-shadow: var(--shadow-thumb);
+}
+
+.mode-toggle button:hover:enabled {
   color: var(--text-primary);
 }
 

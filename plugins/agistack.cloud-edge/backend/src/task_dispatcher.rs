@@ -15,6 +15,9 @@ use uuid::Uuid;
 
 use crate::device_registry::{now_ms, SharedDeviceRegistry};
 
+mod relay;
+use relay::Action;
+
 pub const TOPIC_TASK_UPDATED: &str = "cloud_edge.task.updated";
 
 const PENDING: &str = "edge.pending.v1";
@@ -231,60 +234,91 @@ impl TaskDispatcher {
             },
         };
 
+        let remote_online = !journal.shared_scheduling()
+            && !self.devices.has_tunnel(principal, &req.device_id, None)
+            && self
+                .devices
+                .has_online_presence(principal, &req.device_id)
+                .await?;
+        let frame = DeviceTunnelFrame::TaskDispatch {
+            task_id: task_id.clone(),
+            idempotency_key: idempotency_key.clone(),
+            prompt: req.prompt,
+            preset_id: req.preset_id,
+            workspace_hint: req.workspace_hint,
+            timeout_ms: req.timeout_ms,
+        };
         // Only the CAS winner may enqueue. An intent left by a crash, even
         // between commit and send, is not evidence that the device did nothing.
         let (saved, won) = self
-            .update(principal, journal, &task_id, |prior| {
-                if let Some(previous) = prior {
-                    if previous.fingerprint != intent.fingerprint
-                        || previous.task.idempotency_key != idempotency_key
-                    {
-                        return Err(RuntimeError::Other("dispatch request conflict".into()));
+            .update(
+                principal,
+                journal,
+                &task_id,
+                Action::Send(&frame),
+                |prior| {
+                    if let Some(previous) = prior {
+                        if previous.fingerprint != intent.fingerprint
+                            || previous.task.idempotency_key != idempotency_key
+                        {
+                            return Err(RuntimeError::Other("dispatch request conflict".into()));
+                        }
+                        return Ok(None);
                     }
-                    return Ok(None);
-                }
-                if !self.devices.has_tunnel(principal, &req.device_id, None) {
-                    return Err(RuntimeError::Other("target device offline".into()));
-                }
-                Ok(Some(intent.clone()))
-            })
+                    if !journal.shared_scheduling()
+                        && !self.devices.has_tunnel(principal, &req.device_id, None)
+                        && !remote_online
+                    {
+                        return Err(RuntimeError::Other("target device offline".into()));
+                    }
+                    Ok(Some(intent.clone()))
+                },
+            )
             .await?;
         if !won {
             return Ok(saved);
         }
+        if journal.shared_scheduling() {
+            return self.wait_for_delivery(principal, journal, saved).await;
+        }
         journal.check(&principal.tenant_id, &principal.user_id)?;
-        // Only a synchronous refusal by the local channel proves no work
-        // reached the device. An accepted frame remains open until its
-        // authenticated receipt arrives, including after a broken socket.
         let enqueued = self
             .devices
-            .send_to_device(
-                principal,
-                &req.device_id,
-                None,
-                DeviceTunnelFrame::TaskDispatch {
-                    task_id: task_id.clone(),
-                    idempotency_key,
-                    prompt: req.prompt,
-                    preset_id: req.preset_id,
-                    workspace_hint: req.workspace_hint,
-                    timeout_ms: req.timeout_ms,
-                },
-            )
+            .send_to_device(principal, &req.device_id, None, frame)
+            .await
             .is_ok();
-        self.update(principal, journal, &task_id, |prior| {
-            let mut current = prior.cloned().ok_or_else(missing)?;
-            if current.task.status != DispatchedTaskStatus::Queued {
-                return Ok(None);
-            }
-            if enqueued {
-                current.task.status = DispatchedTaskStatus::Dispatched;
-            } else {
-                current.task.status = DispatchedTaskStatus::Failed;
-                current.task.error = Some("DEVICE_NOT_ENQUEUED".into());
-            }
-            Ok(Some(current))
-        })
+        self.mark_enqueued(principal, journal, saved, enqueued)
+            .await
+    }
+
+    // A synchronous channel refusal proves non-delivery. A lost socket
+    // after enqueue must remain open for authenticated receipt recovery.
+    async fn mark_enqueued(
+        &self,
+        principal: &PrincipalContext,
+        journal: &ScopedJournal,
+        saved: DispatchedTaskDto,
+        enqueued: bool,
+    ) -> RuntimeResult<DispatchedTaskDto> {
+        self.update(
+            principal,
+            journal,
+            &saved.task_id,
+            Action::Enqueued,
+            |prior| {
+                let mut current = prior.cloned().ok_or_else(missing)?;
+                if current.task.status != DispatchedTaskStatus::Queued {
+                    return Ok(None);
+                }
+                if enqueued {
+                    current.task.status = DispatchedTaskStatus::Dispatched;
+                } else {
+                    current.task.status = DispatchedTaskStatus::Failed;
+                    current.task.error = Some("DEVICE_NOT_ENQUEUED".into());
+                }
+                Ok(Some(current))
+            },
+        )
         .await
         .map(|(task, _)| task)
         .or_else(|err| {
@@ -306,6 +340,7 @@ impl TaskDispatcher {
         p: &PrincipalContext,
         journal: &ScopedJournal,
         id: &str,
+        action: Action<'_>,
         next: impl Fn(Option<&Receipt>) -> RuntimeResult<Option<Receipt>>,
     ) -> RuntimeResult<(DispatchedTaskDto, bool)> {
         for _ in 0..16 {
@@ -343,11 +378,25 @@ impl TaskDispatcher {
                     body: "{}".into(),
                 });
             }
+            if journal.shared_scheduling()
+                && !relay::stage(p, journal, &current.task, action, &mut batch).await?
+            {
+                return Ok((prior.ok_or_else(missing)?.task, false));
+            }
             if journal
                 .compare_and_append(&p.tenant_id, &p.user_id, batch)
                 .await?
             {
-                if current.task.status != DispatchedTaskStatus::Queued {
+                if journal.shared_scheduling() && matches!(action, Action::Send(_)) {
+                    // Only the WebSocket drains commands, so an HTTP fast path
+                    // cannot deliver a cancellation ahead of its dispatch.
+                    if let Some(wake) =
+                        self.devices
+                            .tunnel_waker(p, &current.task.target_device_id, None)
+                    {
+                        wake.notify_one();
+                    }
+                } else if current.task.status != DispatchedTaskStatus::Queued {
                     self.publish_task_updated(p, &current.task).await;
                 }
                 return Ok((current.task, true));
@@ -383,14 +432,16 @@ impl TaskDispatcher {
             if row.item != device || !valid_task_id(&row.channel) {
                 return Err(invalid());
             }
-            self.devices.send_to_device(
-                p,
-                device,
-                Some(connection),
-                DeviceTunnelFrame::TaskReceiptQuery {
-                    task_id: row.channel.clone(),
-                },
-            )?;
+            self.devices
+                .send_to_device(
+                    p,
+                    device,
+                    Some(connection),
+                    DeviceTunnelFrame::TaskReceiptQuery {
+                        task_id: row.channel.clone(),
+                    },
+                )
+                .await?;
             cursor = row.seq;
         }
         Ok(if rows.len() == 32 { cursor } else { 0 })
@@ -412,7 +463,7 @@ impl TaskDispatcher {
         else {
             return Ok(());
         };
-        self.update(p, journal, task_id, |prior| {
+        self.update(p, journal, task_id, Action::Receipt(connection), |prior| {
             let mut current = prior.cloned().ok_or_else(missing)?;
             let t = &mut current.task;
             if t.target_device_id != device
@@ -554,6 +605,24 @@ impl TaskDispatcher {
         journal: &ScopedJournal,
         task_id: &str,
     ) -> RuntimeResult<DispatchedTaskDto> {
+        if journal.shared_scheduling() {
+            let cancel = DeviceTunnelFrame::TaskCancel {
+                task_id: task_id.into(),
+            };
+            return self
+                .update(
+                    principal,
+                    journal,
+                    task_id,
+                    Action::Send(&cancel),
+                    |prior| {
+                        let current = prior.ok_or_else(missing)?;
+                        Ok((!terminal(&current.task.status)).then(|| current.clone()))
+                    },
+                )
+                .await
+                .map(|(task, _)| task);
+        }
         let target = self
             .get_task(principal, journal, task_id)
             .await?
@@ -564,14 +633,16 @@ impl TaskDispatcher {
                 | DispatchedTaskStatus::Cancelled
                 | DispatchedTaskStatus::Failed
         ) {
-            self.devices.send_to_device(
-                principal,
-                &target.target_device_id,
-                None,
-                DeviceTunnelFrame::TaskCancel {
-                    task_id: task_id.to_string(),
-                },
-            )?;
+            self.devices
+                .send_to_device(
+                    principal,
+                    &target.target_device_id,
+                    None,
+                    DeviceTunnelFrame::TaskCancel {
+                        task_id: task_id.to_string(),
+                    },
+                )
+                .await?;
         }
         // The remote terminal frame, not a successful enqueue, confirms cancellation.
         Ok(target)
@@ -684,51 +755,4 @@ impl TaskDispatcher {
 pub(crate) type SharedTaskDispatcher = Arc<TaskDispatcher>;
 
 #[cfg(test)]
-mod wire_frame_tests {
-    use super::*;
-
-    #[test]
-    fn canonical_projection_and_session_event_trigger_waiting_approval() {
-        let proj = json!({
-            "wire": "projection",
-            "session_id": "remote-s1",
-            "snapshot": {
-                "pending_hitl_calls": ["call_edge_1"],
-                "last_turn_end_reason": "awaiting_human"
-            }
-        });
-        assert!(is_waiting_approval_wire_frame("wire.projection", &proj));
-        assert!(!is_resumed_running_wire_frame("wire.projection", &proj));
-
-        let ev = json!({
-            "wire": "session_event",
-            "session_id": "remote-s1",
-            "event": {
-                "event_type": "turn_end",
-                "payload": {
-                    "type": "turn_end",
-                    "data": { "turn": 1, "reason": "awaiting_human" }
-                }
-            }
-        });
-        assert!(is_waiting_approval_wire_frame("wire.session_event", &ev));
-    }
-
-    #[test]
-    fn cleared_projection_and_stream_frame_resume_running() {
-        let cleared = json!({
-            "wire": "projection",
-            "session_id": "remote-s1",
-            "snapshot": {
-                "pending_hitl_calls": [],
-                "last_turn_end_reason": "completed"
-            }
-        });
-        assert!(!is_waiting_approval_wire_frame("wire.projection", &cleared));
-        assert!(is_resumed_running_wire_frame("wire.projection", &cleared));
-        assert!(is_resumed_running_wire_frame(
-            "wire.stream_frame",
-            &json!({"wire": "stream_frame"})
-        ));
-    }
-}
+mod wire_frame_tests;

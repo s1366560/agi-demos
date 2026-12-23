@@ -114,6 +114,7 @@ struct SseStreamState {
     overflow: Arc<AtomicBool>,
     rx: mpsc::Receiver<EventEnvelope>,
     effects: EffectStack,
+    _sse_guard: crate::metrics::SseConnectionGuard,
 }
 
 impl Drop for SseStreamState {
@@ -343,7 +344,7 @@ pub async fn stream_events(
         caller_tenant.clone()
     };
     let bus_pattern = if ui_only {
-        "host.plugin.*".to_owned()
+        "host.*".to_owned()
     } else if patterns.len() == 1 {
         patterns[0].clone()
     } else {
@@ -363,7 +364,7 @@ pub async fn stream_events(
                 let is_host_lifecycle = env.source_plugin == "host"
                     && matches!(
                         env.topic.as_str(),
-                        "host.plugin.activated" | "host.plugin.deactivated"
+                        "host.plugin.activated" | "host.plugin.deactivated" | "host.ui.changed"
                     );
                 if !is_superadmin
                     && env.tenant_id != tenant
@@ -403,6 +404,7 @@ pub async fn stream_events(
         .or(query.last_event_id.as_deref())
         .and_then(|raw| raw.trim().parse::<u64>().ok());
 
+    let _sse_guard = state.metrics.track_sse_connection();
     let stream_state = SseStreamState {
         state,
         caller: principal,
@@ -412,6 +414,7 @@ pub async fn stream_events(
         overflow,
         rx,
         effects,
+        _sse_guard,
     };
     let connected =
         stream::once(async { Ok::<Event, Infallible>(Event::default().comment("connected")) });

@@ -4,8 +4,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { localeRuntime } from '@/i18n/localeRuntime';
 import { setHostAuthToken } from '@/services/httpBase';
 import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
+import { leaseCoordinator } from '../leaseCoordinator';
 import { recoveryStore } from '../useRecoveryStore';
-import { NotificationButton, NotificationCenter, StorageWarning, TransientFeedback, UnavailableView } from './NotificationCenter';
+import { BackgroundFailure, NotificationButton, NotificationCenter, StorageWarning, TransientFeedback, UnavailableView } from './NotificationCenter';
 import { storageReporter } from './storage';
 import { NotificationStore } from './store';
 
@@ -223,4 +224,67 @@ it('groups one session by title while keeping independent, accessible actions', 
   expect(screen.getAllByText('Review result')).toHaveLength(2);
   fireEvent.click(screen.getByRole('button',{name:/Go.*Step 2/}));
   expect(run).toHaveBeenCalledWith(2);
+});
+
+it('shows workspace reconnection inside the bell without exposing temporary plugin failures', async () => {
+  let finish!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { finish = resolve; })));
+  const remove = leaseCoordinator.register({
+    leaseId:'lease-wake', onRenewed:vi.fn(), onTransientError:vi.fn(),
+  });
+  try {
+    render(<Shell store={new NotificationStore()} status={[row('one')]} />);
+    act(() => leaseCoordinator.triggerWakeRecovery());
+    expect(document.querySelector('.host-banner-strip')).toBeNull();
+    fireEvent.click(screen.getByRole('button', {name:/items need attention/}));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Reconnecting workspace');
+    expect(dialog).not.toHaveTextContent(/unavailable|diagnostics/);
+    await act(async () => {
+      finish(Response.json({ results: [{ lease_id: 'lease-wake', status: 200 }] }));
+    });
+    expect(within(dialog).queryByRole('status')).toBeNull();
+    expect(within(dialog).getByText('1 plugin unavailable')).toBeVisible();
+  } finally {
+    remove();
+    leaseCoordinator.reset();
+  }
+});
+
+it('retries each failed binding and refreshes the assembly only once for missing entries', async () => {
+  const refresh = vi.fn(async () => {});
+  const retry = vi.fn();
+  const status = [row('one',retry), ...['two','three'].map(id => ({...row(id), loaded:undefined, denied:true}))];
+  render(<Shell store={new NotificationStore()} status={status} refresh={refresh} />);
+  fireEvent.click(screen.getByRole('button', {name:/items need attention/}));
+  fireEvent.click(screen.getByText('3 plugins unavailable'));
+  await act(async () => fireEvent.click(screen.getByRole('button', {name:'Retry all'})));
+  expect(retry).toHaveBeenCalledOnce();
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it('keeps a visible plugin install issue inspectable without a redundant dot', () => {
+  const store = new NotificationStore();
+  store.connect('',new AbortController().signal).publishNotice({
+    id:'task', title:'A plugin task failed.', viewId:'host:plugins', inline:true,
+  });
+  render(<Shell store={store} view="host:plugins" />);
+  fireEvent.click(screen.getByRole('button', {name:'Notifications'}));
+  expect(screen.getByRole('dialog')).toHaveTextContent('A plugin task failed.');
+  expect(screen.queryByText('No current issues')).toBeNull();
+});
+
+it('keeps a failed background widget in the bell until its boundary recovers', () => {
+  const store = new NotificationStore();
+  const retry = vi.fn();
+  const { rerender } = render(<Shell store={store}><BackgroundFailure source="one" retry={retry} /></Shell>);
+  expect(document.querySelector('.host-feedback, [role=alert]')).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name:/Notifications, items/}));
+  const dialog = screen.getByRole('dialog');
+  expect(dialog).toHaveTextContent('Panel 1');
+  fireEvent.click(within(dialog).getByRole('button', {name:'Retry'}));
+  expect(retry).toHaveBeenCalledOnce();
+  rerender(<Shell store={store} />);
+  expect(store.read().current).toHaveLength(0);
+  expect(screen.getByRole('button', {name:'Notifications'})).toBeVisible();
 });

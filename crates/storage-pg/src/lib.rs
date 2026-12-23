@@ -3,13 +3,17 @@
 //! projection checkpoints, standalone vector index, and spill reservation coordination.
 
 pub mod checkpoint_store;
+pub mod client_state;
 pub mod cloud_shared;
 pub mod durable_inbox;
+pub mod graph_store;
 pub mod identity_store;
+mod identity_store_keys;
 pub mod journal;
 pub mod memory_store;
 pub mod plugin_documents;
 pub mod scoped_kv;
+pub mod secret_store;
 pub mod session_document;
 pub mod session_store;
 mod session_store_leases;
@@ -27,13 +31,19 @@ use sqlx::PgPool;
 use std::str::FromStr;
 
 pub use checkpoint_store::PgProjectionCheckpointStore;
+pub use client_state::{PgAssetTicketRow, PgAssetTicketStore, PgUiLeaseRow, PgUiLeaseStore};
 pub use cloud_shared::{
     PgAttachmentMetadataStore, PgAuditStore, PgWsTicketStore, StoredPgAttachment, StoredPgAuditRow,
 };
 pub use durable_inbox::{PgDurableInboxStore, StoredPgDurableInboxRow};
-pub use identity_store::{PgApiKeyRow, PgIdentityStore, PgMembershipRow, PgTenantRow, PgUserRow};
+pub use graph_store::PgGraphStore;
+pub use identity_store::{
+    PgApiKeyRow, PgIdentityStore, PgMembershipRow, PgNewApiKey, PgNewDeviceToken, PgTenantRow,
+    PgUserRow, TOKEN_KIND_API_KEY, TOKEN_KIND_DEVICE,
+};
 pub use memory_store::{PgMemoryStore, DEFAULT_MAX_VECTOR_CANDIDATES};
 pub use scoped_kv::PgScopedStorage;
+pub use secret_store::PgSecretStore;
 pub use session_store::{PgSessionLease, PgSessionSearchHit, PgSessionStore};
 pub use spill_reservations::{PgSpillReservation, PgSpillReservationStore, PgSpillReserveOutcome};
 pub use tunnel_broker::{
@@ -78,6 +88,10 @@ pub const INITIAL_SCHEMA_SQL: &str = include_str!("../migrations/0001_initial_sc
 /// Static SQL for migration `0002` (tenant isolation, projection checkpoints, memory vectors).
 pub const MIGRATION_0002_SQL: &str =
     include_str!("../migrations/0002_tenant_isolation_and_checkpoints.sql");
+
+/// Static SQL for migration `0013` (multi-replica identity keys, encrypted secrets, asset tickets, and UI leases).
+pub const MIGRATION_0013_SQL: &str =
+    include_str!("../migrations/0013_cloud_multi_replica_state.sql");
 
 /// Connection handle to the AGI Stack PostgreSQL database.
 #[derive(Clone)]
@@ -178,6 +192,25 @@ impl PgStore {
             .map_err(|e| CoreError::Storage(format!("migrate session visibility: {e}")))
     }
 
+    /// Lightweight connectivity probe (`SELECT 1`) for readiness checks.
+    pub async fn check_health(&self) -> CoreResult<()> {
+        let _: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg health check: {e}")))?;
+        Ok(())
+    }
+
+    /// Fast schema-presence check (`SELECT 1 FROM _sqlx_migrations LIMIT 1`) used when
+    /// serving pods boot with `AGISTACK_SKIP_AUTO_MIGRATE=1`.
+    pub async fn verify_migrations_present(&self) -> CoreResult<()> {
+        let _: i32 = sqlx::query_scalar("SELECT 1 FROM _sqlx_migrations LIMIT 1")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg verify migrations present: {e}")))?;
+        Ok(())
+    }
+
     /// Fixed-tenant session persistence + lease store scoped to `(tenant_id, project_id)`.
     pub fn sessions(&self, tenant_id: &str, project_id: &str) -> PgSessionStore {
         PgSessionStore::new(self.pool.clone(), tenant_id, project_id)
@@ -235,6 +268,26 @@ impl PgStore {
     /// Multi-replica tenant-and-plugin-isolated [`agistack_runtime::ScopedStoragePort`].
     pub fn scoped_storage(&self) -> PgScopedStorage {
         PgScopedStorage::new(self.pool.clone())
+    }
+
+    /// Multi-replica encrypted plugin secret ciphertext store (`plugin_encrypted_secrets`).
+    pub fn secret_store(&self) -> PgSecretStore {
+        PgSecretStore::new(self.pool.clone())
+    }
+
+    /// Multi-tenant PostgreSQL knowledge graph store scoped to `tenant_id`.
+    pub fn graph_store(&self, tenant_id: &str) -> PgGraphStore {
+        PgGraphStore::new(self.pool.clone(), tenant_id)
+    }
+
+    /// Multi-replica browser ES module client asset ticket store (`client_asset_tickets`).
+    pub fn asset_tickets(&self) -> PgAssetTicketStore {
+        PgAssetTicketStore::new(self.pool.clone())
+    }
+
+    /// Multi-replica UI panel/session lease store scoped to `project_id` (`client_ui_leases`).
+    pub fn ui_leases(&self, project_id: &str) -> PgUiLeaseStore {
+        PgUiLeaseStore::new(self.pool.clone(), project_id)
     }
 
     /// Multi-replica PostgreSQL attachment metadata store scoped to `project_id`.

@@ -22,6 +22,8 @@ mod device_registry;
 #[cfg(feature = "in-host")]
 mod plugin;
 #[cfg(feature = "in-host")]
+mod relay;
+#[cfg(feature = "in-host")]
 mod routes;
 #[cfg(feature = "in-host")]
 mod task_dispatcher;
@@ -32,6 +34,8 @@ mod tunnel_server;
 
 #[cfg(feature = "in-host")]
 pub use plugin::{CloudEdgeFactory, CloudEdgePlugin};
+#[cfg(feature = "in-host")]
+pub use relay::{DeviceTunnelRelayPort, RelayedTunnelFrame};
 
 #[cfg(all(target_arch = "wasm32", not(feature = "in-host")))]
 mod guest;

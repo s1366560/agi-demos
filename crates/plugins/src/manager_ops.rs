@@ -180,7 +180,7 @@ impl PluginManager {
             .inspect_entries(dir, &manifest, !trust.portable && remote.is_none())
             .await;
         package_step(|| {
-            let version = self.manifest_for(&manifest.id).map(|m| m.version);
+            let version = self.update_manifest(&manifest.id).map(|m| m.version);
             let readme = installed
                 .map(|old| old.readme.clone())
                 .unwrap_or_else(|| read_package_readme(dir));
@@ -215,7 +215,7 @@ impl PluginManager {
         installed_version: Option<String>,
     ) -> PluginInspectResult {
         let (added_permissions, removed_permissions) = if installed {
-            if let Some(current) = self.manifest_for(&manifest.id) {
+            if let Some(current) = self.update_manifest(&manifest.id) {
                 let cur_set: std::collections::BTreeSet<&str> = current
                     .permissions
                     .required
@@ -263,6 +263,7 @@ impl PluginManager {
             provides: manifest.provides.clone(),
             dependencies: manifest.required_dependency_targets(),
             permissions_required: manifest.permissions.required.clone(),
+            permissions_optional: manifest.permissions.optional.clone(),
             declared_permissions: manifest.permissions.declares.clone(),
             declared_tools: manifest
                 .runtime
@@ -290,7 +291,7 @@ impl PluginManager {
     }
 
     pub async fn search_market(&self, query: &MarketSearchQuery) -> MarketSearchResponse {
-        let installed: BTreeMap<String, String> = self
+        let mut installed: BTreeMap<String, String> = self
             .packages
             .read()
             .map(|g| {
@@ -299,6 +300,25 @@ impl PluginManager {
                     .collect()
             })
             .unwrap_or_default();
+        let skipped: Vec<_> = self
+            .ledger
+            .read()
+            .map(|ledger| {
+                ledger
+                    .packages
+                    .keys()
+                    .filter(|id| !installed.contains_key(*id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        package_step(|| {
+            for id in skipped {
+                if let Some((old, _)) = self.skipped_guest(&id) {
+                    installed.insert(id, old.version);
+                }
+            }
+        });
         let compat = self
             .compatibility
             .read()
@@ -399,7 +419,7 @@ impl PluginManager {
     pub async fn check_updates(
         &self,
         force_refresh: bool,
-    ) -> Vec<crate::fiber_bridge::PluginUpdateCandidate> {
+    ) -> Result<Vec<crate::fiber_bridge::PluginUpdateCandidate>, String> {
         let resp = self
             .search_market(&MarketSearchQuery {
                 installed_only: true,
@@ -494,7 +514,14 @@ impl PluginManager {
                 available_versions: item.versions.into_iter().map(|v| v.version).collect(),
             });
         }
-        out
+        // Keep updates supplied by healthy indexes, but never report an
+        // incomplete empty result as confirmation that everything is current.
+        if out.is_empty() {
+            if let Some(warning) = resp.warnings.into_iter().next() {
+                return Err(warning);
+            }
+        }
+        Ok(out)
     }
 
     pub fn list_exemptions(&self) -> Vec<CompatibilityExemption> {
@@ -624,11 +651,13 @@ impl PluginManager {
                     message: "embedded curated catalog ready".into(),
                 }),
                 MarketIndexKind::DshV1 | MarketIndexKind::DshHubApi => {
-                    let policy = agistack_net_guard::NetGuardPolicy::global()
-                        .with_timeout(std::time::Duration::from_secs(4))
-                        .with_connect_timeout(std::time::Duration::from_secs(4))
-                        .with_max_response_bytes(64 * 1024)
-                        .with_user_agent(format!("agistack-plugins/{}", env!("CARGO_PKG_VERSION")));
+                    let policy = agistack_net_guard::NetGuardPolicy::global_for(
+                        agistack_net_guard::NetworkPurpose::Market,
+                    )
+                    .with_timeout(std::time::Duration::from_secs(4))
+                    .with_connect_timeout(std::time::Duration::from_secs(4))
+                    .with_max_response_bytes(64 * 1024)
+                    .with_user_agent(format!("agistack-plugins/{}", env!("CARGO_PKG_VERSION")));
                     let guard = agistack_net_guard::ValidatedHttpClient::new(policy);
                     let (ok, message) = match guard.prepare_url(&idx.url).await {
                         Ok((client, url)) => match client.get(url).send().await {
@@ -636,9 +665,9 @@ impl PluginManager {
                                 (true, format!("HTTP {}", resp.status().as_u16()))
                             }
                             Ok(resp) => (false, format!("HTTP {}", resp.status().as_u16())),
-                            Err(err) => (false, format!("unreachable: {err}")),
+                            Err(_) => (false, crate::market::errors::unavailable(&idx.url)),
                         },
-                        Err(err) => (false, err.to_string()),
+                        Err(err) => (false, crate::market::errors::guard(&idx.url, err)),
                     };
                     index_checks.push(IndexHealthCheck {
                         id: idx.id,

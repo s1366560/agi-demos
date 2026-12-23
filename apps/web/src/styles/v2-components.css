@@ -147,15 +147,6 @@
   line-height: 1.25;
 }
 
-.workspace-attention-btn {
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
-}
-
-.workspace-attention-btn:hover {
-  border-color: var(--accent-border);
-}
-
 @container workspace (max-width: 720px) {
   .workspace-status-bar [data-testid='workspace-execution-target'] {
     display: none;

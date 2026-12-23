@@ -156,6 +156,7 @@ async fn boot_packaged_profile_inner(
             harness.session_project_id().to_owned(),
         )),
         schedule_persistence: Arc::new(SqliteScheduleAdapter(sqlite.schedules())),
+        tunnel_relay: None,
         default_provider: "local".to_string(),
         default_model: "echo".to_string(),
         default_base_url: String::new(),

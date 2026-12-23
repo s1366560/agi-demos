@@ -1,15 +1,60 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { PluginNotice } from '@agistack/plugin-ui-sdk';
 import { createPluginUiSdk, disposePluginUiSdk } from '../PluginUiSdk';
 import { NotificationStore, isLocal } from './store';
 
+function permitted() {
+  const store = new NotificationStore();
+  const policy = { granted:true, types:['notice'], reasons:[], actions:['open_record'] };
+  store.configure({ active_plugins:['one','two'], plugin_generations:{one:'a',two:'a'},
+    notification_policies:{one:policy,two:policy}, views:[],commands:[],slots:[],settings_sections:[] }, () => true);
+  return store;
+}
+
 describe('scoped notifications', () => {
+  it('rejects malformed JS plugin updates and withdrawals without replacing a live issue', () => {
+    const store = permitted();
+    const sdk = createPluginUiSdk('one', { generation:'a', notices: store, navigate: vi.fn(), notify: vi.fn(), getPrincipal: () => null });
+    const valid = { id: 'watch', title: 'Review', viewId: 'one:list' };
+    sdk.ui.publishNotice!(valid);
+    const before = store.read();
+    for (const patch of [
+      { id: '  ' }, { title: '  ' }, { context: 42 }, { detail: [] }, { sessionId: {} }, { viewId: false },
+      { inline: 'true' }, { suppressWhenVisible: 1 }, { action: { label: 'View', run: 'invoke' } },
+      { action: { label: null, run: vi.fn() } },
+    ]) {
+      sdk.ui.publishNotice!({ ...valid, ...patch } as unknown as PluginNotice);
+    }
+    sdk.ui.withdrawNotice!(['watch'] as unknown as string);
+    sdk.ui.withdrawNotice!('watch', 'archive' as 'removed');
+    expect(store.read()).toBe(before);
+  });
+
+  it('keeps placement and origin under host control and binds the action at publication', () => {
+    const store = new NotificationStore();
+    const channel = store.connect('one', new AbortController().signal);
+    const run = vi.fn();
+    const event = { id: 'x', title: 'Review', source: 'other', placement: 'banner', inline: true,
+      viewId: 'one:list', action: { label: 'Details', run } };
+    channel.publishNotice(event);
+    event.action.run = vi.fn();
+    const item = store.read().current[0]!;
+    expect(item.source).toBe('one');
+    expect(item).not.toHaveProperty('placement');
+    expect(isLocal(item, 'one:list', null)).toBe(true);
+    expect(isLocal(item, 'other:list', null)).toBe(false);
+    item.action!.run();
+    expect(run).toHaveBeenCalledOnce();
+    expect(event.action.run).not.toHaveBeenCalled();
+  });
+
   it('derives source from the SDK, isolates instances and retires actions immediately', () => {
-    const notices = new NotificationStore();
-    const opts = { notices, navigate: vi.fn(), notify: vi.fn(), getPrincipal: () => null };
+    const notices = permitted();
+    const opts = { generation:'a', notices, navigate: vi.fn(), notify: vi.fn(), getPrincipal: () => null };
     const one = createPluginUiSdk('one', opts);
     const two = createPluginUiSdk('two', opts);
     const run = vi.fn();
-    const event = { id: 'x', source: 'forged', title: 'Review', action: { label: 'Open', run } };
+    const event = { id: 'x', source: 'forged', title: 'Review', action: { id:'open_record', label: 'Open', run } };
     one.ui.publishNotice!(event);
     const first = notices.read().current[0]!;
     expect(first.source).toBe('one');
@@ -37,14 +82,14 @@ describe('scoped notifications', () => {
   });
 
   it('keeps active issues separate from bounded records and legacy text out of history', () => {
-    const notices = new NotificationStore();
-    const sdk = createPluginUiSdk('one', { notices, navigate: vi.fn(), notify: vi.fn(), getPrincipal: () => null });
+    const notices = permitted();
+    const sdk = createPluginUiSdk('one', { generation:'a', notices, navigate: vi.fn(), notify: vi.fn(), getPrincipal: () => null });
     sdk.ui.publishNotice!({ id: 'x', title: 'Review' });
     sdk.ui.notify('raw diagnostic');
     expect(notices.read().recent).toHaveLength(0);
     for (let n = 0; n < 60; n++) notices.remember('one', 'Restored ' + n);
     notices.remember('one', 'Restored 59');
-    expect(notices.read().current).toHaveLength(1);
+    expect(notices.read().current).toHaveLength(2);
     expect(notices.read().recent).toHaveLength(30);
     expect(notices.read().recent[0]?.title).toBe('Restored 59');
     expect(notices.read().recent[1]?.title).toBe('Restored 58');

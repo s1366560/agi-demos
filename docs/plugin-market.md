@@ -4,6 +4,46 @@
 
 在发布机准备已签名的 `.agipkg` 和源列表。生成器只读取文件或发出 GET 请求，不上传制品，也不运行包内脚本、WASM 或 MCP 进程。将输出目录部署到静态站点即可。运行宿主只需要索引与包的读取权限。
 
+## Cloud 通过可信代理访问市场
+
+Cloud 默认采用严格策略。代理有时将域名解析为 `198.18.0.0/15` 内的合成地址。若无法确认代理来源，请保留严格策略，让域名返回正常公网地址。使用可信代理时，可以选择临时开发开关或保存管理员授权。
+
+### 在本机临时启用
+
+运行 `make dev DEV_MARKET_FAKE_DNS=1`。开发启动器也接受项目 `.env` 中的同名选项，命令行优先。只有绑定回环地址的 Cloud 能接受 `--dev-market-fake-dns`。该开关只对当前进程的官方插件市场生效，不会写进已保存的策略。用 `make dev DEV_MARKET_FAKE_DNS=0` 重启即可关闭。已经保存的管理员授权仍然有效。
+
+| 域名 | 访问用途 |
+| --- | --- |
+| `s1366560.github.io` | 读取索引和签名 |
+| `github.com` | 请求发布的插件包 |
+| `release-assets.githubusercontent.com` | 从重新验证过的 GitHub 下载地址读取包 |
+
+默认拒绝列表与管理员设置的主机规则仍然生效。例外不会开启系统代理、自动重定向或内网访问。宿主仍校验 TLS、签名和包摘要。
+
+### 保存或撤销按用途的例外
+
+1. 宿主管理员进入 **设置 → 网络安全**。从严格模式切换到自定义，保持全局合成 DNS、系统代理和自动重定向关闭。
+2. 在 **按用途授权 Fake-IP** 中点 **添加官方市场域名**。其他源按实际需要填写精确域名，每行一个。每种用途最多 64 个域名，支持 ASCII 域名和 Punycode，不接受 IP、URL、通配符和端口。全局允许列表非空时也必须允许目标域名，禁止列表优先。
+3. 在 **策略实时测试** 中选择插件市场，输入 `https://s1366560.github.io/agi-stack/index.json`。测试仅检查策略和 DNS，不下载插件。切到通用请求可以对照。仅当解析结果全部是合成地址时才需要这项例外。
+4. 保存后重新检查更新。移除相应域名再保存即可撤销。Cloud 的恢复默认操作会回到严格模式，进程级开发开关需要另外关闭。已经建立的 MCP WebSocket 连接在重连时重新检查。
+
+授权按用途隔离。插件市场和 Web Fetch 限 HTTPS 默认端口，MCP 还支持 WSS 默认端口。混合地址响应不享受例外。[模型 API 的授权](model-network.md)由模型设置单独管理。
+
+### 区分下载失败和缺包
+
+| 诊断 | 建议操作 |
+| --- | --- |
+| `MARKET_SYNTHETIC_DNS_DENIED` | 核对报错域名，检查代理解析和该用途的授权 |
+| `MARKET_NETWORK_DENIED` | 检查主机允许列表、禁止列表和地址类型 |
+| `MARKET_DNS_FAILED` | 检查宿主机器的 DNS 服务 |
+| `MARKET_UNAVAILABLE` | 检查网络连通性、服务状态和返回的 HTTP 状态码 |
+
+刷新失败时可能仍然看到缓存中的条目。索引不可用时，空结果无法证明已是最新版本。开发机可以在编译 Host 后运行下列公开市场验收。测试使用临时 Desktop 和 Cloud 配置，需要网络访问。
+
+```sh
+DEV_MARKET_FAKE_DNS=1 node --test --test-name-pattern='^public Cloud Edge and Cloud Sandbox releases$' tests/e2e/plugin_online_catalog.mjs
+```
+
 ## 生成索引
 
 将下方示例保存为 `sources.yaml`，替换示例域名、文件和仓库。相对路径从源列表所在目录解析。只保留 `kind: package` 即可断网构建。此时 `url` 是发布后客户端下载的地址，发布者需要保证该地址提供与 `path` 完全相同的字节。
@@ -28,7 +68,9 @@ agistack-host plugin index-gen --input ./sources.yaml --output ./site/index.json
 
 ### Git Releases
 
-`git` 接受 GitHub、Gitea 或 GitLab 返回的单条 Release 或 Release 数组。为分页数据分别配置各页的 API URL。生成器跳过草稿，识别 `<plugin-id>@1.2.3` 或 `v1.2.3` 标签，从附件或 GitLab 的 `assets.links` 读取以 `.agipkg` 结尾的下载链接。包内版本必须与标签一致，含插件 ID 的标签还会校验 ID。
+`git` 接受 GitHub、Gitea 或 GitLab 返回的单条 Release 或 Release 数组。上例的 GitHub `/releases?per_page=100` 地址会自动翻页，直到某页少于 100 条。若第 10 页仍满，生成器会报错，避免静默遗漏旧版本。其他地址按配置各读取一次，分页时请显式指定各页。
+
+生成器跳过草稿，识别 `<plugin-id>@1.2.3` 或 `v1.2.3` 标签，从附件或 GitLab 的 `assets.links` 读取以 `.agipkg` 结尾的下载链接。每个 Git 来源同时最多下载 4 个包，按来源中的排列顺序逐包解压、验签并核对版本和标签声明的插件 ID。同一版本的相同制品保留首次出现的下载地址。后续副本也必须通过校验，内容冲突会中止生成。其他来源仍逐包读取。
 
 ### OCI
 

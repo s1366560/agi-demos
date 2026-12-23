@@ -1,0 +1,191 @@
+# Production AgiStackCluster example using external managed PostgreSQL (RDS/CloudNativePG),
+# S3-compatible object storage, external CubeSandbox, Ingress (port 8000 only), HPA, PDB,
+# NetworkPolicy, Prometheus ServiceMonitor, and scheduled backups.
+#
+# Pre-create the referenced Secrets in the target namespace before applying:
+#   agistack-prod-auth        (keys: secretKey, vaultMasterKey, bootstrapAdminPassword)
+#   agistack-prod-postgres    (key: databaseUrl)
+#   agistack-prod-s3          (keys: accessKeyId, secretAccessKey)
+#   agistack-prod-backup-s3   (keys: accessKeyId, secretAccessKey)
+#   agistack-prod-llm         (keys: OPENAI_API_KEY, ANTHROPIC_API_KEY, etc.)
+#   agistack-prod-sandbox     (key: apiKey)
+#
+# Apply with:
+#   kubectl apply -n agistack -f deploy/examples/cluster-production.yaml
+apiVersion: agistack.io/v1alpha1
+kind: AgiStackCluster
+metadata:
+  name: agistack-prod
+spec:
+  image:
+    repository: ghcr.io/s1366560/agistack-host
+    tag: "0.2.0"
+    pullPolicy: IfNotPresent
+
+  replicas: 3
+
+  auth:
+    secretKeyRef:
+      name: agistack-prod-auth
+      key: secretKey
+    vaultMasterKeyRef:
+      name: agistack-prod-auth
+      key: vaultMasterKey
+    bootstrapAdmin:
+      email: admin@example.com
+      passwordSecretRef:
+        name: agistack-prod-auth
+        key: bootstrapAdminPassword
+      tenantId: default
+      role: admin
+    corsOrigins:
+      - https://agistack.example.com
+
+  storage:
+    postgres:
+      urlSecretRef:
+        name: agistack-prod-postgres
+        key: databaseUrl
+      projectId: agistack-prod
+      maxConnections: 20
+      leasePoolConnections: 5
+      statementTimeoutMs: 30000
+    s3:
+      bucket: agistack-prod-artifacts
+      region: us-east-1
+      keyPrefix: artifacts
+      forcePathStyle: false
+      ensureBucket: false
+      credentialsSecretRef:
+        name: agistack-prod-s3
+        accessKeyIdKey: accessKeyId
+        secretAccessKeyKey: secretAccessKey
+    # Optional external Neo4j knowledge graph (backed up out of band):
+    # neo4j:
+    #   uri: bolt://neo4j.databases.svc.cluster.local:7687
+    #   user: neo4j
+    #   passwordSecretRef:
+    #     name: agistack-prod-neo4j
+    #     key: password
+
+  llm:
+    envFromSecretRefs:
+      - agistack-prod-llm
+
+  plugins:
+    # For air-gapped clusters, set either seedImage or seedVolumeClaimName:
+    # seedImage: ghcr.io/s1366560/agistack-plugin-seeds:0.2.0
+    skipDefaultPlugins: false
+    disableExternalPlugins: false
+
+  sandbox:
+    mode: CubeSandbox
+    cubeSandbox:
+      apiUrl: https://cubesandbox.internal.example.com
+      domain: sandbox.example.com
+      templateId: agistack-base
+      apiKeySecretRef:
+        name: agistack-prod-sandbox
+        key: apiKey
+      syncSecretsOnBoot: false
+
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 12
+    targetCpuUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 80
+    scaleDownStabilizationSeconds: 300
+
+  upgrade:
+    backupBeforeUpgrade: true
+    runMigrationJob: true
+    progressDeadlineSeconds: 600
+    migrationBackoffLimit: 2
+    autoRollbackOnRolloutFailure: false
+
+  backup:
+    destination:
+      bucket: agistack-prod-backups
+      region: us-east-1
+      prefix: nightly
+      forcePathStyle: false
+      ensureBucket: false
+      credentialsSecretRef:
+        name: agistack-prod-backup-s3
+        accessKeyIdKey: accessKeyId
+        secretAccessKeyKey: secretAccessKey
+    toolsImage: ghcr.io/s1366560/agistack-backup:0.2.0
+    schedule: "0 2 * * *"
+    includeS3Artifacts: true
+    retention:
+      maxBackups: 14
+      maxAgeDays: 30
+
+  ingress:
+    enabled: true
+    className: nginx
+    hosts:
+      - agistack.example.com
+    tls:
+      - hosts:
+          - agistack.example.com
+        secretName: agistack-prod-tls
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+
+  networkPolicy:
+    enabled: true
+    egressMode: RestrictedPublicHttps
+    ingressNamespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: ingress-nginx
+    monitoringNamespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: monitoring
+    extraEgressRules:
+      - to:
+          - ipBlock:
+              cidr: 10.20.0.0/16
+        ports:
+          - protocol: TCP
+            port: 5432
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: sandbox-system
+        ports:
+          - protocol: TCP
+            port: 443
+
+  monitoring:
+    metricsPort: 9090
+    serviceMonitor:
+      enabled: true
+      interval: 30s
+      additionalLabels:
+        release: kube-prometheus-stack
+
+  pod:
+    resources:
+      requests:
+        cpu: 500m
+        memory: 512Mi
+      limits:
+        cpu: "2"
+        memory: 2Gi
+    terminationGracePeriodSeconds: 45
+    preDrainSeconds: 5
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: agistack
+            app.kubernetes.io/instance: agistack-prod
+            app.kubernetes.io/component: host

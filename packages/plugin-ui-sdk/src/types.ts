@@ -103,6 +103,12 @@ export interface PluginUiSdk {
     publishNotice?: (notice: PluginNotice) => void;
     /** Removed issues leave no history. Resolved ones retain text only. */
     withdrawNotice?: (id: string, reason?: 'resolved' | 'removed') => void;
+    /** Handle an explicit open_record gesture for an item read from the declared source. */
+    onPendingNotice?: (open: (id: string, revision: number) => void | Promise<void>) => () => void;
+    /** Invalidate the host's read-only source after a business record changes. */
+    refreshPendingNotices?: () => void;
+    /** Only suppress duplicate badges for these records on the current view and session. */
+    showingPendingNotices?: (ids: readonly string[]) => void;
   };
   readonly auth: {
     getPrincipal: () => PrincipalDto | null;
@@ -112,6 +118,8 @@ export interface PluginUiSdk {
 /** A current issue owned by the publishing SDK. Only provide safe user-facing text.
  * Actions run locally and are discarded when the issue or SDK is retired. */
 export interface PluginNotice {
+  readonly kind?: 'notice' | 'action_required';
+  readonly reason?: string;
   readonly id: string;
   readonly title: string;
   readonly detail?: string;
@@ -122,7 +130,7 @@ export interface PluginNotice {
   readonly suppressWhenVisible?: boolean;
   /** A visible panel already presents the issue in place. Update when the panel is hidden. */
   readonly inline?: boolean;
-  readonly action?: { readonly label: string; readonly run: () => void | Promise<void> };
+  readonly action?: { readonly id?: string; readonly label: string; readonly run: () => void | Promise<void> };
 }
 
 /**

@@ -6,6 +6,7 @@ import { isAllowedPluginAssetUrl } from '@/services/hostApiClient';
 import { validateEventTopicPattern } from '@/services/hostEventStream';
 import { useTheme } from '@/theme/themeRuntime';
 
+import { parsePluginNotice } from './notifications/noticeSchema';
 import type { PluginUiSdk } from '@/host/PluginUiSdk';
 
 interface IframeSdkRequest {
@@ -107,9 +108,12 @@ export function SandboxIframeHost({
     fontSizes: theme.fontSizes,
   };
 
+  const notices = useRef(new Map<string, string>());
   const clearAllSubscriptions = useCallback((invalidateGeneration = true): number => {
     if (invalidateGeneration) {
       bridgeGenerationRef.current += 1;
+      for (const id of notices.current.values()) sdk.ui.withdrawNotice?.(id);
+      notices.current.clear();
     }
     const map = subscriptionsRef.current;
     const cleared = map.size;
@@ -122,7 +126,7 @@ export function SandboxIframeHost({
     }
     map.clear();
     return cleared;
-  }, []);
+  }, [sdk]);
 
   const pushHostContext = useCallback((): void => {
     const win = iframeRef.current?.contentWindow;
@@ -329,6 +333,30 @@ export function SandboxIframeHost({
             } else {
               reply({ result: { unsubscribed: false, subscriptionId: params.subscriptionId } });
             }
+            break;
+          }
+          case 'ui.publishNotice': {
+            const notice = parsePluginNotice(params);
+            if (!notice || notice.action || notice.kind === 'action_required' || notice.id.length > 450) {
+              throw new Error('Invalid embedded notice');
+            }
+            const previous = notices.current.get(notice.id);
+            if (!previous && notices.current.size >= 64) throw new Error('Too many embedded notices');
+            const id = previous ?? crypto.randomUUID() + '/' + notice.id;
+            notices.current.set(notice.id, id);
+            sdk.ui.publishNotice?.({ ...notice, id });
+            reply({ result: { ok: true } });
+            break;
+          }
+          case 'ui.withdrawNotice': {
+            const {id, reason} = params;
+            if (typeof id !== 'string' || (reason !== undefined && reason !== 'resolved' && reason !== 'removed')) {
+              throw new Error('Invalid embedded withdrawal');
+            }
+            const key = notices.current.get(id);
+            notices.current.delete(id);
+            if (key) sdk.ui.withdrawNotice?.(key,reason);
+            reply({ result: { ok: true } });
             break;
           }
           case 'ui.notify': {

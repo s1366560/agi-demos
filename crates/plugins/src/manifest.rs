@@ -324,6 +324,8 @@ fn lift_legacy_v1(v1: LegacyManifestV1) -> Result<PluginManifestV2, String> {
             ..Default::default()
         },
         ui: PluginUiSpec {
+            isolation: None,
+            notifications: None,
             views: Vec::new(),
             slots: ui_slots,
             external_imports: Vec::new(),

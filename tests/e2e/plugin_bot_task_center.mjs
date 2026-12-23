@@ -1,10 +1,11 @@
-// Signed desktop packages and a real isolated renderer. Only the model's
-// structured responses are scripted. Never copy the IPC header out of Electron.
+// Signed desktop packages and a real isolated renderer. The model responses
+// and OS picker result are scripted. Never copy the IPC header out of Electron.
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {existsSync,mkdirSync,realpathSync,writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {delimiter,join} from 'node:path';
+import { botSurfaces, assertGuestBoundary } from './lib/plugin_frames.mjs';
 import test from 'node:test';
 import {assertBinaryExists,REPO_ROOT,waitUntil} from './lib/env.mjs';
 import {startHost} from './lib/host_process.mjs';
@@ -95,11 +96,13 @@ test('Electron Bot task center keeps chat drafts, controls only the selected tas
     });
     page=await shell.firstWindow();
     page.setDefaultTimeout(20000);
-    await page.getByTestId('open-bot-workspace').waitFor();
+    await botSurfaces(page).header.waitFor();
     await page.evaluate(()=>localStorage.setItem('agistack.locale','zh-CN'));
     await page.reload();
-    await page.getByTestId('open-bot-workspace').click();
-    const app=page.locator('.bot-app');
+    const streaming = page.waitForRequest(req=>req.method()==='GET' && new URL(req.url()).pathname===api+'/stream');
+    await botSurfaces(page).header.click();
+    const app=botSurfaces(page).app;
+    await assertGuestBoundary(app);
     const rail=app.locator('.bt-sidebar');
     const button=(scope,name)=>scope.getByRole('button',{name,exact:true});
     const composer=app.locator('.bot-composer textarea');
@@ -120,6 +123,9 @@ test('Electron Bot task center keeps chat drafts, controls only the selected tas
       return (await ack.json()).task_id;
     }
     await button(rail,reviewer).click();
+    const stream = await streaming;
+    assert.equal(stream.headers()['last-event-id'],new URL(stream.url()).searchParams.get('after'));
+    assert.ok(stream.headers()['x-agistack-ui-lease']);
     const completed=await send(review);
     await app.locator('[role=log]').getByText(answer,{exact:true}).waitFor();
     await composer.fill(draft);
@@ -187,6 +193,46 @@ test('Electron Bot task center keeps chat drafts, controls only the selected tas
     assert.equal(await panel.getByText(objective,{exact:true}).count(),0);
     assert.equal((await snapshot()).tasks.find(item=>item.task_id===completed).state,'completed');
     await capture('draft');
+    await composer.focus();
+    await page.keyboard.press(process.platform==='darwin'?'Meta+,':'Control+,');
+    const settings=page.getByTestId('settings-modal');
+    await settings.waitFor();
+    await page.keyboard.press('Escape');
+    await settings.waitFor({state:'hidden'});
+    assert.equal(await composer.inputValue(),draft);
+    await waitUntil(()=>composer.evaluate(el=>el===document.activeElement),{label:'Bot composer focus',timeoutMs:3000});
+
+    // Only the native OS dialog result is substituted. IPC still checks the
+    // main renderer and the plugin must resolve the selection with the Host.
+    await button(rail,author).click();
+    await button(app,'Bot 设置').click();
+    const config=app.getByRole('dialog',{name:'Bot 设置'});
+    await button(config,'工作区与权限').click();
+    await shell.evaluate(({dialog},path)=>{
+      const original=dialog.showOpenDialog;
+      dialog.showOpenDialog=async (...args)=>{
+        dialog.showOpenDialog=original;
+        if(!args.at(-1).properties.includes('openDirectory')) throw Error('Unexpected picker');
+        return {canceled:false,filePaths:[path]};
+      };
+    },projects[1]);
+    const [resolved]=await Promise.all([
+      page.waitForResponse(r=>new URL(r.url()).pathname===api+'/directories' &&
+        new URL(r.url()).searchParams.get('resolve')==='1'),
+      button(config,'选择目录').click(),
+    ]);
+    assert.ok(resolved.ok());
+    await config.locator('output').filter({hasText:projects[1]}).waitFor();
+    await page.keyboard.press('Escape');
+    const unsaved=app.getByRole('dialog',{name:'有未保存的更改'});
+    await button(unsaved,'返回编辑').click();
+    await config.locator('output').filter({hasText:projects[1]}).waitFor();
+    await page.keyboard.press('Escape');
+    await button(unsaved,'放弃更改').click();
+    await config.waitFor({state:'detached'});
+    assert.equal((await snapshot()).bots.find(bot=>bot.name===author).workspace,'.');
+    await button(rail,reviewer).click();
+    assert.equal(await composer.inputValue(),draft);
 
     await button(rail,'新建 Bot、群组或分组').click();
     await rail.getByRole('menuitem',{name:'新建 Bot',exact:true}).click();
@@ -194,7 +240,21 @@ test('Electron Bot task center keeps chat drafts, controls only the selected tas
     await create.getByLabel('名称',{exact:true}).fill(newcomer);
     assert.ok(await create.getByRole('checkbox',{name:'自主执行'}).isChecked());
     await capture('create');
-    await button(create,'新建 Bot').click();
+    const resume=Promise.withResolvers();
+    await page.route(url=>url.pathname===api+'/bots',async route=>{
+      await resume.promise;
+      await route.continue();
+    },{times:1});
+    try {
+      await Promise.all([
+        page.waitForRequest(req=>req.method()==='POST' && new URL(req.url()).pathname===api+'/bots'),
+        button(create,'新建 Bot').click(),
+      ]);
+      await page.keyboard.press('Escape');
+      assert.ok(await create.isVisible());
+      assert.ok(await button(create,'新建 Bot').isDisabled());
+      assert.equal(await unsaved.count(),0);
+    } finally { resume.resolve(); }
     await app.locator('[role=log]').getByText(introduction,{exact:true}).waitFor();
     assert.equal((await snapshot()).bots.find(bot=>bot.name===newcomer).autonomous,true);
 
@@ -228,4 +288,18 @@ test('Electron Bot task center keeps chat drafts, controls only the selected tas
     await button(panel,'查看对话').waitFor();
     assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth));
     await capture('compact');
+    const sent=[];
+    page.on('request',request=>{
+      if(request.method()==='POST' && new URL(request.url()).pathname===api+'/messages') sent.push(request.method());
+    });
+    await page.reload();
+    await botSurfaces(page).header.click();
+    await button(rail,reviewer).click();
+    await waitUntil(async()=>await composer.inputValue()===draft,{label:'restored desktop draft'});
+    await page.locator('dialog.standalone-view .host-panel-tools .host-bell').press('Escape');
+    await app.waitFor({state:'detached'});
+    await botSurfaces(page).header.click();
+    await button(rail,reviewer).click();
+    await waitUntil(async()=>await composer.inputValue()===draft,{label:'draft after closing from host toolbar'});
+    assert.deepEqual(sent,[],'reopening a draft must not send it');
   });

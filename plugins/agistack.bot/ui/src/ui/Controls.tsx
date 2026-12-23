@@ -233,6 +233,7 @@ export function Dialog({
   useEffect(() => {
     if (!open || typeof document === 'undefined') return undefined;
     previousFocusRef.current = document.activeElement as HTMLElement | null;
+    document.dispatchEvent(new Event('bot-modal-change'));
     const target = initialFocusRef?.current ?? getFocusableElements(dialogRef.current)[0] ?? dialogRef.current;
     target?.focus?.({ preventScroll: true });
     return () => {
@@ -240,6 +241,7 @@ export function Dialog({
       const shouldRestore = typeof cfg === 'boolean' ? cfg : cfg.current;
       if (shouldRestore) restoreElementFocus(previousFocusRef.current);
       previousFocusRef.current = null;
+      queueMicrotask(() => document.dispatchEvent(new Event('bot-modal-change')));
     };
   }, [open, initialFocusRef]);
 

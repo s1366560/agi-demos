@@ -70,6 +70,7 @@ pub struct HostKernel {
     sandbox: Arc<RwLock<Option<Arc<dyn ScopedSandboxPort>>>>,
     active_model: Arc<Registry<Option<HostModelBinding>>>,
     active_sandbox_provider: Arc<Registry<Option<HostSandboxProviderBinding>>>,
+    pub(crate) settings_default_overlays: Arc<RwLock<BTreeMap<String, Value>>>,
 }
 
 impl std::fmt::Debug for HostKernel {
@@ -114,6 +115,25 @@ impl HostKernel {
             sandbox: Arc::new(RwLock::new(None)),
             active_model,
             active_sandbox_provider: Default::default(),
+            settings_default_overlays: Arc::new(RwLock::new(BTreeMap::new())),
+        }
+    }
+
+    /// Overlay non-secret default settings for `plugin_id` (used for host env seeding
+    /// before plugin installation/activation without modifying plugin manifests).
+    pub fn set_plugin_default_settings_overlay(
+        &self,
+        plugin_id: impl Into<String>,
+        overlay: Value,
+    ) {
+        if !overlay.is_object() {
+            return;
+        }
+        if let Ok(mut guard) = self.settings_default_overlays.write() {
+            let entry = guard
+                .entry(plugin_id.into())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            crate::merge_json_overlay(entry, &overlay);
         }
     }
 
@@ -567,6 +587,18 @@ impl HostKernel {
             principal.tenant_id = "*".into();
         }
         principal
+    }
+
+    /// Signal a projection-only change without announcing a fictitious remount.
+    /// Lifecycle delivery preserves the host scope even inside a management turn.
+    pub async fn notify_ui_changed(&self) {
+        let event = EventEnvelope::new(
+            "host.ui.changed",
+            "host",
+            &self.lifecycle_principal(),
+            json!({}),
+        );
+        self.events.publish_lifecycle(&self.scope, event).await;
     }
 
     /// Unload a plugin honoring pure dependency-graph integrity (zero privileged plugins).

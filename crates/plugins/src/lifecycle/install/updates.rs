@@ -22,15 +22,36 @@ impl PluginManager {
         session_document_migration: Option<String>,
         ui_module_migration: Option<String>,
     ) -> Result<PluginTaskSnapshot, String> {
+        self.enqueue_update_with_notifications(
+            plugin_id,
+            update_req,
+            session_document_migration,
+            ui_module_migration,
+            None,
+        )
+    }
+
+    pub fn enqueue_update_with_notifications(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        update_req: PluginUpdateRequest,
+        session_document_migration: Option<String>,
+        ui_module_migration: Option<String>,
+        allow_notifications: Option<bool>,
+    ) -> Result<PluginTaskSnapshot, String> {
         session_approval::validate(
             &session_document_migration,
             &ui_module_migration,
             &update_req.expected_sha256,
         )?;
+        let notification_revision =
+            self.notification_revision(allow_notifications, &update_req.expected_sha256)?;
         self.queue_update(
             plugin_id,
             update_req,
             UpdateExecutionOptions {
+                notification_revision,
+                allow_notifications,
                 session_document_migration,
                 ui_module_migration,
                 ..Default::default()
@@ -63,6 +84,7 @@ impl PluginManager {
             .read()
             .ok()
             .is_some_and(|g| g.contains_key(&pid))
+            && !(options.approval.is_some() && self.skipped_guest(&pid).is_some())
         {
             return Err(format!("plugin '{pid}' is not a disk-installed package"));
         }
@@ -134,7 +156,7 @@ impl PluginManager {
         self: &Arc<Self>,
         plugin_ids: Option<Vec<String>>,
     ) -> Result<Vec<PluginTaskSnapshot>, String> {
-        let candidates = self.check_updates(false).await;
+        let candidates = self.check_updates(false).await?;
         let filter: Option<std::collections::BTreeSet<String>> =
             plugin_ids.map(|ids| ids.into_iter().map(|s| s.trim().to_owned()).collect());
         let mut tasks = Vec::new();
@@ -144,15 +166,16 @@ impl PluginManager {
                     continue;
                 }
             }
-            let task = self.enqueue_update_with_request(
+            let task = self.prepare_update(
                 &cand.plugin_id,
                 PluginUpdateRequest {
                     target_version: Some(cand.latest_version),
                     ..PluginUpdateRequest::default()
                 },
+                UpdateExecutionOptions::default(),
             )?;
             tasks.push(task);
         }
-        Ok(tasks)
+        self.tasks.enqueue_batch(tasks)
     }
 }

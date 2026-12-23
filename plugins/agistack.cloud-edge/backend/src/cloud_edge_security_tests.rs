@@ -180,7 +180,7 @@ async fn desktop_binding_persists_across_shutdown_and_auto_restores_while_discon
 
     let client1 = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap());
     client1.set_test_net_policy(Some(loopback_test_policy()));
-    client1.init_identity().await;
+    client1.init_identity().await.unwrap();
     client1
         .connect(
             &PrincipalContext::local_desktop(),
@@ -214,7 +214,18 @@ async fn desktop_binding_persists_across_shutdown_and_auto_restores_while_discon
     // Brand-new client instance simulates Desktop restart -> restore_binding auto-reconnects!
     let client2 = Arc::new(CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap());
     client2.set_test_net_policy(Some(loopback_test_policy()));
-    client2.init_identity().await;
+    // Simulate a signed installation that persisted only its binding.
+    host.storage_delete("default", STORAGE_DEVICE_ID)
+        .await
+        .unwrap();
+    client2.init_identity().await.unwrap();
+    assert_eq!(client2.device_id(), client1.device_id());
+    assert_eq!(
+        host.storage_get("default", STORAGE_DEVICE_ID)
+            .await
+            .unwrap(),
+        Some(json!(client1.device_id()))
+    );
     client2.restore_binding().await;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
@@ -247,6 +258,56 @@ async fn desktop_binding_persists_across_shutdown_and_auto_restores_while_discon
     assert_eq!(client3.status().tunnel_state, "disconnected");
     assert!(client3.status().cloud_url.is_empty());
 
+    kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn invalid_identity_or_another_account_cannot_generate_a_replacement_device() {
+    use crate::binding_store::STORAGE_CLOUD_BINDING;
+    let kernel = HostKernel::new("desktop");
+    let probe = Arc::new(CaptureHost::default());
+    kernel
+        .mount_plugin(probe.clone(), None, None)
+        .await
+        .unwrap();
+    let host = probe.0.get().unwrap();
+    let client = CloudEdgeClient::new(host.clone(), "desktop".into()).unwrap();
+    let url = "https://cloud.example.test";
+    let device = "dev-123456789abc";
+    for scope in [
+        json!([url, null, "another", "user", device]),
+        json!([url, null, "tenant", "another", device]),
+        json!(["https://other.example.test", null, "tenant", "user", device]),
+        json!([url, null, "tenant", "user", "web-browser"]),
+        json!([url, null, "tenant", "user"]),
+    ] {
+        let metadata = json!({
+            "cloud_url":url, "device_name":"test", "tenant_id":"tenant", "user_id":"user",
+            "owner_tenant_id":"default", "owner_user_id":"local", "scope":scope.to_string(),
+        });
+        host.storage_set("default", STORAGE_CLOUD_BINDING, metadata)
+            .await
+            .unwrap();
+        assert!(client.init_identity().await.is_err());
+        assert!(host
+            .storage_get("default", STORAGE_DEVICE_ID)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    host.storage_delete("default", STORAGE_CLOUD_BINDING)
+        .await
+        .unwrap();
+    host.storage_set("default", STORAGE_DEVICE_ID, json!(""))
+        .await
+        .unwrap();
+    assert!(client.init_identity().await.is_err());
+    assert_eq!(
+        host.storage_get("default", STORAGE_DEVICE_ID)
+            .await
+            .unwrap(),
+        Some(json!(""))
+    );
     kernel.dispose().await;
 }
 
@@ -535,5 +596,117 @@ async fn cloud_profile_rejects_outbound_connect_and_allows_cross_tenant_status()
         }
     }
 
+    kernel.dispose().await;
+}
+
+#[tokio::test]
+async fn inbound_task_commands_share_the_restricted_tunnel_identity() {
+    use agistack_harness::event_contracts::TOPIC_AGENT_CMD_STEER;
+
+    let kernel = HostKernel::new("desktop");
+    let probe = Arc::new(CaptureHost::default());
+    kernel
+        .mount_plugin(probe.clone(), None, None)
+        .await
+        .unwrap();
+    let host = probe.0.get().unwrap().clone();
+    let client = Arc::new(CloudEdgeClient::new(host, "desktop".into()).unwrap());
+    *client.binding.write().unwrap() = Some(CloudBinding {
+        cloud_url: "https://cloud.example".into(),
+        token: "test-only".into(),
+        user_id: "remote".into(),
+        owner: ("default".into(), "local-owner".into()),
+        owner_role: "owner".into(),
+        owner_permissions: BTreeSet::from(["*".into()]),
+        scope: "scope".into(),
+        user_email: None,
+        tenant_id: None,
+        device_token_key_id: None,
+        auth_required: false,
+    });
+    let effects = agistack_runtime::EffectStack::new();
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let cancelled = Arc::new(tokio::sync::Notify::new());
+    for topic in [
+        TOPIC_AGENT_CMD_SEND,
+        TOPIC_AGENT_CMD_STEER,
+        TOPIC_AGENT_CMD_CANCEL,
+    ] {
+        let events = events.clone();
+        let cancelled = cancelled.clone();
+        kernel
+            .events()
+            .handle(
+                "agistack.agent-runtime",
+                topic,
+                Arc::new(move |env| {
+                    let cancelled = cancelled.clone();
+                    let query = env.payload["query_only"] == true;
+                    events.send((topic, query, env.clone())).unwrap();
+                    Box::pin(async move {
+                        if topic == TOPIC_AGENT_CMD_SEND && !query {
+                            cancelled.notified().await;
+                        } else if topic == TOPIC_AGENT_CMD_CANCEL {
+                            cancelled.notify_one();
+                        }
+                        Ok(json!({
+                            "session_id":env.payload["session_id"],
+                            "operation_id":env.payload["operation_id"],
+                            "status": if query {"running"} else {"cancelled"},
+                        }))
+                    })
+                }),
+                &effects,
+            )
+            .unwrap();
+    }
+    let (tx, mut rx) = mpsc::channel(8);
+    client
+        .start_device_task("scope", "work".into(), "execute".into(), None, tx.clone())
+        .await;
+    assert!(matches!(
+        rx.recv().await,
+        Some(DeviceTunnelFrame::TaskAck { .. })
+    ));
+    let next = |rx: &mut mpsc::UnboundedReceiver<_>| rx.try_recv().unwrap();
+    let send = tokio::time::timeout(Duration::from_secs(3), observed.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    client
+        .handle_incoming_tunnel_frame(
+            DeviceTunnelFrame::TaskSteer {
+                task_id: "work".into(),
+                message: "steer".into(),
+            },
+            tx.clone(),
+            "scope",
+        )
+        .await;
+    client.cancel_device_task("scope", "work", tx).await;
+    let commands = [
+        send,
+        next(&mut observed),
+        next(&mut observed),
+        next(&mut observed),
+    ];
+    assert_eq!(
+        commands
+            .each_ref()
+            .map(|(topic, query, _)| (*topic, *query)),
+        [
+            (TOPIC_AGENT_CMD_SEND, false),
+            (TOPIC_AGENT_CMD_STEER, false),
+            (TOPIC_AGENT_CMD_SEND, true),
+            (TOPIC_AGENT_CMD_CANCEL, false)
+        ]
+    );
+    for (_, _, event) in commands {
+        assert_eq!(event.caller_auth_method, "device_tunnel");
+        assert_eq!(event.caller_role, "member");
+        assert!(!event.caller_superadmin);
+        assert_eq!(event.tenant_id, "default");
+        assert_eq!(event.user_id, "local-owner");
+    }
     kernel.dispose().await;
 }

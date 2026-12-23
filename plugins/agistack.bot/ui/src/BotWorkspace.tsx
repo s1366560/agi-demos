@@ -51,21 +51,22 @@ import type { ClientPluginViewProps } from '@agistack/plugin-ui-sdk';
 type Editor = BotDefinition | BotRoom;
 
 type WorkspaceProps = {
+  visible?:boolean;
   pickWorkspace?: () => Promise<string | null>;
   sdk: ClientPluginViewProps['sdk'];
   host: Pick<ClientPluginViewProps['host'], 'onCloseView'> & Partial<Pick<ClientPluginViewProps['host'], 'onOpenSettings' | 'notificationButton'>>;
 };
 
-export default function BotWorkspace({ sdk, host, pickWorkspace }: WorkspaceProps) {
+export default function BotWorkspace({ sdk, host, pickWorkspace, visible }: WorkspaceProps) {
   const owner = sdk.auth.getPrincipal();
   return <FolderPicker.Provider value={pickWorkspace}>
     <BotSettings.Provider value={host.onOpenSettings}>
-      <Workspace key={JSON.stringify([sdk.pluginId, owner?.tenant_id, owner?.project_id, owner?.user_id])} sdk={sdk} host={host} />
+      <Workspace visible={visible} key={JSON.stringify([sdk.pluginId, owner?.tenant_id, owner?.project_id, owner?.user_id])} sdk={sdk} host={host} />
     </BotSettings.Provider>
   </FolderPicker.Provider>;
 }
 
-function Workspace({ sdk, host }: WorkspaceProps) {
+function Workspace({ sdk, host, visible = true }: WorkspaceProps) {
   const { bt } = useBotI18n();
   const client = useBotClient(sdk);
   const { data, control, notices } = client;
@@ -341,8 +342,8 @@ function Workspace({ sdk, host }: WorkspaceProps) {
   };
   useLayoutEffect(() => notices.mount(notice => target.current(notice)), [notices]);
   useEffect(() => {
-    notices.visible(center || editor || consoleTab || paletteOpen || exchangeTarget ? '' : key);
-  }, [notices, key, center, editor, consoleTab, paletteOpen, exchangeTarget]);
+    notices.visible(!visible || center || editor || consoleTab || paletteOpen || exchangeTarget ? '' : key);
+  }, [notices, key, center, editor, consoleTab, paletteOpen, exchangeTarget, visible]);
   useEffect(() => {
     if (client.offline) notices.sync(true, ['auth', 'permission'].includes(client.offline));
     else if (data) {
@@ -351,11 +352,11 @@ function Workspace({ sdk, host }: WorkspaceProps) {
     }
   }, [notices, data, client.offline]);
   useEffect(() => {
-    if (editor || consoleTab || paletteOpen) return;
+    if (!visible || editor || consoleTab || paletteOpen) return;
     const shown = center ? data?.tasks.find(task => task.task_id === centerDetail)
       : guide && tasks.find(task => task.task_id === detail);
     if (shown) notices.viewed(shown.conversation_id, shown.task_id);
-  }, [notices, editor, consoleTab, paletteOpen, center, centerDetail, data, guide, detail, tasks]);
+  }, [notices, visible, editor, consoleTab, paletteOpen, center, centerDetail, data, guide, detail, tasks]);
 
   function reply(task: BotTask) {
     if (center) {
@@ -600,7 +601,7 @@ function Workspace({ sdk, host }: WorkspaceProps) {
         : <Conversation key={key} conversation={key} bot={bot} data={data} client={client}
             tasks={tasks} messages={messages} room={room} authorized={authorized} mentions={mentions}
             connections={openConnections} edit={() => edit(room ?? bot)}
-            inspect={inspect} reply={reply} input={input} outbox={outbox} foreground={!editor && !consoleTab && !paletteOpen && !memoryOpen && !(narrow && guide)}
+            inspect={inspect} reply={reply} input={input} outbox={outbox} foreground={visible && !editor && !consoleTab && !paletteOpen && !memoryOpen && !(narrow && guide)}
             exchangeTarget={exchangeTarget} exchange={exchange} select={select} settings={openContextSettings}
             bookmarks={bookmarks} jump={jump} workspace={openWorkspace}
             workspaceOnce={once?.scope === key ? once.root : undefined} clearOnce={() => setOnce(undefined)}

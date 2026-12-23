@@ -12,7 +12,9 @@ use serde_json::{json, Value};
 use crate::DispatchMode;
 
 mod extensions;
+mod notifications;
 pub use extensions::*;
+pub use notifications::*;
 mod settings;
 mod ui;
 
@@ -709,6 +711,7 @@ impl PluginManifestV2 {
         }
         extensions::validate_projections(&self.projections)?;
         self.settings.validate_ui()?;
+        self.validate_notifications()?;
         for route in &self.routes {
             let method = route.method.to_ascii_uppercase();
             if (method == "WS" && route.response_mode == RouteResponseMode::SseStream)

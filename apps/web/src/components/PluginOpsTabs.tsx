@@ -1,4 +1,6 @@
 import { usePanelRecords, type PanelIssues } from '@/host/notifications/panels';
+import { safeTaskPlugin } from '@/host/notifications/pluginTasks';
+import { marketIssueText } from './marketIssues';
 import { displayText } from '@/host/notifications/displayText';
 import React, { useState } from 'react';
 import { FileSearch, ListChecks, ShieldAlert, XCircle } from 'lucide-react';
@@ -7,6 +9,7 @@ import { PluginInstallReview, type InstallPlugin } from './PluginInstallReview';
 import { compatibilityLabel, pluginKindLabel } from './pluginLabels';
 import type { PendingRestartItemDto } from '@/generated/PendingRestartItemDto';
 import type { PluginInspectDto } from '@/generated/PluginInspectDto';
+import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
 import type { PluginTaskDto } from '@/generated/PluginTaskDto';
 import { useI18n } from '@/i18n/localeRuntime';
 
@@ -15,9 +18,11 @@ export function PluginCustomInstallTab({
   onInstall,
   profile,
   canManageGrants,
+  installedPlugins,
 }: {
   profile?: string;
   canManageGrants?: boolean;
+  installedPlugins?: readonly InstalledPluginDto[];
   onInspect: (spec: string) => Promise<PluginInspectDto | null>;
   onInstall: InstallPlugin;
 }): React.JSX.Element {
@@ -111,6 +116,7 @@ export function PluginCustomInstallTab({
           <PluginInstallReview
             spec={spec.trim()}
             report={preview}
+            installedPlugins={installedPlugins}
             profile={profile}
             canManageGrants={canManageGrants}
             onInstall={onInstall}
@@ -123,16 +129,22 @@ export function PluginCustomInstallTab({
 
 export function PluginTasksTab({
   tasks,
+  profile,
   pendingRestarts,
   onCancelTask, panel,
 }: {
   panel?: ReturnType<PanelIssues['for']>;
+  profile?: string;
   tasks: PluginTaskDto[];
   pendingRestarts: PendingRestartItemDto[];
   onCancelTask: (taskId: string) => Promise<void>;
 }): React.JSX.Element {
   const { t } = useI18n();
   const records = usePanelRecords(panel);
+  // A restart can outlive its original task in the host's bounded history.
+  const extraRestarts = pendingRestarts.filter((item) => item.needs_restart &&
+    !tasks.some(task => task.needs_restart && task.plugin_id === item.plugin_id));
+  const message = (text: string) => marketIssueText(t, text) || displayText(text) || t('notice.pluginIssue');
   const taskLabel = (value: string): string => {
     const key = `plugin.ops.task.${value}`;
     const label = t(key);
@@ -141,25 +153,7 @@ export function PluginTasksTab({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {pendingRestarts.length > 0 && (
-        <div className="card" data-testid="pending-restarts-banner">
-          <div className="card-title">
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <ShieldAlert size={14} />
-              {t('plugin.ops.pending', { count: pendingRestarts.length })}
-            </span>
-          </div>
-          {pendingRestarts.map((item) => (
-            <div key={item.plugin_id} style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              <strong>{item.plugin_id}</strong> · {item.reason === 'package declares a startup profile patch file'
-                ? t('plugin.ops.startupPatch')
-                : item.reason}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {tasks.length === 0 ? (
+      {tasks.length === 0 && !extraRestarts.length ? (
         <div className="card" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
           <ListChecks size={14} /> {t('plugin.ops.empty')}
         </div>
@@ -168,7 +162,7 @@ export function PluginTasksTab({
           <div key={task.id} className="card" data-testid={`plugin-task-${task.id}`}>
             <div className="card-title" style={{ flexWrap: 'wrap' }}>
               <span className="mono" style={{ overflowWrap: 'anywhere' }}>
-                {taskLabel(task.kind)} · {task.plugin_id}
+                {taskLabel(task.kind)} · {safeTaskPlugin(task.plugin_id) ?? t('notice.plugin')}
               </span>
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <span
@@ -214,19 +208,22 @@ export function PluginTasksTab({
             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 6 }}>
               {t('plugin.ops.stage', { stage: taskLabel(task.stage) })}
               {task.needs_restart && <> · {t('plugin.ops.restart')}</>}
-              {!task.needs_restart && task.status === 'done' && <> · {t('plugin.ops.applied')}</>}
-              {task.needs_reload && <> · {t('plugin.ops.reloaded')}</>}
+              {task.status === 'done' && task.needs_reload && <> · {t('plugin.ops.refreshRequested')}</>}
             </div>
             {records.has('task:'+task.id) && <button type="button" className="btn sm ghost"
               onClick={()=>panel?.resolve('task:'+task.id)}>{t('notice.checked')}</button>}
             {task.error?.startsWith('plugin_manager/parallel_slots_busy:') ? (
-              <div role="status">{t('plugin.releaseBusy')}</div>
+              <div role="status">{t(task.error === 'plugin_manager/parallel_slots_busy: workspace layout'
+                ? 'plugin.ops.layoutBusy' : 'plugin.releaseBusy')}</div>
             ) : task.error && <details>
                 <summary className="host-issue">{t('notice.pluginFailure')}</summary>
-                <p>{displayText(task.error) || t('notice.pluginIssue')}</p>
+                <p>{message(task.error)}</p>
               </details>}
             {task.kind === 'update' && task.error === 'parallel release requires additional permissions' && (
               <div>{t('plugin.ops.updatePermissions')}</div>
+            )}
+            {task.status === 'failed' && task.error === 'cannot change session binding contract or stream interface during replacement' && (
+              <div>{t(profile === 'desktop' ? 'plugin.ops.updateDesktop' : 'plugin.ops.updateHost')}</div>
             )}
             {task.kind === 'update' && task.error?.startsWith('parallel mount failed (rolled back):') && (
               <div>{t('plugin.ops.updateRolledBack')}</div>
@@ -244,12 +241,18 @@ export function PluginTasksTab({
                   margin: 0,
                 }}
               >
-                {task.lines.map(line => displayText(line) || t('notice.pluginIssue')).join('\n')}
+                {task.lines.map(message).join('\n')}
               </pre>
             )}
           </div>
         ))
       )}
+      {extraRestarts.map((item) => (
+        <div key={item.plugin_id} className="host-issue" role="status">
+          <ShieldAlert size={14} aria-hidden />
+          {safeTaskPlugin(item.plugin_id) ?? t('notice.plugin')} · {t('notice.pluginRestart')}
+        </div>
+      ))}
     </div>
   );
 }

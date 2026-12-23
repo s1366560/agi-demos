@@ -1,0 +1,9 @@
+[data-chat-slot="turnTail"] > [data-slot="conversation.chat.turnTail"] > iframe.session-plugin-frame {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-subcard);
+}

@@ -1,10 +1,12 @@
 //! UI metadata and assembly for active rows.
 mod assembly;
 mod imports;
+mod lease_backend;
 mod leases;
 mod modules;
 use agistack_runtime::{PluginUiCommandSpec, PluginUiSlotSpec, PluginUiViewSpec, SettingsScope};
 pub use assembly::{PluginAssetResponse, PERM_UI_CLIENT_MODULE};
+pub use lease_backend::{UiLeaseBackend, UiLeaseTxnFn};
 pub(crate) use leases::UiLeases;
 pub use leases::{
     ResolvedUiLeaseTarget, UiLeaseError, UiLeaseOwner, UiLeaseReclaimReport, UiLeaseRequest,
@@ -72,6 +74,13 @@ pub struct UiAssemblySettingsSection {
 /// Authoritative UI assembly payload aggregated by the Host from all active plugins.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct UiAssemblySnapshot {
+    #[serde(default)]
+    pub sandbox_plugins: Vec<String>,
+    #[serde(default)]
+    pub notification_policies: std::collections::BTreeMap<
+        String,
+        (bool, agistack_runtime::manifest::PluginNotificationSpec),
+    >,
     pub active_plugins: Vec<String>,
     pub views: Vec<UiAssemblyView>,
     pub slots: Vec<UiAssemblySlot>,

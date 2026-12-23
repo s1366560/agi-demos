@@ -1,5 +1,5 @@
-//! Interactive embedded PTY terminal manager (`Unix openpty` + broadcast
-//! stream + scrollback buffer) powering the local developer workbench terminal.
+//! Interactive embedded PTY terminal manager (`Unix openpty` / `Windows ConPTY`
+//! + broadcast stream + scrollback buffer) powering the local developer workbench terminal.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -56,24 +56,41 @@ impl TerminalOutput {
     }
 }
 
+#[cfg(windows)]
+mod conpty_windows;
+
 struct TerminalInstance {
     info: RwLock<TerminalSessionInfo>,
     output: Arc<TerminalOutput>,
+    #[cfg(any(unix, windows))]
     writer: Arc<Mutex<std::fs::File>>,
     #[cfg(unix)]
     master_fd: std::os::fd::RawFd,
+    #[cfg(unix)]
     child: Arc<Mutex<std::process::Child>>,
+    #[cfg(windows)]
+    conpty: conpty_windows::WindowsConPty,
 }
 
 impl TerminalInstance {
     fn write_input(&self, data: &[u8]) -> CoreResult<()> {
-        let mut f = self
-            .writer
-            .lock()
-            .map_err(|_| CoreError::Tool("terminal writer lock poisoned".into()))?;
-        f.write_all(data)
-            .and_then(|_| f.flush())
-            .map_err(|e| CoreError::Tool(format!("terminal write failed: {e}")))
+        #[cfg(any(unix, windows))]
+        {
+            let mut f = self
+                .writer
+                .lock()
+                .map_err(|_| CoreError::Tool("terminal writer lock poisoned".into()))?;
+            f.write_all(data)
+                .and_then(|_| f.flush())
+                .map_err(|e| CoreError::Tool(format!("terminal write failed: {e}")))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = data;
+            Err(CoreError::Tool(
+                "interactive terminal is unsupported on this platform".into(),
+            ))
+        }
     }
 
     fn resize(&self, cols: u16, rows: u16) -> CoreResult<()> {
@@ -92,6 +109,10 @@ impl TerminalInstance {
                 libc::ioctl(self.master_fd, libc::TIOCSWINSZ, &ws);
             }
         }
+        #[cfg(windows)]
+        {
+            self.conpty.resize(cols, rows)?;
+        }
         if let Ok(mut guard) = self.info.write() {
             guard.cols = cols;
             guard.rows = rows;
@@ -100,22 +121,30 @@ impl TerminalInstance {
     }
 
     fn kill(&self) {
+        #[cfg(unix)]
         if let Ok(mut child) = self.child.lock() {
             let _ = child.kill();
             let _ = child.wait();
         }
+        #[cfg(windows)]
+        self.conpty.kill();
         if let Ok(mut guard) = self.info.write() {
             guard.alive = false;
         }
     }
 
     fn snapshot_info(&self) -> TerminalSessionInfo {
+        #[cfg(unix)]
         let still_alive = self
             .child
             .lock()
             .ok()
             .and_then(|mut c| c.try_wait().ok())
             .is_some_and(|st| st.is_none());
+        #[cfg(windows)]
+        let still_alive = self.conpty.is_alive();
+        #[cfg(not(any(unix, windows)))]
+        let still_alive = false;
         if let Ok(mut guard) = self.info.write() {
             guard.alive = still_alive;
             guard.clone()
@@ -196,10 +225,7 @@ impl TerminalManager {
     ) -> CoreResult<TerminalSessionInfo> {
         let roots = self.workspace_roots();
         let cwd = resolve_terminal_cwd(&roots, cwd_override)?;
-        let shell = std::env::var("SHELL")
-            .ok()
-            .filter(|s| Path::new(s).is_file())
-            .unwrap_or_else(|| "/bin/bash".to_string());
+        let shell = default_terminal_shell();
         let cols = cols.clamp(20, 400);
         let rows = rows.clamp(5, 160);
 
@@ -287,6 +313,28 @@ fn resolve_terminal_cwd(roots: &[PathBuf], override_dir: Option<&str>) -> CoreRe
 }
 
 #[cfg(unix)]
+fn default_terminal_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| Path::new(s).is_file())
+        .unwrap_or_else(|| "/bin/bash".to_string())
+}
+
+#[cfg(not(unix))]
+fn default_terminal_shell() -> String {
+    std::env::var("COMSPEC")
+        .ok()
+        .filter(|s| Path::new(s).is_file())
+        .unwrap_or_else(|| "cmd.exe".to_string())
+}
+
+fn is_agistack_env_key(key: &std::ffi::OsStr) -> bool {
+    key.to_string_lossy()
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("AGISTACK_"))
+}
+
+#[cfg(unix)]
 fn spawn_pty_instance(
     terminal_id: String,
     cwd: PathBuf,
@@ -340,10 +388,7 @@ fn spawn_pty_instance(
     // host-owned AGISTACK credentials (including the desktop IPC secret).
     cmd.current_dir(&cwd)
         .env_clear()
-        .envs(
-            std::env::vars_os()
-                .filter(|(key, _)| !key.as_encoded_bytes().starts_with(b"AGISTACK_")),
-        )
+        .envs(std::env::vars_os().filter(|(key, _)| !is_agistack_env_key(key)))
         .env("TERM", "xterm-256color")
         .stdin(Stdio::from(slave_in))
         .stdout(Stdio::from(slave_out))
@@ -362,25 +407,16 @@ fn spawn_pty_instance(
         .spawn()
         .map_err(|e| CoreError::Tool(format!("spawn shell '{shell}': {e}")))?;
 
-    let mut reader = master_file
+    let reader = master_file
         .try_clone()
         .map_err(|e| CoreError::Tool(format!("clone pty master reader: {e}")))?;
     let raw_master = master_file.as_raw_fd();
     let output = Arc::new(TerminalOutput::new());
-    let writer = Arc::clone(&output);
-    std::thread::Builder::new()
-        .name(format!("pty-read-{terminal_id}"))
-        .spawn(move || {
-            let mut buf = [0u8; 4096];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => writer.publish(&buf[..n]),
-                    Err(_) => break,
-                }
-            }
-        })
-        .map_err(|e| CoreError::Tool(format!("spawn pty reader thread: {e}")))?;
+    spawn_output_reader(
+        format!("pty-read-{terminal_id}"),
+        reader,
+        Arc::clone(&output),
+    )?;
 
     Ok(TerminalInstance {
         info: RwLock::new(TerminalSessionInfo {
@@ -397,6 +433,158 @@ fn spawn_pty_instance(
         master_fd: raw_master,
         child: Arc::new(Mutex::new(child)),
     })
+}
+
+#[cfg(windows)]
+fn spawn_pty_instance(
+    terminal_id: String,
+    cwd: PathBuf,
+    shell: String,
+    cols: u16,
+    rows: u16,
+) -> CoreResult<TerminalInstance> {
+    let output = Arc::new(TerminalOutput::new());
+    let (writer_file, conpty) = conpty_windows::WindowsConPty::spawn(
+        &terminal_id,
+        &cwd,
+        &shell,
+        cols,
+        rows,
+        Arc::clone(&output),
+    )?;
+    Ok(TerminalInstance {
+        info: RwLock::new(TerminalSessionInfo {
+            terminal_id,
+            cwd: strip_windows_verbatim_prefix(&cwd)
+                .to_string_lossy()
+                .to_string(),
+            shell,
+            cols,
+            rows,
+            created_at_ms: Utc::now().timestamp_millis(),
+            alive: true,
+        }),
+        output,
+        writer: Arc::new(Mutex::new(writer_file)),
+        conpty,
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn spawn_pty_instance(
+    _terminal_id: String,
+    _cwd: PathBuf,
+    _shell: String,
+    _cols: u16,
+    _rows: u16,
+) -> CoreResult<TerminalInstance> {
+    Err(CoreError::Tool(
+        "interactive terminal is unsupported on this platform".into(),
+    ))
+}
+
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(local) = raw.strip_prefix(r"\\?\") {
+        return PathBuf::from(local);
+    }
+    path.to_path_buf()
+}
+
+#[cfg(any(windows, test))]
+fn os_str_to_utf16(value: &std::ffi::OsStr) -> Vec<u16> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        value.encode_wide().collect()
+    }
+    #[cfg(not(windows))]
+    {
+        value.to_string_lossy().encode_utf16().collect()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn build_windows_command_line(shell: &str) -> CoreResult<Vec<u16>> {
+    let trimmed = shell.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(CoreError::Tool(
+            "invalid Windows terminal shell path".into(),
+        ));
+    }
+    let formatted = if trimmed.chars().any(char::is_whitespace)
+        && !(trimmed.starts_with('"') && trimmed.ends_with('"'))
+    {
+        format!("\"{trimmed}\"")
+    } else {
+        trimmed.to_string()
+    };
+    let mut wide: Vec<u16> = formatted.encode_utf16().collect();
+    wide.push(0);
+    Ok(wide)
+}
+
+#[cfg(any(windows, test))]
+fn build_windows_environment_block<I, K, V>(vars: I) -> CoreResult<Vec<u16>>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<std::ffi::OsStr>,
+    V: AsRef<std::ffi::OsStr>,
+{
+    let mut entries: Vec<(String, Vec<u16>, Vec<u16>)> = Vec::new();
+    for (key, val) in vars {
+        let key_os = key.as_ref();
+        let val_os = val.as_ref();
+        if key_os.is_empty() || is_agistack_env_key(key_os) {
+            continue;
+        }
+        let key_w = os_str_to_utf16(key_os);
+        let val_w = os_str_to_utf16(val_os);
+        if key_w.contains(&0) || key_w.contains(&(b'=' as u16)) || val_w.contains(&0) {
+            continue;
+        }
+        entries.push((key_os.to_string_lossy().to_ascii_uppercase(), key_w, val_w));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut block = Vec::new();
+    for (_, key_w, val_w) in entries {
+        block.extend_from_slice(&key_w);
+        block.push(b'=' as u16);
+        block.extend_from_slice(&val_w);
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
+#[cfg(any(unix, windows))]
+fn spawn_output_reader<R: Read + Send + 'static>(
+    thread_name: String,
+    mut reader: R,
+    output: Arc<TerminalOutput>,
+) -> CoreResult<()> {
+    std::thread::Builder::new()
+        .name(thread_name)
+        .spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => output.publish(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| CoreError::Tool(format!("spawn terminal reader thread: {e}")))
 }
 
 #[cfg(test)]
@@ -424,6 +612,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn env_key_scrub_matches_agistack_prefix_case_insensitively() {
+        assert!(is_agistack_env_key(std::ffi::OsStr::new(
+            "AGISTACK_IPC_SECRET"
+        )));
+        assert!(is_agistack_env_key(std::ffi::OsStr::new("agistack_token")));
+        assert!(!is_agistack_env_key(std::ffi::OsStr::new("PATH")));
+        assert!(!is_agistack_env_key(std::ffi::OsStr::new("AGISTACK")));
+    }
+
+    #[test]
+    fn windows_helpers_scrub_env_quote_shell_and_strip_verbatim_prefix() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Users\dev\repo")),
+            PathBuf::from(r"C:\Users\dev\repo")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\repo")),
+            PathBuf::from(r"\\server\share\repo")
+        );
+
+        let cmd = build_windows_command_line(r"C:\Program Files\PowerShell\7\pwsh.exe").unwrap();
+        assert_eq!(
+            String::from_utf16_lossy(&cmd[..cmd.len() - 1]),
+            r#""C:\Program Files\PowerShell\7\pwsh.exe""#
+        );
+        assert_eq!(*cmd.last().unwrap(), 0);
+
+        let block = build_windows_environment_block([
+            ("z_var", "last"),
+            ("AGISTACK_IPC_SECRET", "top-secret"),
+            ("agistack_browser_bridge_token", "also-secret"),
+            ("Alpha", "first"),
+        ])
+        .unwrap();
+        assert!(block.ends_with(&[0, 0]));
+        let decoded: Vec<String> = block[..block.len() - 2]
+            .split(|&u| u == 0)
+            .map(String::from_utf16_lossy)
+            .collect();
+        assert_eq!(decoded, vec!["Alpha=first", "z_var=last"]);
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn unix_pty_spawns_runs_command_and_closes_cleanly() {
         let dir = std::env::temp_dir();

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Check, Copy, WrapText } from 'lucide-react';
 
 import { ToolCard } from '../ToolCard';
+import { useCopyAction } from '../media';
 import { useI18n } from '@agistack/plugin-ui-sdk';
 import { scanTopLevelPartialStrings } from './partialJson';
 
@@ -42,15 +43,7 @@ function computeTruncatedSlice<T>(
 
 export function ToolCopyButton({ text }: { text: string }): React.JSX.Element {
   const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = (): void => {
-    if (text && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).catch(() => {});
-    }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1400);
-  };
+  const {copied,handleCopy}=useCopyAction(text);
 
   return (
     <button type="button" className="tool-mini-btn" onClick={handleCopy}>

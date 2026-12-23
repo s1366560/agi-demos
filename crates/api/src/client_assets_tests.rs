@@ -26,6 +26,11 @@ async fn spa_documents_bind_the_script_policy_to_each_response() {
     std::fs::create_dir_all(&web).unwrap();
     let html = r#"<meta property="csp-nonce" nonce="__AGISTACK_CSP_NONCE__"><script nonce="__AGISTACK_CSP_NONCE__"></script>"#;
     std::fs::write(web.join("index.html"), html).unwrap();
+    std::fs::write(
+        web.join("plugin-frame.html"),
+        format!(r#"<meta name="agistack-plugin-frame" content="1">{html}"#),
+    )
+    .unwrap();
     std::fs::write(web.join("app.js"), "export default 1").unwrap();
     std::fs::write(web.join("other.html"), "<script>init()</script>").unwrap();
     let app = build_router(state, Some(web));
@@ -60,6 +65,15 @@ async fn spa_documents_bind_the_script_policy_to_each_response() {
             .unwrap();
         assert_eq!(body, expected);
     }
+    let guest = fetch(&app, "/plugin-frame.html", "").await;
+    assert_eq!(guest.status(), 200);
+    let policy = guest.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    let directives: Vec<_> = policy.split(';').map(str::trim).collect();
+    assert!(directives.contains(&"sandbox allow-scripts allow-forms"));
+    assert!(directives.contains(&"form-action 'none'"));
+    assert!(directives.contains(&"default-src 'none'"));
     let head = app
         .clone()
         .oneshot(Request::head("/").body(Body::empty()).unwrap())
@@ -502,3 +516,6 @@ async fn ui_commands_are_authorized_per_instance_and_settings_use_the_same_revis
 
 #[path = "client_lease_tests.rs"]
 mod leases;
+
+#[path = "client_replica_tests.rs"]
+mod replica;

@@ -63,6 +63,31 @@ make dev-web
 make dev-desktop
 ```
 
+`make dev` reads Cloud storage, authentication and model settings from the
+checkout's optional `.env`. Exported variables take precedence. With no
+PostgreSQL or S3 settings, it uses loopback SQLite in `.agistack-data`.
+For an isolated SQLite run, use
+`make dev DEV_HOST_ARGS="--data-dir .agistack-data/dev"` and unset exported
+PostgreSQL and S3 settings. Explicit cloud storage errors stop startup.
+
+If a trusted local proxy returns synthetic addresses in `198.18.0.0/15`,
+run `make dev DEV_MARKET_FAKE_DNS=1` or set `DEV_MARKET_FAKE_DNS=1` in
+`.env`. The launcher passes `--dev-market-fake-dns` only for loopback Cloud.
+This process-only exception covers HTTPS requests from the plugin market to
+`s1366560.github.io`, `github.com` and `release-assets.githubusercontent.com`.
+Model, Web Fetch and MCP policies stay independent. Restart with
+`make dev DEV_MARKET_FAKE_DNS=0` to disable the exception. Cloud defaults to
+strict mode and the Host ignores the launcher variable when run directly.
+See [scoped DNS settings and diagnostics](docs/plugin-market.md#cloud-通过可信代理访问市场).
+
+On loopback, a missing or sample `SECRET_KEY` generates a temporary signing
+key at each start. Sign in again after restarting, or configure a private
+random `SECRET_KEY` with at least 32 non-whitespace characters. For an empty
+identity store, set `AGISTACK_BOOTSTRAP_ADMIN_EMAIL` and
+`AGISTACK_BOOTSTRAP_ADMIN_PASSWORD` before starting. Existing accounts are
+preserved. Stop the running host with Ctrl+C before starting another on port
+8000.
+
 ### Browser Bridge and LSP in desktop development
 
 Install and enable MCP, Browser Bridge and LSP in the desktop plugin manager.
@@ -128,10 +153,10 @@ choose a session target, verify remote tasks, and recover after a disconnect.
 ## Plugin development
 
 See the [plugin workspace](plugins/README.md) for package discovery, dependency
-boundaries, and DTO generation. The [upgrade guide](docs/plugin-upgrade/phase-5.md)
-covers all 22 first-party packages, including 18 Wasm modules, 3 MCP programs
-and the declarative workspace layout. It explains which changes require a new
-platform build and how to test a signed upgrade and rollback with work in flight.
+boundaries, and DTO generation. The 24 first-party packages include 22 Wasm
+modules and 2 MCP programs (Browser and LSP). The [upgrade guide](docs/plugin-upgrade/phase-5.md)
+explains which changes require a new platform build and how to test a signed
+upgrade and rollback with work in flight.
 See the [migration plan](docs/plugin-upgrade/migration.md) for the rollout sequence,
 the [original audit](docs/plugin-architecture-audit.md) for the first 21 packages
 and the [architecture design](docs/plugin-architecture-design.md) for the earlier design.

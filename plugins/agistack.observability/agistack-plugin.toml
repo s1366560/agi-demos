@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.observability"
 name = "Observability & Audit"
-version = "0.3.4"
+version = "0.3.5"
 description = "Review token usage, cache hits, routing decisions and supervisor audits for the active Agent."
 category = "observability"
 keywords = ["observability", "telemetry", "audit", "tokens"]
@@ -20,6 +20,7 @@ entry = "backend/plugin.wasm"
 target = "capability:agent-runtime"
 
 [permissions]
+optional = ["ui:notify"]
 required = [
   "event:request:agent.telemetry.summary",
   "event:request:agent.audit.list",
@@ -41,6 +42,9 @@ path = "/audit"
 auth = "required"
 description = "Fetch recent Agent-First decision audit entries"
 
+[ui]
+isolation = "sandbox"
+
 [[ui.views]]
 id = "observability"
 title = "Observability"
@@ -60,3 +64,7 @@ view_id = "agistack.observability:observability"
 
 [assets]
 ui_dir = "ui"
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]

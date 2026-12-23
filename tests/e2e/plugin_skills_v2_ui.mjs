@@ -11,6 +11,7 @@ import { startHost } from './lib/host_process.mjs';
 import { startMockLlm } from './lib/mock_llm.mjs';
 import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
 import { signedPackages } from './lib/signed_packages.mjs';
+import { chat, assertGuestBoundary, guest, visibleInShell } from './lib/plugin_frames.mjs';
 import { connectRawWs } from './lib/ws_client.mjs';
 
 const { chromium } = createRequire(join(REPO_ROOT, 'apps/web/package.json'))('playwright-core');
@@ -141,15 +142,24 @@ async function openDesktopContext(browser, host) {
 
 async function waitDesktopBooted(page) {
   await page.getByTestId('nav-view-agistack.agent-runtime:chat').waitFor({ timeout: 25_000 });
-  await page.locator('.composer-textarea').waitFor({ timeout: 25_000 });
+  await chat(page).locator('.composer-textarea').waitFor({ timeout: 25_000 });
 }
 
 async function openSkillsSettings(page) {
   await page.getByTestId('nav-host:settings').click();
+  return selectSkillsSection(page);
+}
+
+async function selectSkillsSection(page) {
+  await page.getByTestId('settings-close-btn').waitFor();
   const cat = page.getByTestId('settings-cat-section:agistack.skills-rules');
   await cat.waitFor({ timeout: 20_000 });
-  await cat.click();
-  await page.getByText('Progressive Skills (SKILL.md)').waitFor({ timeout: 20_000 });
+  if (await cat.getAttribute('aria-current') !== 'page') await cat.click();
+  const skills = guest(page.getByTestId('settings-modal'), 'agistack.skills-rules');
+  const heading = skills.getByText('Progressive Skills (SKILL.md)');
+  await heading.waitFor({ timeout: 20_000 });
+  await assertGuestBoundary(heading);
+  return skills;
 }
 
 test('SKILL v2 full 4-item manual verification checklist across Desktop and Cloud', { timeout: 600_000 }, async (t) => {
@@ -233,10 +243,10 @@ test('SKILL v2 full 4-item manual verification checklist across Desktop and Clou
     await page.getByTestId('host-login-submit').click();
     await waitDesktopBooted(page);
 
-    await openSkillsSettings(page);
-    await page.getByText('ws-helper', { exact: true }).waitFor();
-    assert.equal(await page.getByText('home-user-skill').count(), 0, 'Cloud UI must not show $HOME skills');
-    assert.equal(await page.getByText('home-personal-skill').count(), 0, 'Cloud UI must not show $HOME skills');
+    const skills = await openSkillsSettings(page);
+    await skills.getByText('ws-helper', { exact: true }).waitFor();
+    assert.equal(await skills.getByText('home-user-skill').count(), 0, 'Cloud UI must not show $HOME skills');
+    assert.equal(await skills.getByText('home-personal-skill').count(), 0, 'Cloud UI must not show $HOME skills');
     assert.deepEqual(errors, [], `Cloud pageerrors: ${errors.join('; ')}`);
     await page.getByTestId('settings-close-btn').click();
   });
@@ -260,7 +270,8 @@ test('SKILL v2 full 4-item manual verification checklist across Desktop and Clou
   });
 
   // Install WITHOUT agistack.mcp (verifying fresh default boot accessibility!).
-  await kit.install(host, ['llm-router', 'agent-runtime', 'dev-workspace', 'skills-rules']);
+  await kit.install(host, ['llm-router', 'agent-runtime', 'dev-workspace', 'skills-rules'], undefined,
+    {notifications:['skills-rules']});
   await host.configureMockLlm(mock);
 
   // Checklist 1 (Desktop): Verify user $HOME skills visible in no-workspace query and session.
@@ -283,24 +294,24 @@ test('SKILL v2 full 4-item manual verification checklist across Desktop and Clou
   // Checklist 2: Settings Skill Workbench — diagnostics, Markdown preview,
   // toggle persistence across browser reload AND full host restart!
   // =========================================================================
-  await openSkillsSettings(page);
+  let skills = await openSkillsSettings(page);
 
   // Verify user + workspace skills appear on Desktop.
-  await page.getByText('home-user-skill', { exact: true }).waitFor();
-  await page.getByText('ws-helper', { exact: true }).waitFor();
-  await page.getByText('disabled-skill', { exact: true }).waitFor();
+  await skills.getByText('home-user-skill', { exact: true }).waitFor();
+  await skills.getByText('ws-helper', { exact: true }).waitFor();
+  await skills.getByText('disabled-skill', { exact: true }).waitFor();
 
   // Verify scan diagnostics banner renders both invalid frontmatter & oversized warnings!
-  const diag = page.getByTestId('skills-scan-diagnostics');
+  const diag = skills.getByTestId('skills-scan-diagnostics');
   await diag.waitFor();
   const diagText = await diag.innerText();
   assert.match(diagText, /invalid frontmatter/i, `Missing invalid frontmatter diagnostic: ${diagText}`);
   assert.match(diagText, /oversized/i, `Missing oversized diagnostic: ${diagText}`);
 
   // Inspect ws-helper -> verify Markdown preview renders heading (without YAML frontmatter) & Raw toggle works.
-  const wsCard = page.locator('article.sub-card').filter({ hasText: 'ws-helper' });
+  const wsCard = skills.locator('article.sub-card').filter({ hasText: 'ws-helper' });
   await wsCard.getByRole('button', { name: 'Inspect' }).click();
-  const drawer = page.getByTestId('skill-detail-drawer');
+  const drawer = skills.getByTestId('skill-detail-drawer');
   await drawer.waitFor();
   const mdPreview = drawer.getByTestId('skill-detail-markdown');
   await mdPreview.waitFor();
@@ -320,18 +331,40 @@ test('SKILL v2 full 4-item manual verification checklist across Desktop and Clou
   assert.match(await rawView.innerText(), /allowed-tools:\s*read/);
   await drawer.getByRole('button', { name: 'Close' }).click();
 
-  // Toggle disabled-skill OFF.
-  const disableToggle = page.getByLabel('Enable skill disabled-skill');
+  // Closing the editor must not lose the outcome of an in-flight write.
+  // The host action reopens the correct settings section even without MCP.
+  const togglePath = '**/api/v1/p/agistack.skills-rules/skills/disabled-skill';
+  let failedRoute;
+  await page.route(togglePath, route => { failedRoute = route; }, {times:1});
+  const disableToggle = skills.getByLabel('Enable skill disabled-skill');
   assert.equal(await disableToggle.isChecked(), true);
+  await disableToggle.click();
+  await waitUntil(() => failedRoute, {label:'pending Skills toggle'});
+  assert.equal(failedRoute.request().method(), 'PUT');
+  assert.deepEqual(failedRoute.request().postDataJSON(), {enabled:false});
+  await page.getByTestId('settings-close-btn').click();
+  await page.getByTestId('settings-modal').waitFor({state:'detached'});
+  await failedRoute.fulfill({status:503,json:{error:'fixture'}});
+  const bell = page.locator('[data-chat-slot="header"] .host-bell:visible');
+  await bell.locator('.host-bell-dot').waitFor();
+  await bell.click();
+  const notices = page.locator('dialog.host-notifications');
+  await notices.getByText(/Change unconfirmed/).waitFor();
+  await notices.getByRole('button',{name:'Settings',exact:true}).click();
+  await disableToggle.waitFor();
+  assert.equal(await disableToggle.isChecked(), true, 'A failed write must not be replayed');
+
+  // A new explicit request disables the skill.
   await disableToggle.click();
   await waitUntil(async () => !(await disableToggle.isChecked()), { label: 'disabled-skill unchecked' });
 
   // Refresh browser page and confirm toggle persisted!
   await page.reload();
   await waitDesktopBooted(page);
-  await openSkillsSettings(page);
+  // The settings route restores the modal. Its background navigation is inert.
+  skills = await selectSkillsSection(page);
   assert.equal(
-    await page.getByLabel('Enable skill disabled-skill').isChecked(),
+    await skills.getByLabel('Enable skill disabled-skill').isChecked(),
     false,
     'Toggle must persist after browser refresh',
   );
@@ -350,9 +383,9 @@ test('SKILL v2 full 4-item manual verification checklist across Desktop and Clou
 
   await page.goto(host.url);
   await waitDesktopBooted(page);
-  await openSkillsSettings(page);
+  skills = await openSkillsSettings(page);
   assert.equal(
-    await page.getByLabel('Enable skill disabled-skill').isChecked(),
+    await skills.getByLabel('Enable skill disabled-skill').isChecked(),
     false,
     'Toggle must persist across full host restart',
   );
@@ -363,12 +396,12 @@ test('SKILL v2 full 4-item manual verification checklist across Desktop and Clou
   // collapsible disclosure cards, and real LLM instruction adherence!
   // =========================================================================
   await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-  const composer = page.locator('.composer-textarea');
+  const composer = chat(page).locator('.composer-textarea');
   await composer.waitFor();
   await composer.click();
   await composer.fill('/');
 
-  const popover = page.getByTestId('slash-popover');
+  const popover = chat(page).getByTestId('slash-popover');
   await popover.waitFor();
   await popover.getByText('/deploy-prod', { exact: false }).waitFor();
   const popText = await popover.innerText();
@@ -380,7 +413,12 @@ test('SKILL v2 full 4-item manual verification checklist across Desktop and Clou
   assert.ok(!popText.includes('disabled-skill'), `Slash menu leaked disabled skill: ${popText}`);
 
   // Select /deploy-prod from the slash popover and send!
-  await popover.locator('[role="option"]').filter({ hasText: '/deploy-prod' }).click();
+  const deploy = popover.locator('[role="option"]').filter({ hasText: '/deploy-prod' });
+  await deploy.scrollIntoViewIfNeeded();
+  await visibleInShell(page, deploy, 'agent');
+  await deploy.click();
+  await waitUntil(async () => (await composer.inputValue()).startsWith('/deploy-prod'),
+    { label:'selected skill in composer', timeoutMs:5000 });
   const afterSelect = await composer.inputValue();
   assert.match(afterSelect, /^\/deploy-prod\s*/);
   await composer.fill('/deploy-prod check release');
@@ -397,8 +435,8 @@ test('SKILL v2 full 4-item manual verification checklist across Desktop and Clou
     };
   });
 
-  await page.locator('.composer-send-btn').click();
-  const timeline = page.getByTestId('agent-timeline');
+  await chat(page).locator('.composer-send-btn').click();
+  const timeline = chat(page).getByTestId('agent-timeline');
   await timeline.getByText('MAGIC-CANARY: DEPLOY-PROD-OK-42').waitFor({ timeout: 25_000 });
 
   // Verify real LLM payload structure for Turn 1!
@@ -479,7 +517,7 @@ test('SKILL v2 full 4-item manual verification checklist across Desktop and Clou
     capturedRequests.push(request.body);
     return { text: 'Observed incremental hot-added catalog delta.' };
   });
-  await page.locator('.composer-send-btn').click();
+  await chat(page).locator('.composer-send-btn').click();
   await timeline.getByText('Observed incremental hot-added catalog delta.').waitFor({ timeout: 25_000 });
 
   assert.equal(capturedRequests.length, 2);

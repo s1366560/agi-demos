@@ -51,7 +51,7 @@ impl PluginFactory for BotFactory {
         let is_pre_v2 = matches!(version, "0.2.1" | "0.2.2" | "0.2.3");
         let is_v0_3 = matches!(
             version,
-            "0.3.0" | "0.3.1" | "0.3.2" | "0.3.3" | "0.3.4" | "0.3.5"
+            "0.3.0" | "0.3.1" | "0.3.2" | "0.3.3" | "0.3.4" | "0.3.5" | "0.3.6"
         );
         if !is_pre_v2 && !is_v0_3 {
             return None;
@@ -100,7 +100,16 @@ struct Providers {
 fn is_legacy_decision_version(version: &str) -> bool {
     matches!(
         version,
-        "0.2.1" | "0.2.2" | "0.2.3" | "0.3.0" | "0.3.1" | "0.3.2" | "0.3.3" | "0.3.4" | "0.3.5"
+        "0.2.1"
+            | "0.2.2"
+            | "0.2.3"
+            | "0.3.0"
+            | "0.3.1"
+            | "0.3.2"
+            | "0.3.3"
+            | "0.3.4"
+            | "0.3.5"
+            | "0.3.6"
     )
 }
 
@@ -627,7 +636,7 @@ mod tests {
                 "current manifest must declare route:register:{path}"
             );
         }
-        for current_or_unknown in ["0.4.0", "0.2.0", "0.2.4", "0.3.6", "0.4.1"] {
+        for current_or_unknown in ["0.4.0", "0.2.0", "0.2.4", "0.3.7", "0.4.1"] {
             assert!(
                 factory
                     .legacy_guest_contract("cloud", current_or_unknown)
@@ -635,7 +644,9 @@ mod tests {
                 "{current_or_unknown} must not return a legacy guest contract"
             );
         }
-        for version in ["0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5"] {
+        for version in [
+            "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5", "0.3.6",
+        ] {
             let old = factory
                 .legacy_guest_contract("cloud", version)
                 .unwrap_or_else(|| panic!("{version} legacy guest contract"));
@@ -747,7 +758,7 @@ mod tests {
             .unwrap()
             .push(json!("extra_action"));
 
-        for ver in ["0.2.3", "0.3.5"] {
+        for ver in ["0.2.3", "0.3.5", "0.3.6"] {
             assert!(
                 validate_decision_policy(ver, false, false, "p".into(), legacy.clone()).is_ok()
             );

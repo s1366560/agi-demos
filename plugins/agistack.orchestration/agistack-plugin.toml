@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.orchestration"
 name = "Goals, Jobs & Schedules"
-version = "0.3.6"
+version = "0.3.7"
 description = "Track session goals and background jobs, and schedule recurring work in a chosen time zone."
 category = "automation"
 keywords = ["goals", "jobs", "schedules", "cron", "orchestration"]
@@ -60,7 +60,7 @@ required = [
     "ui:view",
     "ui:client_module",
 ]
-optional = []
+optional = ["ui:notify"]
 
 [[permissions.declares]]
 id = "agistack.orchestration:read"
@@ -202,6 +202,7 @@ poll_interval_secs = 1
 search_keywords = "调度 轮询 间隔 编排"
 
 [ui]
+isolation = "sandbox"
 slots = []
 external_imports = []
 
@@ -229,3 +230,7 @@ view_id = "agistack.orchestration:schedules"
 
 [assets]
 ui_dir = "ui"
+
+[ui.notifications]
+types = ["notice"]
+actions = ["open_record"]

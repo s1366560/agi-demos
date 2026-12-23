@@ -1,9 +1,12 @@
-.PHONY: help init build dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-web test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-desktop-dual test-plugin-desktop-public test-plugin-cloud-public test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
+.PHONY: help init build build-operator generate-crds dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-k8s test-web test-desktop test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-desktop-dual test-plugin-desktop-public test-plugin-cloud-public test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
 
 help:
 	@echo "AGI Stack Unified Rust Workspace"
 	@echo "  make build        - Build agistack-host, agistack-execd, and apps/web"
+	@echo "  make build-operator - Build the Kubernetes agistack-operator binary"
+	@echo "  make generate-crds  - Regenerate charts/agistack-operator/crds/*.yaml from Rust CRDs"
 	@echo "  make dev          - Start agistack-host --profile cloud on :8000"
+	@echo "  make dev DEV_MARKET_FAKE_DNS=1 - Trust synthetic DNS for the official market on loopback Cloud"
 	@echo "  make dev-web      - Start Vite dev server on :3000 (proxying :8000)"
 	@echo "  make dev-desktop  - Build Rust host + web bundle and launch Electron shell"
 	@echo "  make cua-helper  - Build the background macOS Computer Use helper (macOS 14+)"
@@ -16,6 +19,8 @@ help:
 	@echo "  make plugin-seeds - Build signed default packages in isolated development profiles"
 	@echo "  make headless     - Run a quick headless smoke turn"
 	@echo "  make test         - Run all Rust tests (including ts-rs export) + Web tests"
+	@echo "  make test-k8s     - Validate operator CRD parity, Helm chart, examples, and helm lint/template matrix"
+	@echo "  make test-desktop - Run Electron desktop shell and release script tests"
 	@echo "  make test-plugin-cli - Build, sign and install external projects with the CLI"
 	@echo "  make test-plugin-process-native - Swap signed debug and release programs on Unix"
 	@echo "  make test-plugin-packages - Exercise signed packages in disposable profiles"
@@ -45,12 +50,21 @@ build: check-workspace
 	pnpm --filter @agistack/web build
 	pnpm --filter @agistack/desktop build
 
+build-operator: check-workspace
+	cargo build -p agistack-operator
+
+generate-crds:
+	cargo run -p agistack-operator -- crds --out-dir charts/agistack-operator/crds
+
+# Keep this launcher opt-in out of MAKEFLAGS inherited by the Host's children.
+dev: MAKEOVERRIDES := $(filter-out DEV_MARKET_FAKE_DNS=%,$(MAKEOVERRIDES))
 dev:
 ifeq ($(LOCAL_MARKET),1)
 	cargo build --locked -p agistack-host -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
-	node scripts/plugin-local.mjs cloud $(DEV_HOST_ARGS)
+	node scripts/dev-cloud.mjs --local-market $(DEV_HOST_ARGS)
 else
-	cargo run -p agistack-host -- --profile cloud --bind 127.0.0.1:8000 $(DEV_HOST_ARGS)
+	cargo build --locked -p agistack-host
+	node scripts/dev-cloud.mjs $(DEV_HOST_ARGS)
 endif
 
 dev-web:
@@ -103,8 +117,16 @@ test-rust: check-workspace check-export-ts
 	node --test scripts/*.test.mjs tests/e2e/cua/window_filter.test.mjs
 	cargo test --workspace --quiet
 
+test-k8s:
+	cargo test -p agistack-operator --test crd_parity
+	node scripts/check-k8s-chart.mjs
+	node --test scripts/check-k8s-chart.test.mjs
+
 test-web:
 	pnpm --filter @agistack/web test
+
+test-desktop:
+	pnpm --filter @agistack/desktop test && node --test scripts/desktop-update-manifest.test.mjs scripts/desktop-stage-resources.test.mjs
 
 .PHONY: plugin-test-host plugin-test-web
 plugin-test-host:
@@ -217,7 +239,7 @@ ci-web-bundle:
 	echo "Total gzipped JS bytes: $$total_gz"; \
 	test "$$total_gz" -lt 512000
 
-ci: lint wasm test bench
+ci: lint wasm test test-k8s bench
 	$(MAKE) ci-web-bundle
 
 disk-usage:

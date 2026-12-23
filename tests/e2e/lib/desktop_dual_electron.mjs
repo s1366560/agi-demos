@@ -1,5 +1,6 @@
 // Only the sandboxed main frame sends API requests. The test never reads
 // the one-shot IPC secret or installs a request interceptor.
+import { chat, sessionList } from './plugin_frames.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -69,7 +70,15 @@ export async function launch(t, kit, web, mock, gates) {
     await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1640, 1024));
     const {responses, errors, sockets, frames} = observePage(page);
     page.setDefaultTimeout(12000);
-    await page.locator('.composer-textarea').waitFor({timeout:90000});
+    await chat(page).locator('.composer-textarea').waitFor({timeout:90000});
+    // The panel fixtures assert English labels. Select the locale in the
+    // disposable profile before starting either of the in-flight requests.
+    if (await page.locator('html').getAttribute('lang') !== 'en') {
+      await page.evaluate(() => localStorage.setItem('agistack.locale','en'));
+      await page.reload();
+      await page.locator('html[lang=en]').waitFor({timeout:90000});
+      await chat(page).locator('html[lang|=en] .composer-textarea').waitFor({timeout:90000});
+    }
     const host = transport(page,app);
     const api = publicHost({t,host,profile:'desktop',dataDir});
     await kit.firstInstall?.(api);
@@ -87,7 +96,7 @@ export function observePage(page) {
   page.on('pageerror', e=>errors.push(e.name + ' ' + e.message.slice(0,140)));
   page.on('response', response=>{
     const path = new URL(response.url()).pathname;
-    if (path.endsWith('/ui/client.mjs') && response.ok() && response.request().resourceType()==='script')
+    if (path.endsWith('/ui/client.mjs') && response.ok() && ['script','fetch'].includes(response.request().resourceType()))
       responses.set(path,response.body().then(sha256).catch(()=>null));
   });
   page.on('websocket', ws=>{
@@ -100,9 +109,9 @@ export function observePage(page) {
 
 export async function openChat(page, api, errors, alive) {
   await page.getByTestId('nav-view-agistack.agent-runtime:chat').click();
-  await page.getByTestId('session-item-'+session).locator('.session-item-hit, .ws-session-main').first().click();
-  await page.locator('[data-session-id="'+session+'"]').first().waitFor();
-  const input = page.locator('.composer-textarea');
+  await sessionList(page).getByTestId('session-item-'+session).locator('.session-item-hit, .ws-session-main').first().click();
+  await chat(page).locator('[data-session-id="'+session+'"]').first().waitFor();
+  const input = chat(page).locator('.composer-textarea');
   await input.fill('never sent');
   const document = await page.evaluateHandle(()=>window.document);
   const draft = await input.elementHandle();
@@ -138,9 +147,13 @@ export async function liveTurn({page,api,sockets,mock,frames,gates,input}, id) {
   });
   await input.fill(prompt);
   await input.press('Enter');
-  const timeline = page.getByTestId('agent-timeline');
+  const timeline = chat(page).getByTestId('agent-timeline');
   await timeline.getByText(start,{exact:false}).first().waitFor();
-  assert.ok(request?.stream && JSON.stringify(request.messages.findLast(m=>m.role==='user')).includes(prompt));
+  assert.equal(request?.stream, true);
+  // The agent can append user-role context after the submitted message.
+  // The unique prompt must occur in a user message in this streaming request.
+  assert.ok(request.messages.some(m=>m.role==='user' && JSON.stringify(m.content).includes(prompt)),
+    'The active request must include the submitted prompt');
   await input.fill('never sent');
   const ws = sockets.at(-1);
   const fixed = ()=>{
@@ -151,13 +164,13 @@ export async function liveTurn({page,api,sockets,mock,frames,gates,input}, id) {
     fixed();
     assert.equal(deltas(),start);
     assert.equal(count(await api.get(route)),before);
-    assert.ok(await page.locator('.composer-stop-btn').isVisible());
+    assert.ok(await chat(page).locator('.composer-stop-btn').isVisible());
   };
   await pending();
   return {pending,async finish(){
     gate.resolve();
     await timeline.getByText(finish,{exact:false}).first().waitFor();
-    await page.locator('.composer-stop-btn').waitFor({state:'hidden'});
+    await chat(page).locator('.composer-stop-btn').waitFor({state:'hidden'});
     const rows = await api.get(route);
     assert.equal(count(rows),before+1);
     assert.equal(getEventData(findEventsByType(rows,'turn_end').at(-1)).reason,'completed');
@@ -195,7 +208,15 @@ export async function duringUpdate({mock, gates, host, get, post}, id) {
     assert.equal(result.reason,'completed');
     assert.equal(result.final_text,sessionId+' complete');
     const rows = await get(path+'/events');
-    for (const type of ['user_message','assistant_message','turn_end']) {
+    const messages = findEventsByType(rows,'user_message').map(getEventData);
+    assert.equal(messages[0]?.source.kind, 'user');
+    assert.ok(JSON.stringify(messages[0].content).includes(sessionId));
+    const injected = new Set(['skill-catalog','runtime_reminder']);
+    for (const message of messages.slice(1)) {
+      assert.equal(message.source.kind, 'injected');
+      assert.ok(injected.delete(message.source.producer),'Unexpected or repeated injected message');
+    }
+    for (const type of ['assistant_message','turn_end']) {
       assert.equal(findEventsByType(rows,type).length,1,type);
     }
   };

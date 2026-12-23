@@ -72,20 +72,58 @@ impl PluginManager {
         session_document_migration: Option<String>,
         ui_module_migration: Option<String>,
     ) -> Result<PluginTaskSnapshot, String> {
+        self.enqueue_install_with_notifications(
+            req,
+            expected_sha256,
+            session_document_migration,
+            ui_module_migration,
+            None,
+        )
+    }
+
+    pub fn enqueue_install_with_notifications(
+        self: &Arc<Self>,
+        req: PluginInstallRequest,
+        expected_sha256: Option<String>,
+        session_document_migration: Option<String>,
+        ui_module_migration: Option<String>,
+        allow_notifications: Option<bool>,
+    ) -> Result<PluginTaskSnapshot, String> {
         validate(
             &session_document_migration,
             &ui_module_migration,
             &expected_sha256,
         )?;
+        let notification_revision =
+            self.notification_revision(allow_notifications, &expected_sha256)?;
         self.enqueue_install_with_options(
             req,
             expected_sha256,
             UpdateExecutionOptions {
+                notification_revision,
+                allow_notifications,
                 session_document_migration,
                 ui_module_migration,
                 ..Default::default()
             },
         )
+    }
+
+    pub(super) fn notification_revision(
+        &self,
+        choice: Option<bool>,
+        digest: &Option<String>,
+    ) -> Result<Option<u64>, String> {
+        if choice.is_none() {
+            return Ok(None);
+        }
+        if !digest
+            .as_ref()
+            .is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("notification selection requires a package preview".into());
+        }
+        self.patch_revision().map(Some)
     }
 
     pub(super) fn verify_migrations(

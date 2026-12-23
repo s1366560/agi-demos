@@ -24,6 +24,7 @@ test('pairs the latest market run and CI attempt, summing parallel jobs but meas
     assert.fail(path);
   });
   assert.equal(calls.length, 6);
+  assert.equal('cancelled' in output, false);
   assert.deepEqual(output.samples.map(s => [s.ci, s.market, s.wallSeconds, s.runnerMinutes]), [
     [4, 7, 420, 11], [3, null, 180, 3],
   ]);
@@ -118,4 +119,71 @@ test('resolves merged PRs by their final head even when GitHub omits the run ass
     assert.fail(path);
   });
   assert.deepEqual(output.samples.map(s => s.pr), [12, 11]);
+});
+
+test('cancelled cost requires a bounded window before making requests', () => {
+  for (const bounds of [{}, { since: time(1) }, { until: time(2) }]) {
+    assert.throws(() => report({ cancelled: true, ...bounds }, path => assert.fail(path)),
+      /--since.*--until/);
+  }
+});
+
+test('counts cancelled runs by workflow independently of the sample limit and PR head lookup', () => {
+  const old = { ...run(3, 'old', 'cancelled'), pull_requests: [] };
+  const output = report({ since: time(1), until: time(9), limit: 1, cancelled: true }, path => {
+    if (path.includes('status=cancelled')) {
+      assert.match(path, /event=pull_request/);
+      assert.match(decodeURIComponent(path), /created=1970-01-01T00:01:00Z\.\.1970-01-01T00:09:00Z/);
+      if (path.includes('ci.yml')) return runs([run(4), old, old, run(2, 'old', 'cancelled')]);
+      if (path.includes('plugin-market-index.yml')) {
+        return runs([{ ...old, id: 6, run_attempt: 2 }, { ...old, id: 5 }]);
+      }
+    }
+    if (path.includes('ci.yml')) return runs([run(4), old]);
+    if (path.includes('head_sha=4')) return runs([]);
+    if (path.includes('/4/attempts/1/jobs')) return jobs(job(2, 5));
+    if (path.includes('/3/attempts/1/jobs')) return jobs(
+      { ...job(1, 4), runner_id: 12 },
+      { ...job(2, 3), steps: [{}], conclusion: 'cancelled' },
+      { ...job(3, 5), steps: [{}], conclusion: 'skipped' },
+      { started_at: null, steps: [], conclusion: 'cancelled' },
+      { ...job(5, 4), steps: [], runner_id: null, conclusion: 'cancelled' },
+    );
+    if (path.includes('/2/attempts/1/jobs')) return jobs();
+    if (path.includes('/5/attempts/1/jobs')) return jobs({ ...job(4, 6), steps: [{}] });
+    assert.fail(path);
+  });
+  assert.equal(output.all.count, 1);
+  assert.equal(output.all.runnerMinutes.p50, 3);
+  assert.deepEqual(output.cancelled, {
+    ci: { count: 2, runnerMinutes: 4, excludedReruns: 0 },
+    market: { count: 1, runnerMinutes: 2, excludedReruns: 1 },
+  });
+});
+
+test('isolates market time beyond CI and separates legacy builds from read-only checks', () => {
+  const step = (name, start, end) => ({ name, ...job(start, end) });
+  const output = report({}, path => {
+    if (path.includes('ci.yml')) return runs([run(3), run(2), run(1)]);
+    if (path.includes('head_sha=3')) return runs([run(5)]);
+    if (path.includes('head_sha=2')) return runs([run(4)]);
+    if (path.includes('head_sha=1')) return runs([]);
+    if (path.includes('/5/attempts/')) return jobs({ ...job(3, 12), steps: [
+      { name: 'Exact Cargo cache hit', conclusion: 'success' },
+      step('Build agistack-host CLI', 3, 5),
+      { name: 'Build curated exporter', conclusion: 'skipped' },
+      step('Generate and verify static market index', 6, 12),
+    ] });
+    if (path.includes('/4/attempts/')) return jobs({ ...job(3, 9), steps: [
+      step('Build agistack-host CLI and curated exporter', 3, 8),
+      step('Generate and verify static market index', 8, 9),
+    ] });
+    if (path.includes('/attempts/')) return jobs(job(1, 10), job(2, 6));
+    assert.fail(path);
+  });
+  const [current, legacy, ciOnly] = output.samples;
+  assert.deepEqual(current.marketTiming, { afterCiSeconds: 120, hostSeconds: 120, indexSeconds: 360 });
+  assert.equal(current.jobs.at(-1).cargoCacheHit, true);
+  assert.deepEqual(legacy.marketTiming, { afterCiSeconds: 0, hostAndExporterSeconds: 300, indexSeconds: 60 });
+  assert.equal(ciOnly.marketTiming, null);
 });

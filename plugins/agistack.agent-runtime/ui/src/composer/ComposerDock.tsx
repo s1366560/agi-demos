@@ -1,5 +1,7 @@
 import { SessionOptions } from './SessionOptions';
 import { ContextMeter } from './ContextMeter';
+import { usePlusMenuPosition } from './usePlusMenuPosition';
+import { useComposerSize } from './useComposerSize';
 import { useAgentRuntime } from '../AgentRuntimeContext';
 import { useSessionStore } from '../sessionStore';
 import { useAgentPorts } from '../ports';
@@ -13,10 +15,12 @@ import {
   FileCode,
   Folder,
   GitFork,
+  Minimize2,
   Paperclip,
   Plus,
   RefreshCw,
   Shield,
+  ShieldAlert,
   Sparkles,
   Square,
   Trash2,
@@ -57,7 +61,7 @@ export interface ComposerDockProps {
   selectedPresetId: string | null;
   onSelectPreset: (presetId: string | null) => void;
   onOpenPermissionsSettings?: () => void;
-  onChangeExecutionMode?: (mode: 'execute' | 'plan') => void;
+  onChangeExecutionMode?: (mode: 'execute' | 'plan') => void | Promise<void>;
   onOpenModelsSettings?: () => void;
   stagedAttachments: readonly AttachmentMetaDto[];
   uploading: boolean;
@@ -97,6 +101,8 @@ function TriggerIcon({ icon }: { icon: TriggerItem['icon'] }): React.JSX.Element
       return <Shield size={13} />;
     case 'export':
       return <Download size={13} />;
+    case 'compact':
+      return <Minimize2 size={13} />;
     case 'clear':
       return <Trash2 size={13} />;
     case 'folder':
@@ -121,7 +127,7 @@ export function ComposerDock({
   onSelectPreset,
   onOpenPermissionsSettings,
   unavailablePreset,
-  canSubmit,
+  canSubmit: readyToSubmit,
   steer,
   reviewing,
   onChangeExecutionMode,
@@ -144,6 +150,8 @@ export function ComposerDock({
   const { workspace, workspaceRevision: revision, skillsRevision, listSkills, ModelSelector, ModeToggle, TodoDock } = useAgentPorts();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
+  const [changingMode, setChangingMode] = useState(false);
+  const canSubmit = readyToSubmit && !changingMode;
   const [activeIndex, setActiveIndex] = useState(0);
   const [atFiles, setAtFiles] = useState<WorkspaceFileEntryDto[]>([]);
   const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
@@ -152,6 +160,8 @@ export function ComposerDock({
   const addButton = useRef<HTMLButtonElement>(null);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const canAttach = !isStreaming;
+  const showSubmit = !isStreaming || reviewing || !!draft.trim() || stagedAttachments.length > 0;
+  usePlusMenuPosition(plusOpen, addButton, suggestions);
 
   const detected = useMemo(() => detectDraftTrigger(draft), [draft]);
   const activeMode: TriggerMode = plusOpen ? 'plus' : dismissed ||
@@ -177,17 +187,12 @@ export function ComposerDock({
     };
   }, [activeMode, textareaRef]);
 
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const maxHeight = 168;
-    el.style.height = 'auto';
-    const nextHeight = Math.min(el.scrollHeight, maxHeight);
-    if (nextHeight > 0) {
-      el.style.height = `${nextHeight}px`;
-    }
-    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
-  }, [draft, isWelcomeEmpty, textareaRef]);
+  const placeholder = steer
+    ? t(reviewing ? 'supervision.placeholder' : 'composer.placeholderSteer')
+    : executionMode === 'plan'
+      ? t('composer.placeholderPlan')
+      : t('composer.placeholder');
+  useComposerSize(textareaRef, draft, isWelcomeEmpty, placeholder);
 
   useEffect(() => {
     setAtFiles([]);
@@ -303,7 +308,9 @@ export function ComposerDock({
                 ? !!workspace
                 : canAttach && (!!activeSessionId || !!localSession);
             }
-            return item.section === 'commands' && !!slashCommands.get(item.value);
+            // The mode switch in this menu changes modes without clearing a draft.
+            return item.section === 'commands' && item.icon !== 'plan' && item.icon !== 'execute'
+              && !!slashCommands.get(item.value);
           }
           return item.section === 'commands' && !!slashCommands.get(item.value);
         });
@@ -332,7 +339,7 @@ export function ComposerDock({
   }, [activeMode, detected?.query, popoverItems.length]);
 
   useEffect(() => {
-    suggestions.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
+    suggestions.current?.querySelector('.popover-row.active')?.scrollIntoView?.({ block: 'nearest' });
   }, [activeIndex]);
 
   const applyItem = (item: TriggerItem, drill = false): void => {
@@ -371,6 +378,11 @@ export function ComposerDock({
     textareaRef.current?.focus();
   };
 
+  const closeMenu = () => {
+    dismiss();
+    textareaRef.current?.focus();
+  };
+
   const permissions = permissionPreset ? t('composer.perm.' + permissionPreset) : t('permissions.unknown');
   const permissionLabel = t('permissions.global') + ' · ' + permissions;
 
@@ -403,11 +415,19 @@ export function ComposerDock({
 
         <TodoDock />
 
-        {activeMode && flatIndexed.length > 0 && (
+        {activeMode && (plusOpen || flatIndexed.length > 0) && (
           <div
+            key={activeMode}
             ref={suggestions}
-            className="composer-popover"
-            role="listbox"
+            className={plusOpen ? 'composer-popover composer-menu' : 'composer-popover'}
+            role={plusOpen ? 'dialog' : 'listbox'}
+            aria-label={plusOpen ? t('composer.plusAria') : undefined}
+            onKeyDown={e => {
+              if (!plusOpen || e.nativeEvent.isComposing || e.key !== 'Escape') return;
+              e.preventDefault();
+              e.stopPropagation();
+              closeMenu();
+            }}
             data-testid={
               activeMode === 'at'
                 ? 'at-file-popover'
@@ -416,6 +436,25 @@ export function ComposerDock({
                   : 'slash-popover'
             }
           >
+            {plusOpen && (
+              <div className="composer-menu-settings">
+                <ModeToggle draftMode={localSession?.mode} onChangeExecutionMode={mode => {
+                  const change = onChangeExecutionMode?.(mode);
+                  if (change) {
+                    // Keep the draft editable while the session saves its new mode.
+                    setChangingMode(true);
+                    const settled = () => setChangingMode(false);
+                    void change.then(settled, settled);
+                  }
+                  closeMenu();
+                }} />
+                {(activeSessionId || localSession) && (
+                  <SessionOptions presets={presets} selectedPresetId={selectedPresetId} onSelectPreset={onSelectPreset} />
+                )}
+                <SlotHost name="composer.input.left" props={{ sessionId: activeSessionId }} />
+                <SlotHost name="composer.input.right" props={{ sessionId: activeSessionId }} />
+              </div>
+            )}
             {atCrumbs.length > 0 && (
               <div className="trigger-breadcrumbs">
                 <button
@@ -458,8 +497,8 @@ export function ComposerDock({
                     <button
                       key={item.id}
                       type="button"
-                      role="option"
-                      aria-selected={idx === activeIndex}
+                      role={plusOpen ? undefined : 'option'}
+                      aria-selected={plusOpen ? undefined : idx === activeIndex}
                       className={`popover-row ${idx === activeIndex ? 'active' : ''}`}
                       onMouseDown={(e) => e.preventDefault()}
                       onMouseEnter={() => setActiveIndex(idx)}
@@ -498,7 +537,7 @@ export function ComposerDock({
                           gap: 6,
                         }}
                       >
-                        {item.shortcut ?? item.description ?? ''}
+                        {item.shortcut ?? (plusOpen ? '' : item.description)}
                         {item.drillPath && <ChevronRight size={12} />}
                       </span>
                     </button>
@@ -509,14 +548,21 @@ export function ComposerDock({
           </div>
         )}
 
-        {workspace?.WorkspaceSelector && (summary || localSession) &&
-          <React.Suspense fallback={null}>
-            <div data-plugin="agistack.dev-workspace">
-              <workspace.WorkspaceSelector session={summary ?? null} disabled={uploading}
-                value={selection ?? null} onChange={value => editDraft?.({selection:value})}
-                onCopy={value => copyEnvironment?.(value)}/>
-            </div>
-          </React.Suspense>}
+        <div className="composer-environment" role="group" aria-label={t('composer.environment')}>
+          {workspace?.WorkspaceSelector && (summary || localSession) &&
+            <React.Suspense fallback={null}>
+              <div className="composer-workspace">
+                <div data-plugin="agistack.dev-workspace">
+                  <workspace.WorkspaceSelector session={summary ?? null} disabled={uploading}
+                    value={selection ?? null} onChange={value => editDraft?.({selection:value})}
+                    onCopy={value => copyEnvironment?.(value)}/>
+                </div>
+              </div>
+            </React.Suspense>}
+          <div className="composer-environment-actions">
+            <SlotHost name="composer.toolbar" props={{ sessionId: activeSessionId }} />
+          </div>
+        </div>
         <div className="composer-pill">
           {unavailablePreset && <div role="alert" className="pill warn">{t('composer.missingPreset')}</div>}
           {uploadErr && <div className="pill err">{uploadErr}</div>}
@@ -528,10 +574,10 @@ export function ComposerDock({
               {stagedAttachments.map((att) => (
                 <span key={att.id} className="pill neutral">
                   {att.mime_type.startsWith('image/') && <StagedImage file={att}/>}
-                  <span>{att.filename}</span>
+                  <span title={att.filename}>{att.filename}</span>
                   <button
                     type="button"
-                    aria-label={`Remove ${att.filename}`}
+                    aria-label={t('composer.removeAttachment', { filename: att.filename })}
                     className="terminal-tab-close"
                     onClick={() => onRemoveAttachment(att.id)}
                   >
@@ -545,14 +591,9 @@ export function ComposerDock({
           <textarea
             ref={textareaRef}
             className="composer-textarea"
+            aria-label={t('composer.message')}
             rows={isWelcomeEmpty ? 2 : 1}
-            placeholder={
-              steer
-                ? t(reviewing ? 'supervision.placeholder' : 'composer.placeholderSteer')
-                : executionMode === 'plan'
-                  ? t('composer.placeholderPlan')
-                  : t('composer.placeholder')
-            }
+            placeholder={placeholder}
             value={draft}
             onChange={(e) => {
               setDismissed(false);
@@ -573,6 +614,15 @@ export function ComposerDock({
                 e.preventDefault();
                 e.stopPropagation();
                 dismiss();
+                return;
+              }
+              if (plusOpen && e.key === 'Tab') {
+                if (e.shiftKey) {
+                  dismiss();
+                  return;
+                }
+                e.preventDefault();
+                suggestions.current?.querySelector<HTMLElement>('button:enabled, select:enabled')?.focus();
                 return;
               }
               if (activeMode && flatIndexed.length > 0) {
@@ -611,7 +661,7 @@ export function ComposerDock({
               <input
                 ref={fileInputRef}
                 type="file"
-                aria-label="Attach local file"
+                aria-label={t('composer.attachLocalFile')}
                 multiple
                 disabled={isStreaming}
                 style={{ display: 'none' }}
@@ -627,11 +677,12 @@ export function ComposerDock({
                 ref={addButton}
                 className="composer-plus-btn"
                 data-testid="composer-plus-btn"
-                aria-haspopup="listbox"
+                aria-haspopup="dialog"
                 aria-expanded={plusOpen}
                 aria-label={t('composer.plusAria')}
                 title={t('composer.plusAria')}
-                disabled={uploading || (!activeSessionId && !workspace)}
+                disabled={uploading || changingMode}
+                aria-busy={changingMode}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   setDismissed(true);
@@ -639,54 +690,54 @@ export function ComposerDock({
                   textareaRef.current?.focus();
                 }}
               >
-                <Plus size={15} />
+                <Plus size={20} />
               </button>
 
-              <ModeToggle draftMode={localSession?.mode} onChangeExecutionMode={onChangeExecutionMode} />
-              <ModelSelector onOpenModelsSettings={onOpenModelsSettings} />
-              <button type="button" className={`session-action-btn permission-link ${permissionPreset ?? ''}`}
-                aria-label={permissionLabel} title={permissionLabel}
-                disabled={!onOpenPermissionsSettings} onClick={onOpenPermissionsSettings}>
-                <Shield size={14} />
-                <span>{permissions}</span>
+              <button
+                type="button"
+                className={`session-action-btn permission-link ${permissionPreset ?? ''}`}
+                aria-label={permissionLabel}
+                title={permissionLabel}
+                disabled={!onOpenPermissionsSettings}
+                onClick={onOpenPermissionsSettings}
+              >
+                {permissionPreset === 'full_access' ? <ShieldAlert size={17} /> : <Shield size={17} />}
               </button>
-              {(activeSessionId || localSession) && <SessionOptions presets={presets} selectedPresetId={selectedPresetId}
-                onSelectPreset={onSelectPreset} />}
+            </div>
+
+            <div className="composer-actions-right">
               <ContextMeter
                 snapshot={snapshot}
                 canCompact={Boolean(slashCommands.get('/compact')) && !isStreaming}
                 onCompact={() => slashCommands.get('/compact')?.()}
               />
-              <SlotHost name="composer.input.left" props={{ sessionId: activeSessionId }} />
-              <SlotHost name="composer.toolbar" props={{ sessionId: activeSessionId }} />
+              <ModelSelector onOpenModelsSettings={onOpenModelsSettings} />
             </div>
 
-            <div className="composer-actions-right">
-              <SlotHost name="composer.input.right" props={{ sessionId: activeSessionId }} />
-
+            <div className="composer-submit">
               {isStreaming && (
                 <button
                   type="button"
-                  className="btn danger sm composer-stop-btn"
+                  className="btn primary icon-only composer-stop-btn"
                   onClick={onCancel}
                   title={t('composer.stop')}
                   aria-label={t('composer.stop')}
                 >
-                  <Square size={12} />
-                  <span>{t('composer.stop')}</span>
+                  <Square size={12} fill="currentColor" />
                 </button>
               )}
-              <button
-                type="button"
-                className="btn primary composer-send-btn"
-                aria-label={t(steer ? 'composer.steer' : 'composer.send')}
-                title={t(steer ? 'composer.steer' : 'composer.send')}
-                disabled={!canSubmit}
-                onClick={onSubmit}
-              >
-                {steer ? <Zap size={13} /> : <ArrowUp size={14} />}
-                <span>{t(steer ? 'composer.steer' : 'composer.send')}</span>
-              </button>
+              {showSubmit && (
+                <button
+                  type="button"
+                  className={`btn primary composer-send-btn${steer ? '' : ' icon-only'}`}
+                  aria-label={t(steer ? 'composer.steer' : 'composer.send')}
+                  title={t(steer ? 'composer.steer' : 'composer.send')}
+                  disabled={!canSubmit}
+                  onClick={onSubmit}
+                >
+                  {steer ? <><Zap size={15} /><span>{t('composer.steer')}</span></> : <ArrowUp size={19} />}
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -1,0 +1,115 @@
+# Local Kind/Minikube 2-replica AgiStackCluster example wired to
+# deploy/examples/dev-backing-services.yaml (PostgreSQL 16 + MinIO).
+#
+# Apply with:
+#   kubectl apply -n agistack-dev -f deploy/examples/dev-backing-services.yaml
+#   kubectl apply -n agistack-dev -f deploy/examples/cluster-dev.yaml
+apiVersion: agistack.io/v1alpha1
+kind: AgiStackCluster
+metadata:
+  name: agistack-dev
+spec:
+  image:
+    repository: ghcr.io/s1366560/agistack-host
+    tag: "0.2.0"
+    pullPolicy: IfNotPresent
+
+  replicas: 2
+
+  auth:
+    secretKeyRef:
+      name: agistack-dev-auth
+      key: secretKey
+    vaultMasterKeyRef:
+      name: agistack-dev-auth
+      key: vaultMasterKey
+    bootstrapAdmin:
+      email: admin@dev.local
+      passwordSecretRef:
+        name: agistack-dev-auth
+        key: bootstrapAdminPassword
+      tenantId: default
+      role: admin
+
+  storage:
+    postgres:
+      urlSecretRef:
+        name: agistack-dev-postgres
+        key: databaseUrl
+      projectId: agistack-dev
+    s3:
+      bucket: agistack-dev-artifacts
+      endpoint: http://agistack-dev-minio:9000
+      region: us-east-1
+      keyPrefix: data
+      forcePathStyle: true
+      ensureBucket: true
+      credentialsSecretRef:
+        name: agistack-dev-s3
+        accessKeyIdKey: accessKeyId
+        secretAccessKeyKey: secretAccessKey
+
+  llm:
+    envFromSecretRefs:
+      - agistack-dev-llm
+
+  plugins:
+    # Skip remote plugin download for fast offline Kind evaluation.
+    # Set to false (or provide seedImage) to bootstrap signed default plugins.
+    skipDefaultPlugins: true
+    disableExternalPlugins: false
+
+  sandbox:
+    mode: CubeSandbox
+
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCpuUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 80
+    scaleDownStabilizationSeconds: 60
+
+  upgrade:
+    backupBeforeUpgrade: false
+    runMigrationJob: true
+    progressDeadlineSeconds: 300
+    migrationBackoffLimit: 2
+    autoRollbackOnRolloutFailure: false
+
+  backup:
+    destination:
+      bucket: agistack-dev-backups
+      endpoint: http://agistack-dev-minio:9000
+      region: us-east-1
+      prefix: dev-backups
+      forcePathStyle: true
+      ensureBucket: true
+      credentialsSecretRef:
+        name: agistack-dev-s3
+        accessKeyIdKey: accessKeyId
+        secretAccessKeyKey: secretAccessKey
+    toolsImage: ghcr.io/s1366560/agistack-backup:0.2.0
+    includeS3Artifacts: true
+    retention:
+      maxBackups: 5
+
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+
+  monitoring:
+    metricsPort: 9090
+    serviceMonitor:
+      enabled: false
+
+  pod:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+    terminationGracePeriodSeconds: 30
+    preDrainSeconds: 2

@@ -1,5 +1,6 @@
 // Explicit opt-in only. Runs a paid model in the real desktop shell.
 // Run after building Host, web and desktop. Use a fresh, signed test profile.
+import { botSurfaces } from './lib/plugin_frames.mjs';
 import test from 'node:test';
 import { assertBinaryExists, REPO_ROOT } from './lib/env.mjs';
 import { startHost } from './lib/host_process.mjs';
@@ -123,11 +124,11 @@ test('DeepSeek Flash selects the right project, verifies the write and delegates
     });
     page = await shell.firstWindow();
     page.setDefaultTimeout(22000);
-    await page.getByTestId('open-bot-workspace').waitFor();
+    await botSurfaces(page).header.waitFor();
     await page.evaluate(() => localStorage.setItem('agistack.locale', 'zh-CN'));
     await page.reload();
-    await page.getByTestId('open-bot-workspace').click();
-    const app = page.locator('.bot-app'),
+    await botSurfaces(page).header.click();
+    const app = botSurfaces(page).app,
       rail = app.locator('.bt-sidebar');
     const button = (scope, name) => scope.getByRole('button', { name, exact: true }).first();
     const composer = app.locator('.bot-composer textarea');

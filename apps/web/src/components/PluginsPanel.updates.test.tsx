@@ -62,7 +62,7 @@ it('shows each new permission and signer change before applying exactly the appr
   fireEvent.click(button);
   const confirm = await screen.findByTestId('plugin-batch-update-confirm');
   fireEvent.click(confirm);
-  fireEvent.click(confirm);
+  await act(async () => { fireEvent.click(confirm); });
   expect(hostApiClient.applyPluginUpdates).toHaveBeenCalledExactlyOnceWith({ reviewed_updates: fresh });
   await screen.findByTestId('plugin-task-ptask-1234');
 });
@@ -105,6 +105,35 @@ it('requires approval for signer changes alone and localizes the review without 
   fireEvent.click(confirm);
   await screen.findByTestId('plugin-task-ptask-1234');
   expect(hostApiClient.applyPluginUpdates).toHaveBeenCalledExactlyOnceWith({ reviewed_updates: [reviews[1]] });
+});
+
+it('reports a denied Fake-IP lookup without stale update notices or raw HTTP diagnostics', async () => {
+  vi.mocked(hostApiClient.checkPluginUpdates).mockResolvedValueOnce([]).mockRejectedValueOnce(
+    new HttpError(400, JSON.stringify({
+      error: "index 'demo' unavailable: MARKET_SYNTHETIC_DNS_DENIED: s1366560.github.io (private details)",
+      debug: 'private backend detail',
+    })),
+  );
+  render(<PluginsPanel access={admin} />);
+  const button = await screen.findByText('Check Updates');
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await screen.findByText(/up to date/i);
+  fireEvent.click(button);
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(/Fake-IP.*s1366560.github.io/);
+  expect(alert).not.toHaveTextContent('private');
+  expect(screen.queryByText(/up to date/i)).toBeNull();
+  act(() => localeRuntime.setLocale('zh-CN'));
+  expect(alert).toHaveTextContent(/网络安全.*s1366560.github.io/);
+});
+
+it('distinguishes unavailable market indexes from an outdated inspection', async () => {
+  vi.mocked(hostApiClient.checkPluginUpdates).mockRejectedValueOnce(
+    new HttpError(400, JSON.stringify({ error: 'MARKET_UNAVAILABLE: market.example.org (HTTP 503)' })),
+  );
+  await clickAdvancedUpdate();
+  expect(await screen.findByRole('alert')).toHaveTextContent(/market.*unavailable.*market.example.org/i);
 });
 
 it('explains a failed review without exposing response text or falling back to an unreviewed batch', async () => {
@@ -346,6 +375,7 @@ it('polls queued updates without piling up profile reads on each assembly event'
   fireEvent.click(screen.getByText('Compiled WASM (1)'));
   fireEvent.click(screen.getByText('Update All (1)'));
   const card = await screen.findByTestId('plugin-task-batch-1');
+  expect(screen.queryByText(/queued .*update task/i)).toBeNull();
   expect(within(card).getByRole('button', { name: 'Cancel' })).toBeEnabled();
   for (let i = 0; i < 8; i++) {
     panel.rerender(<PluginsPanel access={admin} onAssemblyChanged={refresh} sections={[]} />);
@@ -378,9 +408,10 @@ it('opens Tasks directly, refreshes and cancels without waiting for the profile 
   expect(overview).not.toHaveBeenCalled();
   fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
   await waitFor(() => expect(within(card).queryByRole('button', { name: 'Cancel' })).toBeNull());
+  // The deferred overview resumes in an effect after the terminal task renders.
+  await waitFor(() => expect(overview).toHaveBeenCalledOnce());
   expect(cancel).toHaveBeenCalledExactlyOnceWith(task.id);
   expect(poll).toHaveBeenCalledTimes(3);
-  expect(overview).toHaveBeenCalledOnce();
 });
 
 it('discovers an external update when switching to Tasks while the Installed overview is pending', async () => {
@@ -447,4 +478,23 @@ it('keeps cards in queue display order and refreshes the assembly for a fast bat
   expect(cards.map(card => card.dataset.testid)).toEqual(newestFirst.map(task => 'plugin-task-' + task.id));
   await waitFor(() => expect(refresh).toHaveBeenCalledOnce(), { timeout: 2500 });
   expect(within(cards[0]).getByText(/100%/)).toBeVisible();
+});
+
+it('includes signed updates skipped at startup in All and submits their exact reviews', async () => {
+  vi.mocked(hostApiClient.getPluginsOverview).mockResolvedValue({
+    ...sampleOverview, patchRevision: 6, plugins: sampleOverview.plugins.slice(1),
+  });
+  await check();
+  expect(screen.getByTestId('plugin-update-all')).toHaveTextContent('Update All (2)');
+  expect(screen.getByTestId('unloaded-update-' + candidates[0].plugin_id)).toBeVisible();
+  fireEvent.click(screen.getByText('Compiled WASM (1)'));
+  expect(screen.getByTestId('plugin-update-all')).toHaveTextContent('Update All (1)');
+  expect(screen.queryByTestId('unloaded-update-' + candidates[0].plugin_id)).toBeNull();
+  fireEvent.click(screen.getByText('All (1)'));
+  fireEvent.click(screen.getByTestId('plugin-update-all'));
+  const confirm = await screen.findByTestId('plugin-batch-update-confirm');
+  expect(hostApiClient.previewPluginUpdates).toHaveBeenCalledWith(candidates.map(p => p.plugin_id), expect.anything());
+  fireEvent.click(confirm);
+  expect(hostApiClient.applyPluginUpdates).toHaveBeenCalledExactlyOnceWith({ reviewed_updates: reviews });
+  await screen.findByTestId('plugin-task-ptask-1234');
 });

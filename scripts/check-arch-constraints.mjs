@@ -617,10 +617,10 @@ function checkZeroOsKeychainDeps(repoRoot) {
 
 // Check 8: zero-emojis
 function checkZeroEmojis(repoRoot) {
-  const textExtRe = /\.(rs|ts|tsx|js|jsx|mjs|cjs|css|html|md|yml|yaml|toml|json|sh)$/;
+  const textExtRe = /\.(rs|ts|tsx|js|jsx|mjs|cjs|css|html|md|yml|yaml|toml|json|sh|tpl|txt)$/;
   const candidates = [];
 
-  for (const dir of ['crates', 'apps', 'plugins', 'packages', 'scripts', 'tests', 'profiles', 'schemas', '.github', 'docs']) {
+  for (const dir of ['crates', 'apps', 'plugins', 'packages', 'scripts', 'tests', 'profiles', 'schemas', '.github', 'docs', 'charts', 'deploy']) {
     const full = path.join(repoRoot, dir);
     if (fs.existsSync(full)) {
       walkFiles(full, (f) => textExtRe.test(f), candidates);

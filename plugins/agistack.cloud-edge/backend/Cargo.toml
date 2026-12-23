@@ -1,6 +1,6 @@
 [package]
 name = "agistack-cloud-edge"
-version = "0.2.6"
+version = "0.2.10"
 edition = "2021"
 rust-version = "1.100.1"
 license = "MIT"
@@ -13,6 +13,7 @@ default = ["in-host"]
 in-host = [
     "agistack-plugin-sdk/in-host",
     "dep:agistack-cloud-edge-contracts",
+    "agistack-cloud-edge-contracts/in-host",
     "dep:agistack-contracts",
     "dep:agistack-harness",
     "dep:agistack-net-guard",

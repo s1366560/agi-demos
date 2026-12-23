@@ -56,17 +56,24 @@ async function mount(ctx, pkg, stage) {
   const snapshot = await get(agent+sessionId);
   assert.equal(snapshot.session_id, sessionId);
   await dispatch(page,{stage,sessionId,lease,assembly,snapshot});
-  const root = roots[stage] = page.locator('[data-test-stage="'+stage+'"]');
-  const locator = await variant.verify(root,next);
+  const seat = page.locator('[data-test-stage="'+stage+'"]');
+  const root = roots[stage] = ['agistack.rightbar','agistack.plan-todo','agistack.bot','agistack.orchestration','agistack.workflows','agistack.cua','agistack.deliverables','agistack.mcp','agistack.skills-rules','agistack.memory-graph','agistack.observability','agistack.subagent-team'].includes(id)
+    ? seat.frameLocator('iframe[data-plugin-frame="'+id+'"]').locator(id==='agistack.rightbar' ? 'body' : '#root') : seat;
+  const locator = await variant.verify(root,next,stage);
   const node = await locator.elementHandle();
-  const digest = await waitUntil(()=>responses.get(lease.entry), {timeoutMs:5000,label:id+' executed client'});
-  assert.equal(digest,pkg.client);
+  await waitUntil(()=>responses.has(lease.entry), {timeoutMs:5000,label:id+' executed client'});
+  const network = await responses.get(lease.entry);
+  const streamed = await page.evaluate(entry=>window.__testClientDigests?.get(entry),lease.entry);
+  // A dynamic import uses the network response. A frame must additionally
+  // match the bytes passed to its loader, even if CDP no longer has the body.
+  if (root !== seat) assert.equal(streamed,pkg.client,id+' streamed entry');
+  if (network || root === seat) assert.equal(network,pkg.client,id+' network entry');
   return {
     generation:lease.generation,
     async verify() {
       validate(await post(path+'/renew'));
       assert.ok(await node.evaluate(el=>el.isConnected),'original component still connected');
-      const control = await variant.verify(root,next);
+      const control = await variant.verify(root,next,stage);
       assert.ok(await control.isVisible(),id+' visible '+stage);
       assert.ok(await control.evaluate((el,prior)=>el===prior,node),'same node across changes');
     },

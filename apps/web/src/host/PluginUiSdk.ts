@@ -2,6 +2,7 @@ import type {
   ClientPluginProviderEntry, ClientPluginViewComponent, HeaderActionComponent, PluginSettingsActionComponent,
   PluginSettingsViewComponent, PluginUiSdk, SidebarWidgetEntry,
 } from '@agistack/plugin-ui-sdk';
+import { pendingClient } from './notifications/pending';
 import { scopedNavigation, type NavigationReader } from './rightbar/assembly';
 import { createUiServices } from '@/plugins/packages/uiServices';
 import { pluginRouteEventSource, pluginRouteStream } from '@/services/pluginRouteStream';
@@ -38,6 +39,8 @@ export function createPluginUiSdk(
     generation?: string;
     lease?: UiLeaseDto;
     pageLease?: boolean;
+    pendingOwner?: boolean;
+    notificationGeneration?: string;
     sources?: import('@/plugins/packages/uiServices').ScopeSources;
     navigate: (viewId: string) => void;
     notify: (message: string) => void;
@@ -134,6 +137,11 @@ export function createPluginUiSdk(
     else headers.delete('x-agistack-ui-lease');
     return { ...init, signal, headers };
   };
+  // A UI lease pins an artifact and has its own transport generation. Only a
+  // lease for the live artifact carries a notification declaration.
+  const policy = lease?.assembly?.notification_policies?.[pluginId];
+  const generation = lease ? (policy ? opts.notificationGeneration : undefined) : opts.generation;
+  const publication = opts.notices?.connectPlugin(pluginId, generation, lifetime.signal);
   const sdk: PluginUiSdk = {
     pluginId, scope, commands,
     execution: lease && Object.freeze({id: lease.lease_id, generation: lease.generation}),
@@ -198,8 +206,9 @@ export function createPluginUiSdk(
     ui: {
       ...ui,
       navigate: view => { if (!lifetime.signal.aborted) opts.navigate(view); },
-      notify: message => { if (!lifetime.signal.aborted) opts.notify(message); },
-      ...opts.notices?.connect(pluginId, lifetime.signal),
+      notify: message => publication?.notify(message),
+      ...publication,
+      ...(opts.pendingOwner === false ? {} : pendingClient(opts.notices, pluginId, generation, lifetime.signal)),
     },
     auth: {
       getPrincipal: () => lifetime.signal.aborted ? null : opts.getPrincipal(),
