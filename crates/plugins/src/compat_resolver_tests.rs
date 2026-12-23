@@ -105,7 +105,7 @@ fn version_entry(version: &str, contracts: MarketVersionContracts) -> MarketVers
 }
 
 #[test]
-fn desktop_020_resolves_bot_036_installable_and_040_requires_upgrade_without_false_compat_for_037()
+fn desktop_020_resolves_verified_037_and_036_installable_blocks_040_and_never_falsifies_unverified()
 {
     let m036 = bot_manifest("0.3.6", false);
     let m040 = bot_manifest("0.4.0", true);
@@ -163,8 +163,19 @@ fn desktop_020_resolves_bot_036_installable_and_040_requires_upgrade_without_fal
             ..Default::default()
         },
     );
-    // 0.3.7 is NOT in verified_baselines for desktop-0.2.0 (only verified on 0.3.0):
-    // must NEVER be falsely reported compatible for 0.2.0.
+    // Unverified build (verified only on 0.3.0, never verified on 0.2.0) must NOT be falsely compatible on 0.2.0.
+    let v038_unverified = version_entry(
+        "0.3.8",
+        MarketVersionContracts {
+            schema_version: Some("2.1".into()),
+            host_api: Some("^0.2.0".into()),
+            service_contracts: BTreeMap::from([("bot".into(), "^2.0.0".into())]),
+            service_fingerprints: BTreeMap::from([("bot".into(), fp_20.clone())]),
+            verified_baselines: vec!["desktop-0.3.0".into()],
+            ..Default::default()
+        },
+    );
+    // Empirically verified on official Desktop 0.2.0 Host (real signed 0.3.7 PASS): preserves 0.3.6 -> 0.3.7 upgrade!
     let v037 = version_entry(
         "0.3.7",
         MarketVersionContracts {
@@ -172,7 +183,7 @@ fn desktop_020_resolves_bot_036_installable_and_040_requires_upgrade_without_fal
             host_api: Some("^0.2.0".into()),
             service_contracts: BTreeMap::from([("bot".into(), "^2.0.0".into())]),
             service_fingerprints: BTreeMap::from([("bot".into(), fp_20.clone())]),
-            verified_baselines: vec!["desktop-0.3.0".into()],
+            verified_baselines: vec!["desktop-0.2.0".into(), "desktop-0.3.0".into()],
             ..Default::default()
         },
     );
@@ -188,17 +199,21 @@ fn desktop_020_resolves_bot_036_installable_and_040_requires_upgrade_without_fal
         },
     );
 
-    let mut summary = empty_summary("agistack.bot", "0.4.0", vec![v040, v037, v036]);
+    let mut summary = empty_summary(
+        "agistack.bot",
+        "0.4.0",
+        vec![v040, v038_unverified, v037, v036],
+    );
     summary.installed = true;
     summary.installed_version = Some("0.3.6".into());
 
     let (res, per_version) = resolve_market_item(&summary, &host_020, &host_releases, "stable");
-    assert_eq!(res.latest_installable_version.as_deref(), Some("0.3.6"));
+    assert_eq!(res.latest_installable_version.as_deref(), Some("0.3.7"));
     assert_eq!(
         res.latest_visible_requires_upgrade_version.as_deref(),
         Some("0.4.0")
     );
-    assert_eq!(res.status, MarketResolutionStatus::UpdateRequiresUpgrade);
+    assert_eq!(res.status, MarketResolutionStatus::Installable);
     assert_eq!(res.min_client_version.as_deref(), Some("0.3.0"));
     assert_eq!(res.min_host_version.as_deref(), Some("0.3.0"));
     assert!(res
@@ -206,7 +221,7 @@ fn desktop_020_resolves_bot_036_installable_and_040_requires_upgrade_without_fal
         .iter()
         .any(|c| c.contains("host.service.bot") && c.contains("^2.1.0")));
 
-    // Per-version states: 0.4.0 -> RequiresUpgrade, 0.3.7 -> UnsupportedOrUnknown (not verified on 0.2.0), 0.3.6 -> Installable.
+    // Per-version states: 0.4.0 -> RequiresUpgrade, 0.3.8 -> UnsupportedOrUnknown, 0.3.7 & 0.3.6 -> Installable.
     assert_eq!(
         per_version[0].state,
         VersionVisibilityState::RequiresUpgrade
@@ -217,6 +232,19 @@ fn desktop_020_resolves_bot_036_installable_and_040_requires_upgrade_without_fal
         VersionVisibilityState::UnsupportedOrUnknown
     );
     assert_eq!(per_version[2].state, VersionVisibilityState::Installable);
+    assert_eq!(per_version[3].state, VersionVisibilityState::Installable);
+
+    // Once user upgrades to 0.3.7 on Desktop 0.2.0, status becomes UpdateRequiresUpgrade (for 0.4.0).
+    summary.installed_version = Some("0.3.7".into());
+    let (res_at_037, _) = resolve_market_item(&summary, &host_020, &host_releases, "stable");
+    assert_eq!(
+        res_at_037.status,
+        MarketResolutionStatus::UpdateRequiresUpgrade
+    );
+    assert_eq!(
+        res_at_037.latest_installable_version.as_deref(),
+        Some("0.3.7")
+    );
 
     // On Desktop 0.3.0 (supports bot@2.0.0 & 2.1.0), 0.4.0 is Installable and 0.3.7/0.3.6 are also Installable for rollback.
     let host_030 = HostCapabilitiesSnapshot::new(

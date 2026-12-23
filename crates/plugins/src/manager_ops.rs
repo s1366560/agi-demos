@@ -357,7 +357,10 @@ impl PluginManager {
         &self,
         plugin_id: &str,
     ) -> Result<Vec<MarketVersionEntry>, String> {
-        self.market.versions_for(plugin_id).await
+        let host_snapshot = self.host_capabilities_snapshot();
+        self.market
+            .versions_for_with_host(plugin_id, Some(&host_snapshot), "stable")
+            .await
     }
 
     pub fn list_indexes(&self) -> Vec<MarketIndexConfig> {
@@ -532,6 +535,11 @@ impl PluginManager {
                     r.status
                         == crate::compat_resolver::MarketResolutionStatus::UpdateRequiresUpgrade
                 });
+            // Do not emit upgrade-only entries until API DTO serialization exposes
+            // `requires_client_upgrade` and `upgrade_version` (PR-C3).
+            if requires_client_upgrade {
+                continue;
+            }
             let upgrade_version =
                 resolution.and_then(|r| r.latest_visible_requires_upgrade_version.clone());
             let min_host_version = resolution.and_then(|r| r.min_host_version.clone());

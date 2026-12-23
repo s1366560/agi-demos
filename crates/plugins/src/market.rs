@@ -254,6 +254,14 @@ impl PluginMarketService {
                 }
                 if let Some(installable) = resolution.latest_installable_version.as_deref() {
                     item.version = installable.to_owned();
+                    if let Some(selected_spec) = item
+                        .versions
+                        .iter()
+                        .find(|v| v.version == installable)
+                        .and_then(|v| v.install_spec.clone())
+                    {
+                        item.install_spec = selected_spec;
+                    }
                     if let Some(inst_ver) = item.installed_version.as_deref() {
                         item.update_available =
                             match (SemVer::parse(installable), SemVer::parse(inst_ver)) {
@@ -264,7 +272,7 @@ impl PluginMarketService {
                 } else if item.installed {
                     item.update_available = false;
                 }
-                item.compatibility = Some(compat_report_from_resolution(
+                item.compatibility = Some(crate::compat_resolver::compat_report_from_resolution(
                     &item,
                     &resolution,
                     compat,
@@ -380,8 +388,17 @@ impl PluginMarketService {
     }
 
     pub async fn versions_for(&self, plugin_id: &str) -> Result<Vec<MarketVersionEntry>, String> {
+        self.versions_for_with_host(plugin_id, None, "stable").await
+    }
+
+    pub async fn versions_for_with_host(
+        &self,
+        plugin_id: &str,
+        host: Option<&agistack_runtime::HostCapabilitiesSnapshot>,
+        channel: &str,
+    ) -> Result<Vec<MarketVersionEntry>, String> {
         let resp = self
-            .search(
+            .search_with_host(
                 &MarketSearchQuery {
                     query: Some(plugin_id.to_string()),
                     page: 1,
@@ -390,6 +407,8 @@ impl PluginMarketService {
                 },
                 &BTreeMap::new(),
                 &CompatibilityStore::default(),
+                host,
+                channel,
             )
             .await;
         if let Some(found) = resp
@@ -574,35 +593,6 @@ impl PluginMarketService {
                 Ok((parse_dsh_hub_catalog(&payload, &idx.id)?, Vec::new()))
             }
             MarketIndexKind::Builtin | MarketIndexKind::LocalDir => Ok((Vec::new(), Vec::new())),
-        }
-    }
-}
-
-fn compat_report_from_resolution(
-    item: &MarketPluginSummary,
-    resolution: &crate::compat_resolver::MarketPluginResolution,
-    compat: &CompatibilityStore,
-    host: &agistack_runtime::HostCapabilitiesSnapshot,
-) -> crate::manifest::CompatibilityReport {
-    use crate::compat_resolver::MarketResolutionStatus;
-    match resolution.status {
-        MarketResolutionStatus::Installable | MarketResolutionStatus::UpdateRequiresUpgrade => {
-            compat.evaluate_for_profile(
-                &item.id,
-                &item.version,
-                item.engine_range.as_deref(),
-                &item.platforms,
-                Some(&host.profile),
-            )
-        }
-        MarketResolutionStatus::UpgradeRequired | MarketResolutionStatus::UnsupportedOrUnknown => {
-            crate::manifest::CompatibilityReport {
-                state: crate::manifest::CompatibilityState::Incompatible,
-                host_api_version: host.host_api.clone(),
-                required_engine: item.engine_range.clone(),
-                current_platform: format!("{}/{}", host.os_arch, host.profile),
-                reason: resolution.reason.clone(),
-            }
         }
     }
 }

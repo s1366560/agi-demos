@@ -671,3 +671,31 @@ fn compare_schema_version(a: &str, b: &str) -> std::cmp::Ordering {
     }
     parse_pair(a).cmp(&parse_pair(b))
 }
+
+pub(crate) fn compat_report_from_resolution(
+    item: &MarketPluginSummary,
+    resolution: &MarketPluginResolution,
+    compat: &crate::manifest::CompatibilityStore,
+    host: &HostCapabilitiesSnapshot,
+) -> crate::manifest::CompatibilityReport {
+    match resolution.status {
+        MarketResolutionStatus::Installable | MarketResolutionStatus::UpdateRequiresUpgrade => {
+            compat.evaluate_for_profile(
+                &item.id,
+                &item.version,
+                item.engine_range.as_deref(),
+                &item.platforms,
+                Some(&host.profile),
+            )
+        }
+        MarketResolutionStatus::UpgradeRequired | MarketResolutionStatus::UnsupportedOrUnknown => {
+            crate::manifest::CompatibilityReport {
+                state: crate::manifest::CompatibilityState::Incompatible,
+                host_api_version: host.host_api.clone(),
+                required_engine: item.engine_range.clone(),
+                current_platform: format!("{}/{}", host.os_arch, host.profile),
+                reason: resolution.reason.clone(),
+            }
+        }
+    }
+}
