@@ -133,6 +133,15 @@ fn contract_semver_matching_handles_ranges_and_prereleases() {
     assert!(!contract_version_satisfies("3.0.0", "^2.0.0").unwrap());
     assert!(contract_version_satisfies("2.1.3", "~2.1.0").unwrap());
     assert!(!contract_version_satisfies("2.2.0", "~2.1.0").unwrap());
+    assert!(contract_version_satisfies("2.1.0", "~2").unwrap());
+    assert!(!contract_version_satisfies("3.0.0", "~2").unwrap());
+    assert!(contract_version_satisfies("0.0.5", "^0.0").unwrap());
+    assert!(!contract_version_satisfies("0.1.0", "^0.0").unwrap());
+    assert!(contract_version_satisfies("0.5.0", "^0").unwrap());
+    assert!(!contract_version_satisfies("1.0.0", "^0").unwrap());
+    assert!(contract_version_satisfies("2.4.1", "=2").unwrap());
+    assert!(contract_version_satisfies("2.1.9", "<=2.1").unwrap());
+    assert!(!contract_version_satisfies("2.2.0", "<=2.1").unwrap());
     assert!(contract_version_satisfies("2.1.0", ">=2.0.0 <3.0.0").unwrap());
     assert!(contract_version_satisfies("1.5.0", "^1.2.0 || ^2.0.0").unwrap());
     assert!(contract_version_satisfies("2.1.0", "*").unwrap());
