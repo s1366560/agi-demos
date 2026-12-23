@@ -153,7 +153,7 @@ impl PluginManager {
             }
         }
         self.kernel
-            .preflight_guest_service_with_contracts(&manifest, &contracts)
+            .record_verified_package_contracts(&manifest, &contracts)
             .map_err(|error| {
                 let message = error.to_string();
                 if message.contains("incompatible guest service contract")
