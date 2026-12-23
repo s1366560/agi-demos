@@ -290,6 +290,7 @@ struct MemQuotaState {
     ledger: Vec<UsageLedgerEventDto>,
     idempotency_to_event: BTreeMap<String, UsageLedgerEventDto>,
     counters: BTreeMap<String, AuthoritativeCounters>,
+    monthly_token_signed_totals: BTreeMap<String, i128>,
 }
 
 /// Thread-safe in-memory [`QuotaLedger`] with strict mutex serialization for deterministic tests
@@ -306,6 +307,10 @@ impl InMemoryQuotaLedger {
 
     pub fn set_counters(&self, tenant_id: &str, counters: AuthoritativeCounters) {
         if let Ok(mut guard) = self.state.lock() {
+            guard.monthly_token_signed_totals.insert(
+                tenant_id.to_string(),
+                i128::from(counters.monthly_model_tokens),
+            );
             guard.counters.insert(tenant_id.to_string(), counters);
         }
     }
@@ -596,11 +601,15 @@ impl QuotaLedger for InMemoryQuotaLedger {
             idempotency_key: input.idempotency_key.clone(),
             recorded_at_ms: now_ms(),
         };
-        if input.dimension == QuotaDimension::MonthlyModelTokens && input.delta > 0 {
-            let entry = guard.counters.entry(input.tenant_id).or_default();
-            entry.monthly_model_tokens = entry
-                .monthly_model_tokens
-                .saturating_add(input.delta as u64);
+        if input.dimension == QuotaDimension::MonthlyModelTokens {
+            let state = &mut *guard;
+            let entry = state.counters.entry(input.tenant_id.clone()).or_default();
+            let signed = state
+                .monthly_token_signed_totals
+                .entry(input.tenant_id)
+                .or_insert_with(|| i128::from(entry.monthly_model_tokens));
+            *signed = signed.saturating_add(i128::from(input.delta));
+            entry.monthly_model_tokens = (*signed).clamp(0, i128::from(u64::MAX)) as u64;
         }
         guard
             .idempotency_to_event
@@ -721,3 +730,7 @@ pub(crate) fn usage_event_matches_input(
         && existing.model_id == input.model_id
         && existing.resource_ref == input.resource_ref
 }
+
+#[cfg(test)]
+#[path = "quota_tests.rs"]
+mod signed_delta_tests;
