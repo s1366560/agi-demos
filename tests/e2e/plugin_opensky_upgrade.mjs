@@ -379,14 +379,14 @@ test(
     // Open an isolated browser session on V1, then start a hand-approved browser
     // click that suspends on an open Approval Window under generation V1.
     const opened = await desktopHost.json('POST', `${API_BASE}/command`, {
-      json: { text: 'open browser https://example.com' },
+      json: { text: '/browser open https://example.com' },
     });
     assert.equal(opened.handled_locally, true);
     assert.equal(opened.status, 'completed');
 
     activeGate = bridge.armConsentGate();
     const v1PendingClick = desktopHost.request('POST', `${API_BASE}/command`, {
-      json: { text: 'browser click Pay' },
+      json: { text: '/browser click Pay' },
       timeoutMs: 60000,
     });
 

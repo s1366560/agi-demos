@@ -230,7 +230,8 @@ impl DesktopControlPort {
             Ok(frame) => Ok(frame),
             Err(native_err)
                 if self.bridge.is_connected()
-                    && !native_err.contains("experimental_backend_restricted") =>
+                    && !native_err.contains("experimental_backend_restricted")
+                    && !native_err.contains("window_lock_violation") =>
             {
                 let raw = self
                     .bridge
@@ -489,7 +490,15 @@ impl ScopedDesktopPort for DesktopControlPort {
                 .driver
                 .active_controls(window_id.as_deref(), max_depth)
                 .await
-                .map(|nodes| json!({ "controls": filter_password_controls(nodes) })),
+                .map(|nodes| {
+                    let focused_is_password = nodes
+                        .iter()
+                        .any(|node| node.focused && crate::driver::is_password_control(node));
+                    json!({
+                        "controls": filter_password_controls(nodes),
+                        "focused_is_password": focused_is_password,
+                    })
+                }),
             DesktopInspectRequest::BackgroundControls {
                 window_id,
                 max_depth,

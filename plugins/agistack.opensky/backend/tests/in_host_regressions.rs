@@ -4,6 +4,8 @@
 mod rebound;
 #[path = "support/recording_mock.rs"]
 mod recording_mock;
+#[path = "support/risk_model.rs"]
+mod risk_model;
 mod support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,6 +18,7 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 
 use rebound::MockReboundPublisher;
+use risk_model::{bind_scripted_risk_model, parse_review_payload, verdict_output};
 use support::{
     call_route, call_route_as, invoke_desktop_tool, invoke_desktop_tool_with_args, make_action,
     make_control, parse_json, setup_opensky, solid_png_frame, MockAgentRuntime,
@@ -41,8 +44,24 @@ fn tenant_principal(
 /// to bypass `unnamed_click` review; they must inspect actual click coordinates `(500, 500)`.
 #[tokio::test]
 async fn coordinate_less_click_uses_actual_target_not_focused_control() {
-    let h = setup_opensky(None, &[]).await;
+    let h = setup_opensky(None, &["llm:use"]).await;
     assert!(h.arbiter.current_epoch() >= 1);
+    let _reviewer = bind_scripted_risk_model(
+        &h.kernel,
+        "openai",
+        "gpt-5-mini",
+        Arc::new(|prompt| {
+            let is_delete = parse_review_payload(prompt)
+                .and_then(|v| v["control_name"].as_str().map(str::to_owned))
+                .is_some_and(|n| n.contains("Delete"));
+            if is_delete {
+                verdict_output("delete", true, "Deletes user account")
+            } else {
+                verdict_output("none", false, "Benign UI control")
+            }
+        }),
+    )
+    .await;
     h.driver.set_capture_frame(solid_png_frame(15, 25, 35));
     let mut focused_harmless = make_control("btn-refresh", "button", "Refresh", 50.0, 50.0);
     focused_harmless.focused = true;
@@ -63,7 +82,7 @@ async fn coordinate_less_click_uses_actual_target_not_focused_control() {
         }));
 
     // Display center (960, 540) has NO control -> unnamed_click forces hand consent even though
-    // a harmless "Refresh" button is focused at (50, 50).
+    // a harmless "Refresh" button is focused at (50, 50) and reviewer returns "none".
     let tool_err = invoke_desktop_tool(&h.kernel, vec![make_action("click", "none")]).await;
     assert!(tool_err.is_err());
     assert_eq!(consent_calls.load(Ordering::SeqCst), 1);
@@ -73,13 +92,13 @@ async fn coordinate_less_click_uses_actual_target_not_focused_control() {
     );
     assert!(h.driver.recorded_actions().is_empty());
 
-    // Local command `click` must behave identically.
+    // Explicit protocol directive `/click` must behave identically.
     let cmd_resp = call_route(
         &h.kernel,
         "POST",
         "/command",
         Some(json!(OpenskyCommandRequest {
-            text: "click".into(),
+            text: "/click".into(),
             locale: Some("en".into()),
             source: Some("bar".into()),
             session_id: None,
@@ -422,7 +441,7 @@ async fn rbac_enforced_on_command_learn_and_multi_tenant_isolation_holds() {
         "POST",
         "/command",
         Some(json!(OpenskyCommandRequest {
-            text: "learn workflow secret-flow".into(),
+            text: "/learn start secret-flow".into(),
             locale: Some("en".into()),
             source: Some("bar".into()),
             session_id: None,
@@ -456,7 +475,7 @@ async fn rbac_enforced_on_command_learn_and_multi_tenant_isolation_holds() {
         "POST",
         "/command",
         Some(json!(OpenskyCommandRequest {
-            text: "learn workflow alpha-flow".into(),
+            text: "/learn start alpha-flow".into(),
             locale: Some("en".into()),
             source: Some("bar".into()),
             session_id: None,
@@ -540,7 +559,7 @@ async fn emergency_stop_halts_active_recording_and_persists_managed_artifact() {
         &h.kernel,
         "POST",
         "/command",
-        Some(json!({ "text": "record 3s", "locale": "en" })),
+        Some(json!({ "text": "/record 3", "locale": "en" })),
     )
     .await;
     assert_eq!(started.status, 200);
@@ -548,13 +567,13 @@ async fn emergency_stop_halts_active_recording_and_persists_managed_artifact() {
         parse_json(&call_route(&h.kernel, "GET", "/status", None).await);
     assert!(status_recording.recording_active);
 
-    // Emergency stop (`POST /command` "stop") MUST issue capture.record_stop, clear recording_active,
+    // Emergency stop (`POST /command` "/stop") MUST issue capture.record_stop, clear recording_active,
     // and finalize the managed artifact path in `GET /recordings`.
     let stopped = call_route(
         &h.kernel,
         "POST",
         "/command",
-        Some(json!({ "text": "stop", "locale": "en" })),
+        Some(json!({ "text": "/stop", "locale": "en" })),
     )
     .await;
     assert_eq!(stopped.status, 200);

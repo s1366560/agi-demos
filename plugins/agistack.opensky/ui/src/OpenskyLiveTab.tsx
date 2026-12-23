@@ -177,7 +177,7 @@ export function OpenskyLiveTab({ sdk }: OpenskyLiveTabProps): React.JSX.Element 
   const handleClickBadge = async (num: number): Promise<void> => {
     try {
       await submitCommand(sdk, {
-        text: `click ${num}`,
+        text: `/badges click ${num}`,
         locale: activeLocale,
         source: 'live_tab',
         session_id: null,

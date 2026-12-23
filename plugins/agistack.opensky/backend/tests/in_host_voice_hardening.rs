@@ -492,12 +492,12 @@ async fn live_voice_model_cannot_downgrade_session_window_only_lock() {
         .await
         .expect("mount binder");
 
-    // Lock current window via canonical local command so `POST /voice { window_only: true }` starts cleanly.
+    // Lock current window via explicit protocol directive so `POST /voice { window_only: true }` starts cleanly.
     let lock_resp = call_route(
         &h.kernel,
         "POST",
         "/command",
-        Some(json!({ "text": "use this window", "locale": "en", "source": "floating_bar" })),
+        Some(json!({ "text": "/window lock", "locale": "en", "source": "floating_bar" })),
     )
     .await;
     assert_eq!(lock_resp.status, 200);

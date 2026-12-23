@@ -712,7 +712,7 @@ export function FloatingBarView({
               key={badge.control_ref}
               type="button"
               className="btn sm"
-              onClick={() => void sendCommandText(`click ${badge.number}`)}
+              onClick={() => void sendCommandText(`/badges click ${badge.number}`)}
             >
               <span className="count-badge">{badge.number}</span>
               <span>{badge.label}</span>
@@ -721,7 +721,7 @@ export function FloatingBarView({
           <button
             type="button"
             className="btn ghost sm"
-            onClick={() => void sendCommandText('hide numbers')}
+            onClick={() => void sendCommandText('/badges hide')}
           >
             {tr('opensky.bar.hideBadges')}
           </button>

@@ -1,5 +1,6 @@
-//! Regression tests covering Review Round 1 security, bounds, parser,
-//! workflow amplification, wasm32 clamping, and shortcut findings.
+//! Regression tests covering security, bounds, strict protocol parser,
+//! structural risk floors, workflow amplification, wasm32 clamping, and
+//! shortcut handling.
 
 use std::collections::BTreeMap;
 
@@ -9,15 +10,22 @@ use super::action;
 use crate::policy::*;
 
 #[test]
-fn risk_classifier_strips_zero_width_and_bidi_before_keyword_and_banking_matching() {
+fn risk_proposal_escapes_zero_width_bidi_and_control_characters_while_failing_closed() {
     let injected_cases = [
-        ("Del\u{200B}ete account", RiskCost::Delete, "[U+200B]"),
-        ("P\u{00AD}ay now", RiskCost::Pay, "[U+00AD]"),
-        ("Del\u{FEFF}ete all", RiskCost::Delete, "[U+FEFF]"),
-        ("支\u{200B}付", RiskCost::Pay, "[U+200B]"),
-        ("De\u{202E}lete\u{202C}", RiskCost::Delete, "[U+202E]"),
+        ("Del\u{200B}ete account", "[U+200B]"),
+        ("P\u{00AD}ay now", "[U+00AD]"),
+        ("Del\u{FEFF}ete all", "[U+FEFF]"),
+        ("支\u{200B}付", "[U+200B]"),
+        ("De\u{202E}lete\u{202C}", "[U+202E]"),
+        ("Delete\tCmd+Backspace", "[U+0009]"),
+        ("Pay\u{2028}now", "[U+2028]"),
+        ("Pay\u{2029}now", "[U+2029]"),
+        ("Delete\rall", "[U+000D]"),
+        ("Delete\x0ball", "[U+000B]"),
+        ("Delete\x0call", "[U+000C]"),
+        ("Delete\u{0085}all", "[U+0085]"),
     ];
-    for (label, expected_cost, expected_escape) in injected_cases {
+    for (label, expected_escape) in injected_cases {
         let mut click = action("click", "none");
         click.x = Some(100.0);
         click.y = Some(100.0);
@@ -29,125 +37,21 @@ fn risk_classifier_strips_zero_width_and_bidi_before_keyword_and_banking_matchin
             },
         );
         assert_eq!(
-            verdict.cost, expected_cost,
-            "hidden chars must not bypass risk classification for '{label}'"
-        );
-        assert!(verdict.needs_hand);
-        assert!(
-            verdict.sanitized_proposal.contains(expected_escape),
-            "sanitized proposal must still expose {expected_escape}: {}",
-            verdict.sanitized_proposal
-        );
-    }
-
-    let mut click = action("click", "none");
-    click.x = Some(100.0);
-    click.y = Some(100.0);
-    let bank_verdict = classify_risk(
-        &click,
-        &RiskContext {
-            control_name: Some("Continue".into()),
-            browser_url: Some("https://secure.ch\u{200B}ase.com/transfer".into()),
-            ..Default::default()
-        },
-    );
-    assert_eq!(bank_verdict.cost, RiskCost::Pay);
-    assert!(bank_verdict.needs_hand);
-}
-
-#[test]
-fn whitespace_separators_preserve_word_boundaries_in_risk_classification() {
-    let label_cases = [
-        ("Delete\tCmd+Backspace", RiskCost::Delete, "[U+0009]"),
-        ("Pay\u{2028}now", RiskCost::Pay, "[U+2028]"),
-        ("Pay\u{2029}now", RiskCost::Pay, "[U+2029]"),
-        ("Delete\rall", RiskCost::Delete, "[U+000D]"),
-        ("Delete\x0ball", RiskCost::Delete, "[U+000B]"),
-        ("Delete\x0call", RiskCost::Delete, "[U+000C]"),
-        ("Delete\u{0085}all", RiskCost::Delete, "[U+0085]"),
-    ];
-    for (label, expected_cost, expected_escape) in label_cases {
-        let mut click = action("click", "none");
-        click.x = Some(120.0);
-        click.y = Some(120.0);
-        let verdict = classify_risk(
-            &click,
-            &RiskContext {
-                control_name: Some(label.into()),
-                ..Default::default()
-            },
-        );
-        assert_eq!(
-            verdict.cost, expected_cost,
-            "whitespace separator in '{label}' must preserve word boundary"
-        );
-        assert!(verdict.needs_hand);
-        assert!(
-            verdict.sanitized_proposal.contains(expected_escape),
-            "sanitized proposal must still escape {expected_escape}: {}",
-            verdict.sanitized_proposal
-        );
-    }
-
-    let mut click = action("click", "none");
-    click.x = Some(120.0);
-    click.y = Some(120.0);
-    for title in [
-        "Wire\ttransfer - Portal",
-        "Wire\r\ntransfer - Portal",
-        "Wire\u{2028}transfer",
-    ] {
-        let verdict = classify_risk(
-            &click,
-            &RiskContext {
-                control_name: Some("Continue".into()),
-                foreground_window_title: Some(title.into()),
-                ..Default::default()
-            },
-        );
-        assert_eq!(
             verdict.cost,
-            RiskCost::Pay,
-            "banking title '{title}' must preserve word boundary"
+            RiskCost::Unknown,
+            "mutating click without audited agent verdict must fail closed for '{label}'"
         );
         assert!(verdict.needs_hand);
-    }
-}
-
-#[test]
-fn harmless_prefix_does_not_blind_trailing_destructive_or_pay_keywords() {
-    let bypass_cases = [
-        ("Order history - Delete all", RiskCost::Delete),
-        ("Move down and delete", RiskCost::Delete),
-        ("Move up to Pay $500", RiskCost::Pay),
-        ("Order by date and buy now", RiskCost::Pay),
-    ];
-    for (label, expected_cost) in bypass_cases {
-        let mut click = action("click", "none");
-        click.x = Some(150.0);
-        click.y = Some(150.0);
-        let verdict = classify_risk(
-            &click,
-            &RiskContext {
-                control_name: Some(label.into()),
-                ..Default::default()
-            },
+        assert!(
+            verdict.sanitized_proposal.contains(expected_escape),
+            "sanitized proposal must expose {expected_escape}: {}",
+            verdict.sanitized_proposal
         );
-        assert_eq!(
-            verdict.cost, expected_cost,
-            "trailing keyword in '{label}' must still classify as {expected_cost:?}"
-        );
-        assert!(verdict.needs_hand);
     }
 
-    // Pure harmless labels remain RiskCost::None.
-    for safe in [
-        "Order history",
-        "Move up",
-        "Move down",
-        "Order by date",
-        "Orders",
-    ] {
+    // Even innocuous-sounding labels must never silently default to RiskCost::None
+    // without an audited agent verdict.
+    for safe in ["Order history", "Move up", "Move down", "Orders"] {
         let mut click = action("click", "none");
         click.x = Some(150.0);
         click.y = Some(150.0);
@@ -160,10 +64,10 @@ fn harmless_prefix_does_not_blind_trailing_destructive_or_pay_keywords() {
         );
         assert_eq!(
             verdict.cost,
-            RiskCost::None,
-            "safe label '{safe}' must remain RiskCost::None"
+            RiskCost::Unknown,
+            "mutating click '{safe}' must fail closed without an audited agent verdict"
         );
-        assert!(!verdict.needs_hand);
+        assert!(verdict.needs_hand);
     }
 }
 
@@ -194,40 +98,44 @@ fn declared_unknown_effect_and_unnamed_clicks_align_cost_and_needs_hand() {
     let mut unnamed_click = action("click", "none");
     unnamed_click.x = Some(400.0);
     unnamed_click.y = Some(400.0);
+    let floor = structural_risk_floor(&unnamed_click, &RiskContext::default());
+    assert_eq!(floor.floor_cost, RiskCost::Unknown);
+    assert!(floor.floor_needs_hand);
     let click_verdict = classify_risk(&unnamed_click, &RiskContext::default());
     assert_eq!(click_verdict.cost, RiskCost::Unknown);
     assert!(click_verdict.needs_hand);
 }
 
 #[test]
-fn local_command_parser_rejects_ambiguous_learning_browser_and_copy_region_inputs() {
-    // Finding 5: "learn workflows" must not parse as Learn { name: "s" }.
+fn protocol_command_parser_rejects_malformed_learn_browser_and_screenshot_region_inputs() {
     assert_eq!(
-        parse_local_command("learn workflows", "en", false),
+        parse_protocol_command("/learn start"),
         Some(LocalCommand::Learning(LearningCommand::Invalid))
     );
     assert_eq!(
-        parse_local_command("learn workflow", "en", false),
+        parse_protocol_command("/learn start Invalid_Slug"),
+        Some(LocalCommand::Learning(LearningCommand::Invalid))
+    );
+    assert_eq!(
+        parse_protocol_command("/learn extra"),
         Some(LocalCommand::Learning(LearningCommand::Invalid))
     );
 
-    // Finding 6: bare "browser" and "close browser extra" must return BrowserCommand::Invalid.
     assert_eq!(
-        parse_local_command("browser", "en", false),
+        parse_protocol_command("/browser"),
         Some(LocalCommand::Browser(BrowserCommand::Invalid))
     );
     assert_eq!(
-        parse_local_command("close browser extra", "en", false),
+        parse_protocol_command("/browser close extra"),
         Some(LocalCommand::Browser(BrowserCommand::Invalid))
     );
 
-    // Finding 7: non-numeric tokens inside copy region must be rejected strictly.
     assert_eq!(
-        parse_local_command("copy region 10 foo 20 bar 30 40 delete all", "en", false),
+        parse_protocol_command("/screenshot 10 foo 20 bar 30 40 delete all"),
         None
     );
     assert_eq!(
-        parse_local_command("copy region 10 20 300 400", "en", false),
+        parse_protocol_command("/screenshot 10 20 300 400"),
         Some(LocalCommand::CopyRegion {
             x: 10.0,
             y: 20.0,
@@ -276,28 +184,65 @@ fn dispatch_layout_badges_clamps_u64_max_count_without_wasm32_truncation() {
 }
 
 #[test]
-fn risky_alt_modified_close_quit_and_bare_modifier_key_down_classify_accurately() {
+fn risky_alt_modified_close_quit_and_bare_modifier_key_down_floors_are_accurate() {
     for chord in ["Cmd+Option+W", "Cmd+Option+Shift+Q", "Ctrl+Alt+W"] {
         let mut press = action("press", "none");
         press.text = Some(chord.into());
-        let verdict = classify_risk(&press, &RiskContext::default());
+        let floor = structural_risk_floor(&press, &RiskContext::default());
         assert_eq!(
-            verdict.cost,
+            floor.floor_cost,
             RiskCost::Delete,
-            "shortcut '{chord}' must classify as Delete"
+            "shortcut '{chord}' must establish Delete floor"
         );
-        assert!(verdict.needs_hand);
+        assert!(floor.floor_needs_hand);
     }
 
     for modifier in ["shift", "ctrl", "alt", "meta", "cmd"] {
         let mut kd = action("key_down", "none");
         kd.text = Some(modifier.into());
-        let verdict = classify_risk(&kd, &RiskContext::default());
+        let floor = structural_risk_floor(&kd, &RiskContext::default());
         assert_eq!(
-            verdict.cost,
+            floor.floor_cost,
             RiskCost::None,
-            "key_down('{modifier}') must not be flagged as Unknown"
+            "key_down('{modifier}') must not have an Unknown structural floor"
         );
-        assert!(!verdict.needs_hand);
+        assert!(!floor.floor_needs_hand);
+        assert!(floor.requires_agent_review);
     }
+}
+
+#[test]
+fn workflow_scroll_handles_i32_min_keyboard_rejects_coords_and_label_handles_double_spaces() {
+    assert!(matches!(
+        compile_workflow_step("scroll -2147483648", true),
+        Err(PolicyError::InvalidWorkflowStep { .. })
+    ));
+
+    for (kind, text) in [
+        ("type", "secret"),
+        ("press", "primary+c"),
+        ("key_down", "shift"),
+        ("key_up", "shift"),
+    ] {
+        let mut step = action(kind, "none");
+        step.text = Some(text.into());
+        step.x = Some(500.0);
+        step.y = Some(500.0);
+        assert!(
+            matches!(
+                validate_desktop_batch(&[step]),
+                Err(PolicyError::InvalidArgument { index: 0, .. })
+            ),
+            "keyboard action '{kind}' with x/y coordinates must be rejected"
+        );
+    }
+
+    assert_eq!(
+        parse_protocol_command("/label 100   200   Submit Now"),
+        Some(LocalCommand::Label {
+            text: "Submit Now".into(),
+            x: 100.0,
+            y: 200.0,
+        })
+    );
 }

@@ -98,10 +98,10 @@ async fn opensky_browser_isolates_tenant_close_confirms_spa_pixel_clicks_and_rej
 
     // 1. IPv6 SSRF aliases and octal IPv4 are blocked before touching Electron.
     for blocked_url in [
-        "open browser https://[::127.0.0.1]/admin",
-        "open browser https://[fec0::1]/site",
-        "open browser https://[2002:7f00:1::]/6to4",
-        "open browser https://0177.0.0.1/octal",
+        "/browser open https://[::127.0.0.1]/admin",
+        "/browser open https://[fec0::1]/site",
+        "/browser open https://[2002:7f00:1::]/6to4",
+        "/browser open https://0177.0.0.1/octal",
     ] {
         let resp = call_route_as(
             &h.kernel,
@@ -122,7 +122,7 @@ async fn opensky_browser_isolates_tenant_close_confirms_spa_pixel_clicks_and_rej
         &tenant_a,
         "POST",
         "/command",
-        Some(cmd_body("open browser https://spa.example.com/dashboard")),
+        Some(cmd_body("/browser open https://spa.example.com/dashboard")),
     )
     .await;
     assert_eq!(bad_open.status, 502);
@@ -130,13 +130,13 @@ async fn opensky_browser_isolates_tenant_close_confirms_spa_pixel_clicks_and_rej
     closed_ids.lock().unwrap().clear();
     return_missing_origin.store(false, Ordering::SeqCst);
 
-    // 3. Tenant A opens a browser; Tenant B running `browser close` makes ZERO IPC calls and cannot close Tenant A's session.
+    // 3. Tenant A opens a browser; Tenant B running `/browser close` makes ZERO IPC calls and cannot close Tenant A's session.
     let open_a = call_route_as(
         &h.kernel,
         &tenant_a,
         "POST",
         "/command",
-        Some(cmd_body("open browser https://spa.example.com/dashboard")),
+        Some(cmd_body("/browser open https://spa.example.com/dashboard")),
     )
     .await;
     assert_eq!(open_a.status, 200);
@@ -146,7 +146,7 @@ async fn opensky_browser_isolates_tenant_close_confirms_spa_pixel_clicks_and_rej
         &tenant_b,
         "POST",
         "/command",
-        Some(cmd_body("browser close")),
+        Some(cmd_body("/browser close")),
     )
     .await;
     assert_eq!(close_b.status, 200);
@@ -161,7 +161,7 @@ async fn opensky_browser_isolates_tenant_close_confirms_spa_pixel_clicks_and_rej
         &tenant_a,
         "POST",
         "/command",
-        Some(cmd_body("browser click Open Menu")),
+        Some(cmd_body("/browser click Open Menu")),
     )
     .await;
     assert_eq!(click_a.status, 200);
@@ -174,7 +174,7 @@ async fn opensky_browser_isolates_tenant_close_confirms_spa_pixel_clicks_and_rej
         &h.kernel,
         "POST",
         "/command",
-        Some(cmd_body("browser close")),
+        Some(cmd_body("/browser close")),
     )
     .await;
     assert_eq!(close_a.status, 200);
@@ -223,7 +223,7 @@ async fn opensky_concurrent_browser_opens_close_displaced_electron_session() {
             &k1,
             "POST",
             "/command",
-            Some(cmd_body("open browser https://conc.example.com/1")),
+            Some(cmd_body("/browser open https://conc.example.com/1")),
         )
         .await
     });
@@ -233,7 +233,7 @@ async fn opensky_concurrent_browser_opens_close_displaced_electron_session() {
             &k2,
             "POST",
             "/command",
-            Some(cmd_body("open browser https://conc.example.com/2")),
+            Some(cmd_body("/browser open https://conc.example.com/2")),
         )
         .await
     });
@@ -249,4 +249,41 @@ async fn opensky_concurrent_browser_opens_close_displaced_electron_session() {
         1,
         "displaced concurrent browser session must be closed cleanly; got {closed:?}"
     );
+}
+
+#[tokio::test]
+async fn opensky_browser_commands_require_hand_consent_and_verify_post_commit_dom_change() {
+    let h = setup_opensky(Some(json!({ "review_mode": "never" })), &[]).await;
+    let mock = crate::browser_mock::install_mock_browser_bridge(&h.bridge);
+    let run_cmd = |text: &str| call_route(&h.kernel, "POST", "/command", Some(cmd_body(text)));
+
+    let open_resp = run_cmd("/browser open https://shop.example.com/checkout").await;
+    assert_eq!(open_resp.status, 200);
+    assert!(parse_json::<OpenskyCommandResponse>(&open_resp).handled_locally);
+
+    let denied = run_cmd("/browser in Checkout > click Submit").await;
+    assert_eq!(denied.status, 403);
+    assert_eq!(mock.commit_calls.load(Ordering::SeqCst), 0);
+    let proposal = mock.last_consent_proposal.lock().unwrap().clone().unwrap();
+    assert_eq!(proposal["requires_scroll"], json!(true));
+    assert!(proposal["preview_image_base64"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+
+    mock.consent_approved.store(true, Ordering::SeqCst);
+    let no_change = run_cmd("/browser type Email=alice@example.com").await;
+    assert_ne!(no_change.status, 200);
+    assert_eq!(mock.commit_calls.load(Ordering::SeqCst), 1);
+
+    mock.dom_mutates.store(true, Ordering::SeqCst);
+    let ok_select = run_cmd("/browser select Shipping=Express").await;
+    assert_eq!(ok_select.status, 200);
+    let parsed: OpenskyCommandResponse = parse_json(&ok_select);
+    assert!(parsed.handled_locally);
+    assert!(parsed.needs_hand);
+    assert_eq!(parsed.status, "completed");
+    assert_eq!(mock.commit_calls.load(Ordering::SeqCst), 2);
+
+    let closed = run_cmd("/browser close").await;
+    assert_eq!(closed.status, 200);
 }

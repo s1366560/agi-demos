@@ -595,11 +595,17 @@ pub async fn query_foreground_identity(
 
 /// Queries active controls including password metadata flags strictly for local
 /// Guard risk & learning-exclusion checks (values are cleared immediately).
-pub async fn query_active_controls_raw(
+#[derive(Debug, Clone, Default)]
+pub struct ActiveControlsSnapshot {
+    pub controls: Vec<RawControlNode>,
+    pub focused_is_password: bool,
+}
+
+pub async fn query_active_controls_snapshot(
     host: &ScopedHostApi,
     principal: &PrincipalContext,
     window_id: Option<String>,
-) -> RuntimeResult<Vec<RawControlNode>> {
+) -> RuntimeResult<ActiveControlsSnapshot> {
     let resp = host
         .desktop_inspect_call(
             principal,
@@ -615,6 +621,11 @@ pub async fn query_active_controls_raw(
                 .unwrap_or_else(|| "active controls unavailable".into()),
         ));
     }
+    let focused_is_password = resp
+        .data
+        .get("focused_is_password")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let controls_val = resp
         .data
         .get("controls")
@@ -627,7 +638,20 @@ pub async fn query_active_controls_raw(
             n.value = None;
         }
     }
-    Ok(nodes)
+    Ok(ActiveControlsSnapshot {
+        controls: nodes,
+        focused_is_password,
+    })
+}
+
+pub async fn query_active_controls_raw(
+    host: &ScopedHostApi,
+    principal: &PrincipalContext,
+    window_id: Option<String>,
+) -> RuntimeResult<Vec<RawControlNode>> {
+    Ok(query_active_controls_snapshot(host, principal, window_id)
+        .await?
+        .controls)
 }
 
 pub async fn query_active_controls(

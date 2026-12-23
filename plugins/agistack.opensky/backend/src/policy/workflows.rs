@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use agistack_opensky_contracts::OpenskyWorkflowStepDto;
 
-use super::commands::{parse_local_command, LocalCommand};
+use super::commands::{
+    is_allowlisted_open_target, is_valid_chord, normalize_shortcut, MAX_LABEL_CHARS,
+    MAX_SCROLL_DELTA,
+};
 use super::PolicyError;
 
 const MAX_LINE_CHARS: usize = 5_000;
@@ -201,33 +204,67 @@ pub fn compile_workflow_step(
         });
     }
 
-    match parse_local_command(trimmed, "auto", false) {
-        Some(LocalCommand::Open { target }) => {
+    if let Some(target_raw) = strip_prefix_ci(trimmed, "open ") {
+        let target = target_raw.trim().to_ascii_lowercase();
+        if is_allowlisted_open_target(&target) {
             let mut step = empty_step("open", trimmed);
             step.text = Some(target);
-            Ok(step)
+            return Ok(step);
         }
-        Some(LocalCommand::Scroll { dy }) => {
+    }
+
+    if let Some(scroll_raw) = strip_prefix_ci(trimmed, "scroll ") {
+        let s = scroll_raw.trim().to_ascii_lowercase();
+        let dy = if s == "up" {
+            Some(-600)
+        } else if s == "down" {
+            Some(600)
+        } else if let Some(rest) = s.strip_prefix("up ") {
+            rest.trim()
+                .parse::<i32>()
+                .ok()
+                .filter(|&n| n > 0 && n <= MAX_SCROLL_DELTA)
+                .map(|n| -n)
+        } else if let Some(rest) = s.strip_prefix("down ") {
+            rest.trim()
+                .parse::<i32>()
+                .ok()
+                .filter(|&n| n > 0 && n <= MAX_SCROLL_DELTA)
+        } else {
+            s.parse::<i32>()
+                .ok()
+                .filter(|&n| n != 0 && (-MAX_SCROLL_DELTA..=MAX_SCROLL_DELTA).contains(&n))
+        };
+        if let Some(dy) = dy {
             let mut step = empty_step("scroll", trimmed);
             step.dy = Some(dy);
-            Ok(step)
+            return Ok(step);
         }
-        Some(LocalCommand::Press { chord }) => {
+    }
+
+    if let Some(chord_raw) = strip_prefix_ci(trimmed, "press ") {
+        let chord = normalize_shortcut(chord_raw.trim());
+        if !chord.is_empty() && is_valid_chord(&chord) {
             let mut step = empty_step("press", trimmed);
             step.text = Some(chord);
-            Ok(step)
+            return Ok(step);
         }
-        Some(LocalCommand::Label { text, x, y }) => {
-            let mut step = empty_step("label", trimmed);
-            step.text = Some(text);
-            step.x = Some(x);
-            step.y = Some(y);
-            Ok(step)
-        }
-        _ => Err(PolicyError::InvalidWorkflowStep {
-            reason: format!("unknown workflow step '{trimmed}'"),
-        }),
     }
+
+    if let Some(lbl_raw) = strip_prefix_ci(trimmed, "label ") {
+        let lbl = lbl_raw.trim();
+        if !lbl.is_empty() && lbl.chars().count() <= MAX_LABEL_CHARS {
+            let mut step = empty_step("label", trimmed);
+            step.text = Some(lbl.to_string());
+            step.x = Some(500.0);
+            step.y = Some(400.0);
+            return Ok(step);
+        }
+    }
+
+    Err(PolicyError::InvalidWorkflowStep {
+        reason: format!("unknown workflow step '{trimmed}'"),
+    })
 }
 
 fn substitute_single_pass(

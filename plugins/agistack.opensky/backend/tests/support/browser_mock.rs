@@ -1,4 +1,5 @@
 #![cfg(feature = "in-host")]
+#![allow(dead_code)]
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

@@ -1,4 +1,4 @@
-//! Opensky Guard state machine: batch validation, multilingual risk review,
+//! Opensky Guard state machine: batch validation, audited agent risk review,
 //! Host consent delegation with `[U+XXXX]` escaping and target crop preview,
 //! post-approval focus/AX/pixel/epoch drift abort (zero automatic retries),
 //! optical-flow `scrollCheck`, `WindowOnly` lock, `zoom` budget (max 3/turn),
@@ -16,21 +16,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 mod dispatch;
+pub mod risk_reviewer;
 mod sanitize;
 pub mod verify;
 
 use crate::learning;
 use crate::plugin::OpenskyState;
 use crate::policy::{
-    classify_risk, escape_hidden_chars, validate_desktop_batch, RiskContext, RiskCost, RiskVerdict,
+    escape_hidden_chars, validate_desktop_batch, RiskContext, RiskCost, RiskVerdict,
 };
 use dispatch::{dispatch_single_action, DispatchTarget};
 use verify::{
     capture_target_snapshot, compute_request_hash, display_point_to_normalized,
-    find_control_at_point, is_password_role, normalized_to_display_point,
-    query_active_controls_raw, query_displays, query_foreground_identity,
-    verify_post_approval_no_drift, ControlRefEntry, DisplayGeometry, SanitizedControlView,
-    SnapshotTarget,
+    find_control_at_point, is_password_role, normalized_to_display_point, query_displays,
+    query_foreground_identity, verify_post_approval_no_drift, ControlRefEntry, DisplayGeometry,
+    SanitizedControlView, SnapshotTarget,
 };
 
 pub const MAX_ZOOM_CROPS_PER_TURN: usize = 3;
@@ -120,6 +120,7 @@ pub struct BatchExecutionRequest {
 #[derive(Debug, Clone)]
 pub struct BatchExecutionOutcome {
     pub steps: Vec<Value>,
+    pub sanitized_actions: Vec<DesktopActionDto>,
     pub controls: Option<Vec<SanitizedControlView>>,
     pub media: Vec<MediaAttachment>,
     pub last_risk_cost: Option<RiskCostDto>,
@@ -241,6 +242,7 @@ pub async fn execute_batch(
     let escape_guard = state.enter_active_escape_scope().await;
 
     let mut step_outputs = Vec::with_capacity(validated.actions.len());
+    let mut sanitized_actions = Vec::with_capacity(validated.actions.len());
     let mut media = Vec::new();
     let mut exposed_controls: Option<Vec<SanitizedControlView>> = None;
     let mut last_risk_cost = None;
@@ -311,9 +313,11 @@ pub async fn execute_batch(
             None
         };
 
-        let active_controls = query_active_controls_raw(host, principal, locked_window_id.clone())
-            .await
-            .unwrap_or_default();
+        let active_snapshot =
+            verify::query_active_controls_snapshot(host, principal, locked_window_id.clone())
+                .await
+                .unwrap_or_default();
+        let active_controls = active_snapshot.controls;
 
         let (
             norm_x,
@@ -323,7 +327,22 @@ pub async fn execute_batch(
             target_control_name,
             target_control_role,
             target_is_password,
-        ) = if let Some(ref entry) = consumed_ref {
+        ) = if is_keyboard_action(&step.action) {
+            // Keyboard actions ALWAYS target the focused OS control regardless of coordinates.
+            let (sx, sy) = normalized_to_display_point(500.0, 500.0, &display);
+            let hit = active_controls.iter().find(|c| c.focused);
+            let is_pw = active_snapshot.focused_is_password
+                || hit.is_some_and(|c| c.is_password || is_password_role(&c.role));
+            (
+                500.0,
+                500.0,
+                sx,
+                sy,
+                hit.filter(|_| !is_pw).map(|c| c.name.clone()),
+                hit.map(|c| c.role.clone()),
+                is_pw,
+            )
+        } else if let Some(ref entry) = consumed_ref {
             let cx = entry.bounds.x + entry.bounds.width / 2.0;
             let cy = entry.bounds.y + entry.bounds.height / 2.0;
             let (nx, ny) = display_point_to_normalized(cx, cy, &display);
@@ -352,11 +371,7 @@ pub async fn execute_batch(
             )
         } else {
             let (sx, sy) = normalized_to_display_point(500.0, 500.0, &display);
-            let hit = if is_keyboard_action(&step.action) {
-                active_controls.iter().find(|c| c.focused)
-            } else {
-                find_control_at_point(&active_controls, sx, sy)
-            };
+            let hit = find_control_at_point(&active_controls, sx, sy);
             let is_pw = hit.is_some_and(|c| c.is_password || is_password_role(&c.role));
             (
                 500.0,
@@ -369,24 +384,46 @@ pub async fn execute_batch(
             )
         };
 
+        let is_password_target =
+            target_is_password || target_control_role.as_deref().is_some_and(is_password_role);
+        let effective_role = if is_password_target {
+            target_control_role
+                .clone()
+                .filter(|r| is_password_role(r))
+                .or_else(|| Some("password".into()))
+        } else {
+            target_control_role.clone()
+        };
         let risk_ctx = RiskContext {
             control_name: target_control_name.clone(),
-            control_role: target_control_role.clone(),
+            control_role: effective_role,
             foreground_app_id: fg.as_ref().map(|f| f.app_id.clone()),
             foreground_app_name: fg.as_ref().map(|f| f.app_id.clone()),
             foreground_window_title: fg.as_ref().map(|f| f.title.clone()),
             browser_url: None,
             platform: Some(std::env::consts::OS.to_string()),
         };
-        let verdict = classify_risk(step, &risk_ctx);
+        let verdict = risk_reviewer::review_desktop_action_risk(
+            state,
+            principal,
+            &req.command_id,
+            step,
+            &risk_ctx,
+            start_cancel_epoch,
+        )
+        .await?;
         last_risk_cost = Some(verdict.cost);
         any_needs_hand |= verdict.needs_hand;
 
+        let mut safe_step = step.clone();
+        if is_password_target && safe_step.text.is_some() {
+            safe_step.text = Some("[redacted]".into());
+        }
         state.emit_sse_for_tenant(
             &principal.tenant_id,
             OpenskyStreamEvent::ActionProposed {
                 command_id: req.command_id.clone(),
-                action: step.clone(),
+                action: safe_step.clone(),
                 risk_cost: verdict.cost,
                 needs_hand: verdict.needs_hand,
                 proposal: verdict.sanitized_proposal.clone(),
@@ -444,8 +481,6 @@ pub async fn execute_batch(
         )
         .await?;
 
-        let is_password_target =
-            target_is_password || target_control_role.as_deref().is_some_and(is_password_role);
         learning::record_sanitized_action(
             state,
             &principal.tenant_id,
@@ -462,6 +497,7 @@ pub async fn execute_batch(
                 detail: None,
             },
         );
+        sanitized_actions.push(safe_step);
         step_outputs.push(json!({
             "index": idx,
             "action": step.action,
@@ -474,6 +510,7 @@ pub async fn execute_batch(
 
     Ok(BatchExecutionOutcome {
         steps: step_outputs,
+        sanitized_actions,
         controls: exposed_controls,
         media,
         last_risk_cost,

@@ -24,10 +24,10 @@ use crate::guard::{execute_batch, BatchExecutionRequest};
 use crate::learning;
 use crate::plugin::OpenskyState;
 use crate::policy::{
-    escape_hidden_chars, layout_numbered_badges, parse_local_command, ControlRect, LearningCommand,
-    LocalCommand, ScrollFollowUp, MAX_NUMBERED_BADGES,
+    escape_hidden_chars, layout_numbered_badges, parse_protocol_command, ControlRect,
+    LearningCommand, LocalCommand, MAX_NUMBERED_BADGES,
 };
-use crate::workflows::{run_workflow, try_match_saved_workflow};
+use crate::workflows::{find_saved_workflow, run_workflow};
 
 fn empty_action(action: &str) -> DesktopActionDto {
     DesktopActionDto {
@@ -134,9 +134,11 @@ pub async fn execute_open_target(
     Ok(format!("Opened {clean_target}"))
 }
 
-/// Executes a command submitted to `POST /command`, preferring deterministic
-/// offline `LocalCommands` and saved workflows before delegating to the Floating
-/// Bar AI bridge (`agent.command.send_message`).
+/// Executes a command submitted to `POST /command`.
+///
+/// Strictly structured explicit `/` protocol directives execute directly with
+/// deterministic validation; ALL natural-language commands route through the
+/// audited Floating Bar agent session (`agent.command.send_message`).
 pub async fn execute_command(
     state: &Arc<OpenskyState>,
     principal: &PrincipalContext,
@@ -151,35 +153,9 @@ pub async fn execute_command(
     }
 
     let command_id = format!("cmd-{}", uuid::Uuid::new_v4());
-    let locale = req.locale.clone().unwrap_or_else(|| state.locale());
-    let follow_up_active = state.is_scroll_followup_active();
 
-    if let Some(local) = parse_local_command(&req.text, &locale, follow_up_active) {
-        return execute_local_command(state, principal, command_id, local, &req).await;
-    }
-
-    if let Some((wf, vars)) = try_match_saved_workflow(state, principal, &req.text).await {
-        let run = run_workflow(
-            state,
-            principal,
-            &wf.id,
-            OpenskyWorkflowRunRequest {
-                variables: vars,
-                display_id: req.display_id.clone(),
-                window_only: req.window_only,
-            },
-        )
-        .await
-        .map_err(|e| (400, e.to_string()))?;
-        return Ok(local_ok(
-            command_id,
-            &run.status,
-            format!(
-                "Workflow '{}' executed ({} steps)",
-                wf.name, run.steps_executed
-            ),
-            Vec::new(),
-        ));
+    if let Some(protocol_cmd) = parse_protocol_command(&req.text) {
+        return execute_local_command(state, principal, command_id, protocol_cmd, &req).await;
     }
 
     run_floating_bar_agent_turn(state, principal, command_id, &req).await
@@ -205,39 +181,9 @@ async fn execute_local_command(
             Ok(local_ok(command_id, "completed", msg, Vec::new()))
         }
         LocalCommand::Scroll { dy } => {
-            state.record_scroll(dy);
             let mut action = empty_action("scroll");
             action.dy = Some(dy);
             run_single_guard_action(state, principal, command_id, action, req, "Scrolled").await
-        }
-        LocalCommand::ScrollFollowUp { kind } => {
-            let base_dy = state
-                .last_scroll_dy()
-                .ok_or_else(|| (400, "no active scroll follow-up within 15s window".into()))?;
-            let dy = match kind {
-                ScrollFollowUp::More | ScrollFollowUp::Again => base_dy,
-                ScrollFollowUp::Further => (base_dy.saturating_mul(2)).clamp(-3_000, 3_000),
-                ScrollFollowUp::Less => {
-                    let half = base_dy / 2;
-                    if half == 0 {
-                        -base_dy.signum() * 100
-                    } else {
-                        -half
-                    }
-                }
-            };
-            state.record_scroll(base_dy);
-            let mut action = empty_action("scroll");
-            action.dy = Some(dy);
-            run_single_guard_action(
-                state,
-                principal,
-                command_id,
-                action,
-                req,
-                "Scrolled (follow-up)",
-            )
-            .await
         }
         LocalCommand::Click => {
             run_single_guard_action(
@@ -545,6 +491,32 @@ async fn execute_local_command(
         LocalCommand::Browser(bcmd) => {
             execute_browser_command(state, principal, command_id, bcmd).await
         }
+        LocalCommand::RunWorkflow { target, variables } => {
+            let wf = find_saved_workflow(state, principal, &target)
+                .await
+                .ok_or_else(|| (404, format!("workflow '{target}' not found")))?;
+            let run = run_workflow(
+                state,
+                principal,
+                &wf.id,
+                OpenskyWorkflowRunRequest {
+                    variables,
+                    display_id: req.display_id.clone(),
+                    window_only: req.window_only,
+                },
+            )
+            .await
+            .map_err(|e| (400, e.to_string()))?;
+            Ok(local_ok(
+                command_id,
+                &run.status,
+                format!(
+                    "Workflow '{}' executed ({} steps)",
+                    wf.name, run.steps_executed
+                ),
+                Vec::new(),
+            ))
+        }
     }
 }
 
@@ -689,6 +661,6 @@ pub(crate) async fn run_single_guard_action(
         message: ok_message.into(),
         risk_cost: outcome.last_risk_cost,
         needs_hand: outcome.any_needs_hand,
-        actions,
+        actions: outcome.sanitized_actions,
     })
 }

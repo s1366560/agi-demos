@@ -31,7 +31,6 @@ mod ops;
 pub use hotkeys::{ActiveEscapeGuard, OpenskySensitivity, HOTKEY_TOGGLE_BAR_ID};
 pub use ops::RecordingStopClaim;
 
-const SCROLL_FOLLOWUP_TTL: Duration = Duration::from_secs(15);
 const BADGES_TTL: Duration = Duration::from_secs(20);
 const MAX_RECORDING_HISTORY: usize = 32;
 const SSE_BUFFER_CAPACITY: usize = 128;
@@ -52,12 +51,6 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
-}
-
-#[derive(Debug, Clone)]
-struct LastScrollState {
-    dy: i32,
-    recorded_at: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -95,7 +88,6 @@ pub(super) struct OpenskyInner {
     active_workflows: HashMap<String, String>,
     desktop_sessions: BTreeMap<String, String>,
     browser_sessions: HashMap<String, BrowserSessionRecord>,
-    last_scroll: Option<LastScrollState>,
     badges: Option<ActiveBadges>,
     control_refs: ControlRefTable,
     zoom_crops: HashMap<String, usize>,
@@ -138,7 +130,6 @@ impl Default for OpenskyInner {
             active_workflows: HashMap::new(),
             desktop_sessions: BTreeMap::new(),
             browser_sessions: HashMap::new(),
-            last_scroll: None,
             badges: None,
             control_refs: ControlRefTable::default(),
             zoom_crops: HashMap::new(),
@@ -166,6 +157,7 @@ pub struct OpenskyState {
     image_store: Option<OpenskyImageStore>,
     voice: Arc<LiveVoiceController>,
     sse_tx: broadcast::Sender<TenantSseEnvelope>,
+    pub(super) cancel_epoch_tx: tokio::sync::watch::Sender<u64>,
     pub(super) inner: Arc<StdMutex<OpenskyInner>>,
     pub(super) hotkey_sync_lock: Arc<tokio::sync::Mutex<()>>,
 }
@@ -182,11 +174,13 @@ impl Drop for OpenskyState {
 impl OpenskyState {
     pub(crate) fn new(host: ScopedHostApi, image_store: Option<OpenskyImageStore>) -> Self {
         let (sse_tx, _) = broadcast::channel(SSE_BUFFER_CAPACITY);
+        let (cancel_epoch_tx, _) = tokio::sync::watch::channel(1u64);
         let state = Self {
             host: host.clone(),
             image_store,
             voice: Arc::new(LiveVoiceController::new()),
             sse_tx,
+            cancel_epoch_tx,
             inner: Arc::new(StdMutex::new(OpenskyInner::default())),
             hotkey_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
@@ -202,6 +196,10 @@ impl OpenskyState {
 
     pub fn host(&self) -> &ScopedHostApi {
         &self.host
+    }
+
+    pub fn subscribe_cancel_epoch(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.cancel_epoch_tx.subscribe()
     }
 
     pub fn image_store(&self) -> Option<&OpenskyImageStore> {
@@ -567,38 +565,6 @@ impl OpenskyState {
             .unwrap_or_else(|e| e.into_inner())
             .zoom_crops
             .len()
-    }
-
-    pub fn record_scroll(&self, dy: i32) {
-        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        st.last_scroll = Some(LastScrollState {
-            dy,
-            recorded_at: Instant::now(),
-        });
-    }
-
-    pub fn is_scroll_followup_active(&self) -> bool {
-        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        match &st.last_scroll {
-            Some(s) if s.recorded_at.elapsed() <= SCROLL_FOLLOWUP_TTL => true,
-            Some(_) => {
-                st.last_scroll = None;
-                false
-            }
-            None => false,
-        }
-    }
-
-    pub fn last_scroll_dy(&self) -> Option<i32> {
-        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        match &st.last_scroll {
-            Some(s) if s.recorded_at.elapsed() <= SCROLL_FOLLOWUP_TTL => Some(s.dy),
-            Some(_) => {
-                st.last_scroll = None;
-                None
-            }
-            None => None,
-        }
     }
 
     pub fn set_badges(&self, items: Vec<OpenskyBadgeDto>) {

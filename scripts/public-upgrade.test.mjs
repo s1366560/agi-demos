@@ -271,3 +271,30 @@ test('public client and catalog tests only opt loopback Cloud into market Fake D
     assert.deepEqual(publicMarketArgs('cloud', env), setting === '1' ? ['--dev-market-fake-dns'] : []);
   }
 });
+
+test('Opensky debuts with a single 0.1.0 release and retains workflows across probe stages', async () => {
+  const id = 'agistack.opensky';
+  const load = async (pluginId, version) => ({ id: pluginId, version, signer: pkg.signer, client: 'client' });
+  const debut = (await loadTargets([{ id, version: '0.1.0' }], load)).get(id);
+  assert.equal(debut.original.version, '0.1.0');
+  assert.equal(debut.updated, undefined);
+  const upgraded = (await loadTargets([{ id, version: '0.1.1' }], load)).get(id);
+  assert.equal(upgraded.original.version, '0.1.0');
+  assert.equal(upgraded.updated.version, '0.1.1');
+
+  const workflows = [];
+  const probe = await businessProbe({
+    id, profile: 'desktop',
+    get: async path => path.endsWith('/status') ? { mounted: true } : workflows,
+    post: async (path, body) => {
+      assert.ok(path.endsWith('/workflows'));
+      const saved = { id: 'wf-' + workflows.length, name: body.name };
+      workflows.push(saved);
+      return saved;
+    },
+  });
+  await probe('original');
+  await probe('updated');
+  workflows.shift();
+  await assert.rejects(probe('rollback'));
+});

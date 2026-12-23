@@ -1,9 +1,10 @@
 //! Isolated single-origin browser command coordinator for `agistack.opensky`.
 //!
-//! Coordinates `open browser <https-url>` and `browser click|type|select|in|close`
-//! with 2-rAF isolated-world control locating, target preview capture, mandatory
-//! `desktop:consent` hand approval, Host-verified `ConsentToken` commit dispatch,
-//! and pre/post pixel & DOM mutation verification without automatic retries.
+//! Coordinates `/browser open <https-url>` and `/browser click|type|select|in|close`
+//! with 2-rAF isolated-world control locating, target preview capture, audited
+//! agent risk review, mandatory `desktop:consent` hand approval, Host-verified
+//! `ConsentToken` commit dispatch, and pre/post pixel & DOM mutation verification
+//! without automatic retries.
 
 mod net;
 
@@ -13,8 +14,9 @@ use agistack_opensky_contracts::{
 use agistack_runtime::{DesktopBrowserRequest, DesktopConsentProposal, PrincipalContext};
 use serde_json::{json, Value};
 
+use crate::guard::risk_reviewer::review_desktop_action_risk;
 use crate::plugin::{BrowserSessionRecord, OpenskyState};
-use crate::policy::{classify_risk, escape_hidden_chars, BrowserCommand, RiskContext};
+use crate::policy::{escape_hidden_chars, BrowserCommand, RiskContext};
 use net::{
     compute_browser_request_hash, extract_https_host, is_blocked_host, validate_https_origin,
     BrowserRequestHashInput,
@@ -40,14 +42,19 @@ fn browser_ok(
 fn synthetic_action_for_risk(
     action_kind: &str,
     name: &str,
+    scope: Option<&str>,
     value_text: Option<&str>,
 ) -> DesktopActionDto {
+    let effect = match scope {
+        Some(s) => format!("browser in {s} > {action_kind} {name}"),
+        None => format!("browser {action_kind} {name}"),
+    };
     DesktopActionDto {
         action: match action_kind {
             "type" => "type".into(),
             _ => "click".into(),
         },
-        effect: format!("browser {action_kind} {name}"),
+        effect,
         x: None,
         y: None,
         to_x: None,
@@ -71,8 +78,8 @@ fn consent_title_for_browser_action(action_kind: &str) -> &'static str {
     }
 }
 
-/// Executes parsed isolated browser local commands (`open browser <https-url>`,
-/// `browser click|type|select|in|close`).
+/// Executes parsed isolated browser protocol directives (`/browser open <https-url>`,
+/// `/browser click|type|select|in|close`).
 pub async fn execute_browser_command(
     state: &OpenskyState,
     principal: &PrincipalContext,
@@ -315,7 +322,7 @@ async fn execute_interactive(
         .ok_or_else(|| {
             (
                 400,
-                "no active isolated browser session; run 'open browser <https-url>' first".into(),
+                "no active isolated browser session; run '/browser open <https-url>' first".into(),
             )
         })?;
     let start_cancel_epoch = state.cancel_epoch();
@@ -461,12 +468,25 @@ async fn execute_interactive(
         return Err((409, "aborted_by_stop".into()));
     }
 
-    // 3. Mandatory `desktop:consent` hand approval (never skipped even under review_mode=never).
-    let synthetic = synthetic_action_for_risk(step.action, &step.name, step.value_text.as_deref());
-    let risk_verdict = classify_risk(
+    // 3. Audited agent risk classification + mandatory `desktop:consent` hand approval
+    // (never skipped even under review_mode=never).
+    let synthetic = synthetic_action_for_risk(
+        step.action,
+        &step.name,
+        step.scope.as_deref(),
+        step.value_text.as_deref().or(step.select_option.as_deref()),
+    );
+    let scoped_control_name = match &step.scope {
+        Some(scope) => format!("{scope} > {}", step.name),
+        None => step.name.clone(),
+    };
+    let risk_verdict = review_desktop_action_risk(
+        state,
+        principal,
+        &command_id,
         &synthetic,
         &RiskContext {
-            control_name: Some(step.name.clone()),
+            control_name: Some(scoped_control_name),
             control_role: located_role,
             foreground_app_id: Some("isolated-browser".into()),
             foreground_app_name: Some("Isolated Browser".into()),
@@ -474,7 +494,10 @@ async fn execute_interactive(
             browser_url: Some(located_url.clone()),
             platform: Some(std::env::consts::OS.to_string()),
         },
-    );
+        start_cancel_epoch,
+    )
+    .await
+    .map_err(|e| (409, e.to_string()))?;
 
     let scope_desc = step
         .scope

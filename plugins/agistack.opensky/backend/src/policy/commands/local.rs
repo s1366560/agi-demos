@@ -1,16 +1,19 @@
-//! Local command parser: prefix stripping, isolated browser commands,
-//! workflow learning commands, and deterministic desktop commands.
+//! Strict explicit `/` protocol command parser (zero natural-language intent
+//! inference, zero conversational prefix stripping, zero multilingual phrase
+//! matching, and zero context-sensitive follow-up heuristics).
+//!
+//! Any input that does not begin with an explicit `/` protocol directive returns
+//! `None` so it routes through the audited desktop agent (`agent.command.send_message`).
 
-use super::phrases::{
-    parse_english_number, parse_multilingual_phrases, parse_scroll_followup, parse_spoken_shortcut,
-};
+use std::collections::BTreeMap;
+
 use super::{
-    alias_key, collapse_spaces, is_modifier, is_valid_chord, normalize_shortcut, BrowserCommand,
-    LearningCommand, LocalCommand, MAX_LABEL_CHARS, MAX_SCROLL_DELTA, MAX_TEXT_CHARS,
+    collapse_spaces, is_valid_chord, normalize_shortcut, BrowserCommand, LearningCommand,
+    LocalCommand, MAX_BADGE_NUMBER, MAX_LABEL_CHARS, MAX_SCROLL_DELTA, MAX_TEXT_CHARS,
     MAX_URL_BYTES,
 };
 
-const ALLOWED_APPS: &[&str] = &[
+pub(crate) const ALLOWED_APPS: &[&str] = &[
     "calendar",
     "mail",
     "calculator",
@@ -27,89 +30,12 @@ const ALLOWED_APPS: &[&str] = &[
     "notepad",
 ];
 
-const ALLOWED_FOLDERS: &[&str] = &["desktop", "downloads", "documents", "pictures", "videos"];
+pub(crate) const ALLOWED_FOLDERS: &[&str] =
+    &["desktop", "downloads", "documents", "pictures", "videos"];
 
-fn strip_prefix_ci<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
-    if input.len() < prefix.len() || !input.is_char_boundary(prefix.len()) {
-        return None;
-    }
-    if input[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&input[prefix.len()..])
-    } else {
-        None
-    }
-}
-
-fn strip_command_prefix(input: &str) -> &str {
-    let mut s = input.trim_start();
-    for prefix in [
-        "hey, opensky, ",
-        "hey, opensky ",
-        "hey opensky, ",
-        "hey opensky ",
-        "hey, open sky, ",
-        "hey open sky ",
-        "opensky, ",
-        "opensky ",
-        "open sky, ",
-        "open sky ",
-    ] {
-        if let Some(rest) = strip_prefix_ci(s, prefix) {
-            s = rest.trim_start();
-            break;
-        }
-    }
-    for prefix in [
-        "please, can you ",
-        "please can you ",
-        "please, could you ",
-        "please could you ",
-        "can you ",
-        "could you ",
-        "please, ",
-        "please ",
-    ] {
-        if let Some(rest) = strip_prefix_ci(s, prefix) {
-            s = rest.trim_start();
-            break;
-        }
-    }
-    s
-}
-
-fn strip_trailing_punctuation(input: &str) -> &str {
-    input
-        .trim()
-        .trim_end_matches(['.', '!', '?', '。', '！', '？'])
-        .trim()
-}
-
-fn spoken_normalized(input: &str) -> String {
-    let stripped = strip_trailing_punctuation(input);
-    let collapsed = collapse_spaces(stripped);
-    let without_prefix = strip_command_prefix(&collapsed).to_lowercase();
-    without_prefix
-        .strip_suffix(", please")
-        .or_else(|| without_prefix.strip_suffix(" please"))
-        .unwrap_or(&without_prefix)
-        .trim()
-        .to_string()
-}
-
-fn resolve_app_alias(name: &str) -> String {
-    let clean = collapse_spaces(name.trim())
-        .to_ascii_lowercase()
-        .trim_end_matches(".app")
-        .to_string();
-    match clean.as_str() {
-        "safari" | "web browser" | "default browser" => "browser".into(),
-        "google chrome" => "chrome".into(),
-        "finder" | "file explorer" => "files".into(),
-        "system settings" | "system preferences" => "settings".into(),
-        "photo booth" => "camera".into(),
-        "apple music" => "music".into(),
-        _ => clean,
-    }
+/// Returns `true` when `target` is an exact ASCII allowlisted app or folder token.
+pub(crate) fn is_allowlisted_open_target(target: &str) -> bool {
+    ALLOWED_APPS.contains(&target) || ALLOWED_FOLDERS.contains(&target)
 }
 
 fn is_format_char(c: char) -> bool {
@@ -138,7 +64,7 @@ fn parse_https_url(raw: &str) -> Option<String> {
     {
         return None;
     }
-    let rest = strip_prefix_ci(trimmed, "https://")?;
+    let rest = trimmed.strip_prefix("https://")?;
     let end_auth = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..end_auth];
     if authority.is_empty() || authority.contains('@') {
@@ -189,321 +115,257 @@ fn clean_control_label(raw: &str) -> Option<String> {
     Some(trimmed)
 }
 
-fn parse_browser_command(input: &str) -> Option<BrowserCommand> {
-    let raw = strip_command_prefix(input.trim_start());
-    let value = raw.trim_end();
-    let lower = value.to_ascii_lowercase();
-    let stripped_punct = strip_trailing_punctuation(&lower);
-    if matches!(
-        stripped_punct,
-        "open browser" | "open browser app" | "open browser, please" | "open browser please"
-    ) {
-        return None;
+fn parse_browser_protocol(rest: &str) -> BrowserCommand {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        return BrowserCommand::Invalid;
     }
-    let starts_browser = lower == "browser"
-        || lower.starts_with("browser ")
-        || lower.starts_with("open browser ")
-        || lower == "close browser"
-        || lower.starts_with("close browser ");
-    if !starts_browser {
-        return None;
+    if trimmed == "close" {
+        return BrowserCommand::Close;
     }
-    if stripped_punct == "close browser" || stripped_punct == "browser close" {
-        return Some(BrowserCommand::Close);
-    }
-    if let Some(url_part) = strip_prefix_ci(value, "open browser ") {
-        return Some(match parse_https_url(url_part) {
+    if let Some(url_part) = trimmed.strip_prefix("open ") {
+        return match parse_https_url(url_part) {
             Some(url) => BrowserCommand::Open { url },
             None => BrowserCommand::Invalid,
-        });
+        };
     }
-    let Some(after_browser) = strip_prefix_ci(raw, "browser ").map(str::trim_start) else {
-        return Some(BrowserCommand::Invalid);
-    };
-    let (scope, cmd) = if let Some(rest) = strip_prefix_ci(after_browser, "in ") {
-        let Some((scope_raw, after_gt)) = rest.split_once('>') else {
-            return Some(BrowserCommand::Invalid);
+
+    let (scope, cmd) = if let Some(after_in) = trimmed.strip_prefix("in ") {
+        let Some((scope_raw, after_gt)) = after_in.split_once('>') else {
+            return BrowserCommand::Invalid;
         };
         let Some(clean_scope) = clean_control_label(scope_raw) else {
-            return Some(BrowserCommand::Invalid);
+            return BrowserCommand::Invalid;
         };
         (Some(clean_scope), after_gt.trim_start())
     } else {
-        (None, after_browser)
+        (None, trimmed)
     };
-    if let Some(name_raw) = strip_prefix_ci(cmd.trim_end(), "click ") {
-        return Some(match clean_control_label(name_raw) {
+
+    if let Some(name_raw) = cmd.strip_prefix("click ") {
+        return match clean_control_label(name_raw) {
             Some(name) => BrowserCommand::Click { name, scope },
             None => BrowserCommand::Invalid,
-        });
+        };
     }
     for (verb, is_select) in [("type ", false), ("select ", true)] {
-        if let Some(body) = strip_prefix_ci(cmd, verb) {
+        if let Some(body) = cmd.strip_prefix(verb) {
             if let Some((lhs, rhs)) = body.split_once('=') {
                 let rhs = rhs.strip_prefix(' ').unwrap_or(rhs);
                 if let Some(name) = clean_control_label(lhs) {
                     if is_select {
                         if let Some(option) = clean_control_label(rhs) {
-                            return Some(BrowserCommand::Select {
+                            return BrowserCommand::Select {
                                 name,
                                 option,
                                 scope,
-                            });
+                            };
                         }
                     } else if !rhs.trim().is_empty()
                         && rhs.chars().count() <= MAX_TEXT_CHARS
                         && !rhs.contains(['\0', '\r'])
                     {
-                        return Some(BrowserCommand::Type {
+                        return BrowserCommand::Type {
                             name,
                             text: rhs.to_string(),
                             scope,
-                        });
+                        };
                     }
                 }
             }
-            return Some(BrowserCommand::Invalid);
+            return BrowserCommand::Invalid;
         }
     }
-    Some(BrowserCommand::Invalid)
+    BrowserCommand::Invalid
 }
 
-fn parse_learning_command(input: &str) -> Option<LearningCommand> {
-    let raw = strip_command_prefix(input.trim());
-    let cleaned = strip_trailing_punctuation(raw);
-    let lower = collapse_spaces(cleaned).to_ascii_lowercase();
-    if lower == "cancel workflow" {
-        return Some(LearningCommand::Cancel);
+fn parse_learn_protocol(rest: &str) -> LearningCommand {
+    let trimmed = rest.trim();
+    if trimmed == "review" {
+        return LearningCommand::Review;
     }
-    if lower == "review workflow" {
-        return Some(LearningCommand::Review);
+    if trimmed == "cancel" {
+        return LearningCommand::Cancel;
     }
-    if let Some(rest) = lower.strip_prefix("learn workflow ") {
-        let slug = rest.split_whitespace().collect::<Vec<_>>().join("-");
+    if let Some(slug_raw) = trimmed.strip_prefix("start ") {
+        let slug = slug_raw.trim();
         let valid = !slug.is_empty()
             && slug.len() <= 48
             && slug.as_bytes()[0].is_ascii_lowercase()
             && slug
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-        return Some(if valid {
-            LearningCommand::Learn { name: slug }
+        return if valid {
+            LearningCommand::Learn {
+                name: slug.to_string(),
+            }
         } else {
             LearningCommand::Invalid
-        });
+        };
     }
-    if lower == "learn workflow"
-        || lower == "learn workflows"
-        || lower.starts_with("learn workflows ")
-        || lower.starts_with("cancel workflow ")
-        || lower.starts_with("review workflow ")
-    {
-        return Some(LearningCommand::Invalid);
-    }
-    None
+    LearningCommand::Invalid
 }
 
-fn parse_press_candidate(raw: &str) -> Option<String> {
-    let rest = strip_prefix_ci(raw.trim(), "press ")?.trim();
-    if rest.is_empty() {
+fn parse_region_coords(raw: &str) -> Option<(f64, f64, f64, f64)> {
+    let nums: Option<Vec<f64>> = raw
+        .split_whitespace()
+        .map(|p| p.parse::<f64>().ok())
+        .collect();
+    let nums = nums?;
+    (nums.len() == 4
+        && nums.iter().all(|n| n.is_finite())
+        && (0.0..=1000.0).contains(&nums[0])
+        && (0.0..=1000.0).contains(&nums[1])
+        && nums[2] > 0.0
+        && nums[3] > 0.0
+        && nums[0] + nums[2] <= 1000.0
+        && nums[1] + nums[3] <= 1000.0)
+        .then_some((nums[0], nums[1], nums[2], nums[3]))
+}
+
+fn parse_workflow_protocol(rest: &str) -> Option<LocalCommand> {
+    let mut parts = rest.split_whitespace();
+    let target = parts.next()?.trim();
+    if target.is_empty() || target.len() > 80 {
         return None;
     }
-    let mut chord = normalize_shortcut(rest);
-    if !chord.contains('+') && chord.contains(' ') {
-        let mut words: Vec<&str> = chord.split(' ').collect();
-        let mut mods = Vec::new();
-        while mods.len() < 4 && words.len() > 1 {
-            let candidate = alias_key(words[0]);
-            if !is_modifier(candidate) {
-                break;
-            }
-            mods.push(candidate.to_string());
-            words.remove(0);
+    let mut variables = BTreeMap::new();
+    for token in parts {
+        let (k, v) = token.split_once('=')?;
+        let key = k.trim();
+        if key.is_empty() {
+            return None;
         }
-        mods.push(normalize_shortcut(&words.join(" ")));
-        chord = mods.join("+");
+        variables.insert(key.to_string(), v.trim().to_string());
     }
-    is_valid_chord(&chord).then_some(chord)
+    Some(LocalCommand::RunWorkflow {
+        target: target.to_string(),
+        variables,
+    })
 }
 
-/// Parse a deterministic local Opensky command in `en`, `zh-CN`, `zh-TW`, or `ko`.
-pub fn parse_local_command(
-    text: &str,
-    locale: &str,
-    follow_up_active: bool,
-) -> Option<LocalCommand> {
+/// Parses strictly structured explicit `/` protocol directives.
+///
+/// Any natural-language utterance (no leading `/`) returns `None` so it is
+/// interpreted by the audited agent via structured tool calls.
+pub fn parse_protocol_command(text: &str) -> Option<LocalCommand> {
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    let body = trimmed.strip_prefix('/')?;
+    if body.is_empty() {
         return None;
     }
 
-    if let Some(browser) = parse_browser_command(text) {
-        return Some(LocalCommand::Browser(browser));
-    }
-    if let Some(learning) = parse_learning_command(text) {
-        return Some(LocalCommand::Learning(learning));
-    }
+    let (verb, rest) = match body.split_once(char::is_whitespace) {
+        Some((v, r)) => (v, r.trim_start()),
+        None => (body, ""),
+    };
 
-    let without_pref = strip_command_prefix(text.trim_start());
-    if let Some(typed) = strip_prefix_ci(without_pref, "type ") {
-        return (!typed.trim().is_empty() && typed.chars().count() <= MAX_TEXT_CHARS).then(|| {
-            LocalCommand::Type {
-                text: typed.to_string(),
+    match verb {
+        "stop" if rest.is_empty() => Some(LocalCommand::Stop),
+        "click" if rest.is_empty() => Some(LocalCommand::Click),
+        "double_click" if rest.is_empty() => Some(LocalCommand::DoubleClick),
+        "right_click" if rest.is_empty() => Some(LocalCommand::RightClick),
+        "diagnostics" if rest.is_empty() => Some(LocalCommand::CheckMyComputer),
+        "bar" => match rest.trim() {
+            "open" => Some(LocalCommand::OpenBar),
+            "close" => Some(LocalCommand::CloseBar),
+            "toggle" => Some(LocalCommand::ToggleBar),
+            _ => None,
+        },
+        "window" => match rest.trim() {
+            "lock" => Some(LocalCommand::UseThisWindow),
+            _ => None,
+        },
+        "badges" => {
+            let trimmed_rest = rest.trim();
+            if trimmed_rest == "show" {
+                Some(LocalCommand::ShowNumbers)
+            } else if trimmed_rest == "hide" {
+                Some(LocalCommand::HideNumbers)
+            } else if let Some(num_raw) = trimmed_rest.strip_prefix("click ") {
+                num_raw
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=MAX_BADGE_NUMBER).contains(n))
+                    .map(|number| LocalCommand::ClickNumber { number })
+            } else {
+                None
             }
-        });
-    }
-    if let Some(lbl) = strip_prefix_ci(without_pref.trim_end(), "label ") {
-        let lbl = lbl.trim();
-        return (!lbl.is_empty() && lbl.chars().count() <= MAX_LABEL_CHARS).then(|| {
-            LocalCommand::Label {
-                text: lbl.to_string(),
-                x: 500.0,
-                y: 400.0,
+        }
+        "screenshot" => {
+            let trimmed_rest = rest.trim();
+            if trimmed_rest.is_empty() {
+                Some(LocalCommand::Screenshot)
+            } else {
+                let (x, y, w, h) = parse_region_coords(trimmed_rest)?;
+                Some(LocalCommand::CopyRegion { x, y, w, h })
             }
-        });
-    }
-
-    let raw_no_punct = strip_trailing_punctuation(trimmed);
-    let spoken = spoken_normalized(trimmed);
-
-    if matches!(spoken.as_str(), "stop" | "stop listening") {
-        return Some(LocalCommand::Stop);
-    }
-    if follow_up_active {
-        if let Some(kind) = parse_scroll_followup(&spoken, raw_no_punct, locale) {
-            return Some(LocalCommand::ScrollFollowUp { kind });
         }
-    }
-    if let Some(multi) = parse_multilingual_phrases(raw_no_punct, locale) {
-        return Some(multi);
-    }
-
-    match spoken.as_str() {
-        "use this window" => return Some(LocalCommand::UseThisWindow),
-        "check my computer" => return Some(LocalCommand::CheckMyComputer),
-        "open bar" | "open floating bar" | "show bar" | "show floating bar" => {
-            return Some(LocalCommand::OpenBar);
-        }
-        "close bar" | "close floating bar" | "hide bar" | "hide floating bar" => {
-            return Some(LocalCommand::CloseBar);
-        }
-        "toggle bar" | "toggle floating bar" => return Some(LocalCommand::ToggleBar),
-        "show numbers" | "show the numbers" => return Some(LocalCommand::ShowNumbers),
-        "hide numbers" | "hide the numbers" => return Some(LocalCommand::HideNumbers),
-        "click" => return Some(LocalCommand::Click),
-        "double click" | "double-click" => return Some(LocalCommand::DoubleClick),
-        "right click" | "right-click" => return Some(LocalCommand::RightClick),
-        "screenshot" | "take a screenshot" => return Some(LocalCommand::Screenshot),
-        "copy a screenshot" | "copy screen" => {
-            return Some(LocalCommand::CopyRegion {
-                x: 0.0,
-                y: 0.0,
-                w: 1000.0,
-                h: 1000.0,
-            });
-        }
-        _ => {}
-    }
-
-    if let Some(region_str) = spoken
-        .strip_prefix("copy region ")
-        .or_else(|| spoken.strip_prefix("copy_region "))
-    {
-        let nums: Option<Vec<f64>> = region_str
-            .split_whitespace()
-            .map(|p| p.parse::<f64>().ok())
-            .collect();
-        return nums.and_then(|nums| {
-            (nums.len() == 4
-                && nums.iter().all(|n| n.is_finite())
-                && (0.0..=1000.0).contains(&nums[0])
-                && (0.0..=1000.0).contains(&nums[1])
-                && nums[2] > 0.0
-                && nums[3] > 0.0
-                && nums[0] + nums[2] <= 1000.0
-                && nums[1] + nums[3] <= 1000.0)
-                .then(|| LocalCommand::CopyRegion {
-                    x: nums[0],
-                    y: nums[1],
-                    w: nums[2],
-                    h: nums[3],
-                })
-        });
-    }
-
-    if let Some(rest) = spoken
-        .strip_prefix("click number ")
-        .or_else(|| spoken.strip_prefix("click "))
-    {
-        if let Some(number) = parse_english_number(rest) {
-            return Some(LocalCommand::ClickNumber { number });
-        }
-    }
-
-    if let Some(rest) = spoken.strip_prefix("record ") {
-        let num_str = rest
-            .strip_suffix(" seconds")
-            .or_else(|| rest.strip_suffix(" second"))
-            .or_else(|| rest.strip_suffix('s'))
-            .unwrap_or(rest)
-            .trim();
-        return num_str
+        "record" => rest
+            .trim()
             .parse::<u8>()
             .ok()
             .filter(|s| (1..=15).contains(s))
-            .map(|seconds| LocalCommand::Record { seconds });
-    }
-
-    if let Some(rest) = spoken.strip_prefix("scroll ") {
-        let (sign, tail) = if let Some(t) = rest.strip_prefix("up") {
-            (-1, t.trim())
-        } else {
-            let t = rest.strip_prefix("down")?;
-            (1, t.trim())
-        };
-        let amount = match tail {
-            "" | "more" | "again" => Some(600),
-            "a little" | "a bit" | "a little bit" | "a little more" | "a bit more" => Some(200),
-            other => other
-                .parse::<i32>()
-                .ok()
-                .filter(|&n| n > 0 && n <= MAX_SCROLL_DELTA),
-        };
-        if let Some(mag) = amount {
-            return Some(LocalCommand::Scroll { dy: sign * mag });
+            .map(|seconds| LocalCommand::Record { seconds }),
+        "open" => {
+            let target = rest.trim();
+            is_allowlisted_open_target(target).then(|| LocalCommand::Open {
+                target: target.to_string(),
+            })
         }
-    }
-
-    if let Some(rest) = spoken.strip_prefix("open ") {
-        let rest = rest.strip_prefix("up ").unwrap_or(rest);
-        let rest = rest
-            .strip_prefix("my ")
-            .or_else(|| rest.strip_prefix("the "))
-            .unwrap_or(rest);
-        let (name_raw, kind) = if let Some(n) = rest.strip_suffix(" app") {
-            (n, Some("app"))
-        } else if let Some(n) = rest.strip_suffix(" folder") {
-            (n, Some("folder"))
-        } else {
-            (rest, None)
-        };
-        let target = resolve_app_alias(name_raw);
-        let is_folder = ALLOWED_FOLDERS.contains(&target.as_str());
-        let is_app = ALLOWED_APPS.contains(&target.as_str());
-        if (kind != Some("app") && is_folder) || (kind != Some("folder") && is_app) {
-            return Some(LocalCommand::Open { target });
+        "scroll" => {
+            let dy = rest.trim().parse::<i32>().ok()?;
+            (dy != 0 && (-MAX_SCROLL_DELTA..=MAX_SCROLL_DELTA).contains(&dy))
+                .then_some(LocalCommand::Scroll { dy })
         }
-    }
-
-    if let Some(shortcut) = parse_spoken_shortcut(&spoken) {
-        return Some(shortcut);
-    }
-
-    for candidate in [trimmed, without_pref, spoken.as_str()] {
-        if let Some(chord) = parse_press_candidate(candidate) {
-            return Some(LocalCommand::Press { chord });
+        "type" => (!rest.trim().is_empty() && rest.chars().count() <= MAX_TEXT_CHARS).then(|| {
+            LocalCommand::Type {
+                text: rest.to_string(),
+            }
+        }),
+        "press" => {
+            let raw = rest.trim();
+            if raw.is_empty() || raw.contains(char::is_whitespace) {
+                return None;
+            }
+            let chord = normalize_shortcut(raw);
+            is_valid_chord(&chord).then_some(LocalCommand::Press { chord })
         }
+        "label" => {
+            let trimmed_rest = rest.trim();
+            if trimmed_rest.is_empty() || trimmed_rest.chars().count() > MAX_LABEL_CHARS {
+                return None;
+            }
+            if let Some((x_raw, after_x)) = trimmed_rest.split_once(char::is_whitespace) {
+                let after_x = after_x.trim_start();
+                if let Some((y_raw, label_raw)) = after_x.split_once(char::is_whitespace) {
+                    if let (Ok(x), Ok(y)) = (x_raw.parse::<f64>(), y_raw.parse::<f64>()) {
+                        let lbl = label_raw.trim();
+                        if x.is_finite()
+                            && y.is_finite()
+                            && (0.0..=1000.0).contains(&x)
+                            && (0.0..=1000.0).contains(&y)
+                            && !lbl.is_empty()
+                        {
+                            return Some(LocalCommand::Label {
+                                text: lbl.to_string(),
+                                x,
+                                y,
+                            });
+                        }
+                    }
+                }
+            }
+            Some(LocalCommand::Label {
+                text: trimmed_rest.to_string(),
+                x: 500.0,
+                y: 400.0,
+            })
+        }
+        "browser" => Some(LocalCommand::Browser(parse_browser_protocol(rest))),
+        "learn" => Some(LocalCommand::Learning(parse_learn_protocol(rest))),
+        "workflow" => parse_workflow_protocol(rest),
+        _ => None,
     }
-
-    None
 }

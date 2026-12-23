@@ -374,7 +374,7 @@ export function OpenskyWorkbench({
     setError(null);
     try {
       const res = await submitCommand(sdk, {
-        text: 'toggle bar',
+        text: '/bar toggle',
         locale: activeLocale,
         source: 'workbench',
         session_id: null,

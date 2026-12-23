@@ -282,7 +282,7 @@ async fn parallel_v1_to_v2_upgrade_drains_open_approval_and_hands_off_singletons
         &principal,
         "POST",
         "/command",
-        Some(json!({ "text": "scroll down" })),
+        Some(json!({ "text": "/scroll 600" })),
     )
     .await;
     assert_eq!(v2_cmd.status, 200);
@@ -444,7 +444,7 @@ async fn failed_v2_candidate_leaves_v1_hotkeys_and_surfaces_intact() {
         &principal,
         "POST",
         "/command",
-        Some(json!({ "text": "scroll down" })),
+        Some(json!({ "text": "/scroll 600" })),
     )
     .await;
     assert_eq!(scroll_resp.status, 200);
@@ -544,7 +544,7 @@ async fn disable_or_revoke_capability_bumps_epoch_and_destroys_all_surfaces() {
         &principal,
         "POST",
         "/command",
-        Some(json!({ "text": "open browser https://example.com" })),
+        Some(json!({ "text": "/browser open https://example.com" })),
     )
     .await;
     assert_eq!(open_browser.status, 200);
@@ -558,7 +558,7 @@ async fn disable_or_revoke_capability_bumps_epoch_and_destroys_all_surfaces() {
             &p_a,
             "POST",
             "/command",
-            Some(json!({ "text": "browser click Pay" })),
+            Some(json!({ "text": "/browser click Pay" })),
         )
         .await
     });
@@ -661,7 +661,7 @@ async fn disable_or_revoke_capability_bumps_epoch_and_destroys_all_surfaces() {
         &principal,
         "POST",
         "/command",
-        Some(json!({ "text": "open browser https://example.com" })),
+        Some(json!({ "text": "/browser open https://example.com" })),
     )
     .await;
     assert_eq!(open_browser_b.status, 200);
@@ -675,7 +675,7 @@ async fn disable_or_revoke_capability_bumps_epoch_and_destroys_all_surfaces() {
             &p_b,
             "POST",
             "/command",
-            Some(json!({ "text": "browser click Pay" })),
+            Some(json!({ "text": "/browser click Pay" })),
         )
         .await
     });
@@ -726,7 +726,7 @@ async fn disable_or_revoke_capability_bumps_epoch_and_destroys_all_surfaces() {
         &principal,
         "POST",
         "/command",
-        Some(json!({ "text": "scroll down" })),
+        Some(json!({ "text": "/scroll 600" })),
     )
     .await;
     assert_ne!(

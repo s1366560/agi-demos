@@ -270,9 +270,10 @@ impl OpenskyState {
     /// budgets, closes active isolated browser sessions, and cancels any active
     /// Opensky desktop agent session.
     pub async fn emergency_stop(&self, principal: &PrincipalContext) {
-        let (closed_browser, stopped_recording) = {
+        let (new_epoch, closed_browser, stopped_recording) = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.cancel_epoch = st.cancel_epoch.saturating_add(1);
+            let new_epoch = st.cancel_epoch;
             st.active = false;
             if let Some((_, timer)) = st.recording_timers.remove(&principal.tenant_id) {
                 timer.abort();
@@ -296,8 +297,16 @@ impl OpenskyState {
                     && !k.starts_with(&wf_prefix)
             });
             st.updated_at_ms = now_ms();
-            (browser, active_rec)
+            (new_epoch, browser, active_rec)
         };
+        self.cancel_epoch_tx.send_if_modified(|v| {
+            if new_epoch > *v {
+                *v = new_epoch;
+                true
+            } else {
+                false
+            }
+        });
 
         let _ = self.voice.stop_for_tenant(self, &principal.tenant_id).await;
 
@@ -386,9 +395,10 @@ impl OpenskyState {
     /// epoch bumps: halts all active turns, voice, workflows, learning lessons,
     /// overlays, isolated browser sessions, and recordings across every tenant.
     pub async fn emergency_stop_all(&self, principal: &PrincipalContext) {
-        let (closed_browsers, stopped_recordings) = {
+        let (new_epoch, closed_browsers, stopped_recordings) = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.cancel_epoch = st.cancel_epoch.saturating_add(1);
+            let new_epoch = st.cancel_epoch;
             st.active = false;
             for (_, (_, timer)) in st.recording_timers.drain() {
                 timer.abort();
@@ -409,8 +419,16 @@ impl OpenskyState {
             st.control_refs.clear();
             st.zoom_crops.clear();
             st.updated_at_ms = now_ms();
-            (browsers, active_recs)
+            (new_epoch, browsers, active_recs)
         };
+        self.cancel_epoch_tx.send_if_modified(|v| {
+            if new_epoch > *v {
+                *v = new_epoch;
+                true
+            } else {
+                false
+            }
+        });
 
         self.voice.stop_all(self).await;
 

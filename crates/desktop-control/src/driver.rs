@@ -690,7 +690,7 @@ pub fn filter_password_controls(nodes: Vec<DesktopControlNode>) -> Vec<DesktopCo
         .collect()
 }
 
-fn is_password_control(node: &DesktopControlNode) -> bool {
+pub fn is_password_control(node: &DesktopControlNode) -> bool {
     if node.is_password {
         return true;
     }

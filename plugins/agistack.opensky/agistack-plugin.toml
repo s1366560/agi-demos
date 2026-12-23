@@ -2,7 +2,7 @@ schema_version = "2.1"
 id = "agistack.opensky"
 name = "Opensky Desktop Assistant"
 version = "0.1.0"
-description = "Zero-privilege desktop assistant with floating surface bar, multilingual local commands, risk-classified consent, isolated browser control, and replayable workflows."
+description = "Zero-privilege desktop assistant with floating surface bar, strict protocol directives, audited agent risk review, isolated browser control, and replayable workflows."
 category = "automation"
 keywords = ["opensky", "desktop", "assistant", "voice", "workflows", "automation"]
 listed_by_default = true
@@ -82,6 +82,7 @@ required = [
     "ui:slot:header.actions",
 ]
 optional = [
+    "llm:use",
     "llm:realtime",
     "event:request:agent.command.send_message",
     "event:request:agent.command.cancel",

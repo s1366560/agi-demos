@@ -1,5 +1,7 @@
 //! Closed desktop action batch validation, shortcut normalization, and
-//! multilingual local command grammar.
+//! strict explicit `/` protocol command grammar.
+
+use std::collections::BTreeMap;
 
 use agistack_opensky_contracts::DesktopActionDto;
 use serde::{Deserialize, Serialize};
@@ -7,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use super::PolicyError;
 
 mod local;
-mod phrases;
 
-pub use local::parse_local_command;
+pub(crate) use local::is_allowlisted_open_target;
+pub use local::parse_protocol_command;
 
 pub const MAX_BATCH_SIZE: usize = 16;
 pub(super) const MAX_TEXT_CHARS: usize = 5_000;
@@ -42,15 +44,6 @@ const CLOSED_ACTIONS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ValidatedBatch {
     pub actions: Vec<DesktopActionDto>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScrollFollowUp {
-    More,
-    Again,
-    Further,
-    Less,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,21 +82,41 @@ pub enum LearningCommand {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", content = "payload", rename_all = "snake_case")]
 pub enum LocalCommand {
-    Open { target: String },
-    Scroll { dy: i32 },
-    ScrollFollowUp { kind: ScrollFollowUp },
+    Open {
+        target: String,
+    },
+    Scroll {
+        dy: i32,
+    },
     Click,
     DoubleClick,
     RightClick,
-    Type { text: String },
-    Press { chord: String },
-    Label { text: String, x: f64, y: f64 },
+    Type {
+        text: String,
+    },
+    Press {
+        chord: String,
+    },
+    Label {
+        text: String,
+        x: f64,
+        y: f64,
+    },
     ShowNumbers,
-    ClickNumber { number: u32 },
+    ClickNumber {
+        number: u32,
+    },
     HideNumbers,
     Screenshot,
-    CopyRegion { x: f64, y: f64, w: f64, h: f64 },
-    Record { seconds: u8 },
+    CopyRegion {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
+    Record {
+        seconds: u8,
+    },
     UseThisWindow,
     CheckMyComputer,
     OpenBar,
@@ -111,6 +124,10 @@ pub enum LocalCommand {
     ToggleBar,
     Browser(BrowserCommand),
     Learning(LearningCommand),
+    RunWorkflow {
+        target: String,
+        variables: BTreeMap<String, String>,
+    },
     Stop,
 }
 
@@ -349,6 +366,12 @@ pub fn validate_desktop_batch(batch: &[DesktopActionDto]) -> Result<ValidatedBat
                 }
             }
             "type" => {
+                if step.x.is_some() || step.y.is_some() {
+                    return Err(PolicyError::InvalidArgument {
+                        index,
+                        reason: "keyboard actions must not specify x/y coordinates".into(),
+                    });
+                }
                 let text = step.text.as_deref().unwrap_or("");
                 if text.is_empty() || text.chars().count() > MAX_TEXT_CHARS {
                     return Err(PolicyError::InvalidArgument {
@@ -358,6 +381,12 @@ pub fn validate_desktop_batch(batch: &[DesktopActionDto]) -> Result<ValidatedBat
                 }
             }
             "press" => {
+                if step.x.is_some() || step.y.is_some() {
+                    return Err(PolicyError::InvalidArgument {
+                        index,
+                        reason: "keyboard actions must not specify x/y coordinates".into(),
+                    });
+                }
                 let text = step.text.as_deref().unwrap_or("");
                 let chord = normalize_shortcut(text);
                 if !is_valid_chord(&chord) {
@@ -369,6 +398,12 @@ pub fn validate_desktop_batch(batch: &[DesktopActionDto]) -> Result<ValidatedBat
                 step.text = Some(chord);
             }
             "key_down" | "key_up" => {
+                if step.x.is_some() || step.y.is_some() {
+                    return Err(PolicyError::InvalidArgument {
+                        index,
+                        reason: "keyboard actions must not specify x/y coordinates".into(),
+                    });
+                }
                 let text = step.text.as_deref().unwrap_or("");
                 let token = normalize_shortcut(text);
                 if token.contains('+') || (!is_modifier(&token) && !is_valid_single_key(&token)) {

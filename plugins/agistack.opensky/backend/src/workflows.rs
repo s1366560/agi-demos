@@ -1,6 +1,5 @@
 //! KV-persisted Opensky desktop workflow CRUD, step compilation, and command matching.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -587,36 +586,23 @@ pub async fn delete_workflow(
         .map_err(|e| WorkflowError::Storage(e.to_string()))
 }
 
-/// Attempts to match a user command against a saved workflow (`run workflow <name> [k=v ...]`).
-pub async fn try_match_saved_workflow(
+/// Looks up a saved workflow by exact ID or case-insensitive name for explicit
+/// `/workflow <id_or_name> [k=v ...]` protocol directives.
+pub async fn find_saved_workflow(
     state: &OpenskyState,
     principal: &PrincipalContext,
-    raw_text: &str,
-) -> Option<(OpenskyWorkflowDto, BTreeMap<String, String>)> {
-    let trimmed = raw_text.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("run workflow ")
-        .map(|_| trimmed[13..].trim())
-        .unwrap_or(trimmed);
-    let mut parts = rest.split_whitespace();
-    let candidate = parts.next()?;
-    let mut vars = BTreeMap::new();
-    for token in parts {
-        if let Some((k, v)) = token.split_once('=') {
-            vars.insert(k.trim().to_string(), v.trim().to_string());
-        } else {
-            return None;
-        }
+    target: &str,
+) -> Option<OpenskyWorkflowDto> {
+    let candidate = target.trim();
+    if candidate.is_empty() {
+        return None;
     }
-
     let workflows = list_workflows(state.host(), &principal.tenant_id)
         .await
         .ok()?;
-    let found = workflows
+    workflows
         .into_iter()
-        .find(|w| w.id.eq_ignore_ascii_case(candidate) || w.name.eq_ignore_ascii_case(candidate))?;
-    Some((found, vars))
+        .find(|w| w.id.eq_ignore_ascii_case(candidate) || w.name.eq_ignore_ascii_case(candidate))
 }
 
 pub fn workflow_error_json(err: &WorkflowError) -> (u16, Value) {

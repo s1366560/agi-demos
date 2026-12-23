@@ -1,5 +1,7 @@
 #![cfg(feature = "in-host")]
 
+#[path = "support/risk_model.rs"]
+mod risk_model;
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -21,6 +23,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
+use risk_model::{bind_scripted_risk_model, parse_review_payload, verdict_output};
 use support::{
     call_route, call_route_as, make_control, parse_json, setup_opensky, solid_png_frame,
 };
@@ -163,7 +166,23 @@ async fn live_voice_returns_clear_setup_guidance_when_no_realtime_model_bound() 
 async fn live_voice_session_skips_identical_1hz_frames_and_executes_desktop_tool_through_guard() {
     let h = setup_opensky(
         Some(json!({ "review_mode": "matters", "require_hand_for_risky": true })),
-        &["llm:realtime"],
+        &["llm:realtime", "llm:use"],
+    )
+    .await;
+    let _reviewer = bind_scripted_risk_model(
+        &h.kernel,
+        "openai",
+        "gpt-5-mini",
+        Arc::new(|prompt| {
+            let is_delete = parse_review_payload(prompt)
+                .and_then(|v| v["control_name"].as_str().map(str::to_owned))
+                .is_some_and(|n| n.contains("Delete"));
+            if is_delete {
+                verdict_output("delete", true, "Destructive account deletion")
+            } else {
+                verdict_output("none", false, "Reversible notes navigation")
+            }
+        }),
     )
     .await;
 

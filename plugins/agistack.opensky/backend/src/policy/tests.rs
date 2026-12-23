@@ -147,117 +147,79 @@ fn batch_validator_enforces_effect_coordinate_bounds_and_closed_action_set() {
 }
 
 #[test]
-fn local_command_parser_handles_multilingual_commands_and_15s_scroll_followups() {
+fn protocol_command_parser_accepts_strict_slash_directives_and_defers_natural_language() {
     assert_eq!(
-        parse_local_command("scroll down", "en", false),
+        parse_protocol_command("/scroll 600"),
         Some(LocalCommand::Scroll { dy: 600 })
     );
     assert_eq!(
-        parse_local_command("向下滚动", "zh-CN", false),
-        Some(LocalCommand::Scroll { dy: 600 })
-    );
-    assert_eq!(
-        parse_local_command("向上捲動", "zh-TW", false),
+        parse_protocol_command("/scroll -600"),
         Some(LocalCommand::Scroll { dy: -600 })
     );
+    assert_eq!(parse_protocol_command("/scroll 0"), None);
+    assert_eq!(parse_protocol_command("/scroll -2147483648"), None);
     assert_eq!(
-        parse_local_command("아래로 스크롤해줘", "ko", false),
-        Some(LocalCommand::Scroll { dy: 600 })
-    );
-    assert_eq!(
-        parse_local_command("打开计算器", "zh-CN", false),
+        parse_protocol_command("/open calculator"),
         Some(LocalCommand::Open {
             target: "calculator".into()
         })
     );
     assert_eq!(
-        parse_local_command("打開瀏覽器", "zh-TW", false),
+        parse_protocol_command("/open browser"),
         Some(LocalCommand::Open {
             target: "browser".into()
         })
     );
-    assert_eq!(
-        parse_local_command("계산기 열어줘", "ko", false),
-        Some(LocalCommand::Open {
-            target: "calculator".into()
-        })
-    );
-
-    for phrase in ["more", "again", "further", "less"] {
-        assert_eq!(
-            parse_local_command(phrase, "en", false),
-            None,
-            "follow-up '{phrase}' must be ignored when inactive"
-        );
-        assert!(
-            matches!(
-                parse_local_command(phrase, "en", true),
-                Some(LocalCommand::ScrollFollowUp { .. })
-            ),
-            "follow-up '{phrase}' must match when active"
-        );
-    }
-    assert!(matches!(
-        parse_local_command("再滚动一点", "zh-CN", true),
-        Some(LocalCommand::ScrollFollowUp {
-            kind: ScrollFollowUp::More
-        })
-    ));
-    assert!(matches!(
-        parse_local_command("조금 더", "ko", true),
-        Some(LocalCommand::ScrollFollowUp {
-            kind: ScrollFollowUp::More
-        })
-    ));
+    assert_eq!(parse_protocol_command("/open arbitrary-binary"), None);
 
     assert_eq!(
-        parse_local_command("show numbers", "en", false),
+        parse_protocol_command("/badges show"),
         Some(LocalCommand::ShowNumbers)
     );
     assert_eq!(
-        parse_local_command("click 12", "en", false),
+        parse_protocol_command("/badges click 12"),
         Some(LocalCommand::ClickNumber { number: 12 })
     );
     assert_eq!(
-        parse_local_command("点击编号十二", "zh-CN", false),
-        Some(LocalCommand::ClickNumber { number: 12 })
-    );
-    assert_eq!(
-        parse_local_command("hide numbers", "en", false),
+        parse_protocol_command("/badges hide"),
         Some(LocalCommand::HideNumbers)
     );
     assert_eq!(
-        parse_local_command("record 10 seconds", "en", false),
+        parse_protocol_command("/bar toggle"),
+        Some(LocalCommand::ToggleBar)
+    );
+    assert_eq!(
+        parse_protocol_command("/record 10"),
         Some(LocalCommand::Record { seconds: 10 })
     );
-    assert_eq!(parse_local_command("record 16 seconds", "en", false), None);
+    assert_eq!(parse_protocol_command("/record 16"), None);
     assert_eq!(
-        parse_local_command("use this window", "en", false),
+        parse_protocol_command("/window lock"),
         Some(LocalCommand::UseThisWindow)
     );
     assert_eq!(
-        parse_local_command("check my computer", "en", false),
+        parse_protocol_command("/diagnostics"),
         Some(LocalCommand::CheckMyComputer)
     );
     assert_eq!(
-        parse_local_command("open browser https://example.com/path", "en", false),
+        parse_protocol_command("/browser open https://example.com/path"),
         Some(LocalCommand::Browser(BrowserCommand::Open {
             url: "https://example.com/path".into()
         }))
     );
     assert_eq!(
-        parse_local_command("open browser http://insecure.example.com", "en", false),
+        parse_protocol_command("/browser open http://insecure.example.com"),
         Some(LocalCommand::Browser(BrowserCommand::Invalid))
     );
     assert_eq!(
-        parse_local_command("browser in Billing > click Submit", "en", false),
+        parse_protocol_command("/browser in Billing > click Submit"),
         Some(LocalCommand::Browser(BrowserCommand::Click {
             name: "Submit".into(),
             scope: Some("Billing".into()),
         }))
     );
     assert_eq!(
-        parse_local_command("browser type Email=alice@example.com", "en", false),
+        parse_protocol_command("/browser type Email=alice@example.com"),
         Some(LocalCommand::Browser(BrowserCommand::Type {
             name: "Email".into(),
             text: "alice@example.com".into(),
@@ -265,129 +227,135 @@ fn local_command_parser_handles_multilingual_commands_and_15s_scroll_followups()
         }))
     );
     assert_eq!(
-        parse_local_command("learn workflow morning-brief", "en", false),
+        parse_protocol_command("/learn start morning-brief"),
         Some(LocalCommand::Learning(LearningCommand::Learn {
             name: "morning-brief".into()
         }))
     );
     assert_eq!(
-        parse_local_command("review workflow", "en", false),
+        parse_protocol_command("/learn review"),
         Some(LocalCommand::Learning(LearningCommand::Review))
     );
     assert_eq!(
-        parse_local_command("cancel workflow", "en", false),
+        parse_protocol_command("/learn cancel"),
         Some(LocalCommand::Learning(LearningCommand::Cancel))
     );
+    assert_eq!(parse_protocol_command("/stop"), Some(LocalCommand::Stop));
     assert_eq!(
-        parse_local_command("停止聆听", "zh-CN", false),
-        Some(LocalCommand::Stop)
+        parse_protocol_command("/workflow morning-brief query=sales"),
+        Some(LocalCommand::RunWorkflow {
+            target: "morning-brief".into(),
+            variables: BTreeMap::from([("query".into(), "sales".into())]),
+        })
     );
-    assert_eq!(
-        parse_local_command("듣기 중지", "ko", false),
-        Some(LocalCommand::Stop)
-    );
+
+    // Every natural-language utterance must return None so it routes through
+    // the audited Floating Bar agent instead of deterministic phrase matching.
+    for natural in [
+        "scroll down",
+        "hey opensky, please scroll down",
+        "向下滚动",
+        "向上捲動",
+        "아래로 스크롤해줘",
+        "打开计算器",
+        "打開瀏覽器",
+        "계산기 열어줘",
+        "more",
+        "again",
+        "再滚动一点",
+        "조금 더",
+        "show numbers",
+        "click 12",
+        "点击编号十二",
+        "hide numbers",
+        "record 10 seconds",
+        "use this window",
+        "check my computer",
+        "open browser https://example.com/path",
+        "learn workflow morning-brief",
+        "停止聆听",
+        "듣기 중지",
+    ] {
+        assert_eq!(
+            parse_protocol_command(natural),
+            None,
+            "natural language '{natural}' must defer to audited agent"
+        );
+    }
 }
 
 #[test]
-fn risk_classifier_detects_destructive_multilingual_actions_and_escapes_bidi_chars() {
-    let cases = [
-        ("Delete account", RiskCost::Delete, true),
-        ("Supprimer le fichier", RiskCost::Delete, true),
-        ("Dateien löschen", RiskCost::Delete, true),
-        ("Удалить всё", RiskCost::Delete, true),
-        ("立即支付", RiskCost::Pay, true),
-        ("결제하기", RiskCost::Pay, true),
-        ("購入を確定", RiskCost::Pay, true),
-        ("ادفع الآن", RiskCost::Pay, true),
-        ("Envoyer le message", RiskCost::Send, false),
-        ("发送消息", RiskCost::Send, false),
-    ];
-    for (label, expected_cost, expected_hand) in cases {
-        let mut click = action("click", "none");
-        click.x = Some(100.0);
-        click.y = Some(100.0);
-        let verdict = classify_risk(
-            &click,
-            &RiskContext {
-                control_name: Some(label.to_string()),
-                ..Default::default()
-            },
-        );
-        assert_eq!(
-            verdict.cost, expected_cost,
-            "control '{label}' should classify as {expected_cost:?}"
-        );
-        assert_eq!(
-            verdict.needs_hand, expected_hand,
-            "control '{label}' needs_hand mismatch"
-        );
-    }
+fn structural_risk_floor_fails_closed_for_mutating_actions_and_escapes_bidi_chars() {
+    // Strictly read-only actions require no agent review unless protocol effect specifies risk.
+    let screenshot = action("screenshot", "peek");
+    let shot_floor = structural_risk_floor(&screenshot, &RiskContext::default());
+    assert!(!shot_floor.is_mutating);
+    assert!(!shot_floor.requires_agent_review);
+    assert_eq!(shot_floor.floor_cost, RiskCost::None);
+    assert!(!shot_floor.floor_needs_hand);
+    let shot_verdict = classify_risk(&screenshot, &RiskContext::default());
+    assert_eq!(shot_verdict.cost, RiskCost::None);
+    assert!(!shot_verdict.needs_hand);
 
-    let mut benign = action("click", "none");
+    // Named mutating click has no deterministic semantic shortcut: it requires
+    // agent review and fails closed to Unknown + needs_hand without an agent verdict.
+    let mut benign = action("click", "open bookmarks");
     benign.x = Some(100.0);
     benign.y = Some(100.0);
-    let benign_verdict = classify_risk(
-        &benign,
+    let ctx = RiskContext {
+        control_name: Some("Bookmarks".into()),
+        ..Default::default()
+    };
+    let benign_floor = structural_risk_floor(&benign, &ctx);
+    assert!(benign_floor.is_mutating);
+    assert!(benign_floor.requires_agent_review);
+    assert_eq!(benign_floor.floor_cost, RiskCost::None);
+    assert!(!benign_floor.floor_needs_hand);
+
+    let fail_closed = classify_risk(&benign, &ctx);
+    assert_eq!(fail_closed.cost, RiskCost::Unknown);
+    assert!(fail_closed.needs_hand);
+
+    // Password accessibility role establishes a mandatory structural floor and redacts typed text.
+    let mut pw_type = action("type", "enter password");
+    pw_type.text = Some("s3cr3t-password".into());
+    let pw_floor = structural_risk_floor(
+        &pw_type,
         &RiskContext {
-            control_name: Some("Bookmarks".into()),
+            control_role: Some("AXSecureTextField".into()),
             ..Default::default()
         },
     );
-    assert_eq!(benign_verdict.cost, RiskCost::None);
-    assert!(!benign_verdict.needs_hand);
+    assert!(pw_floor.is_password_target);
+    assert_eq!(pw_floor.floor_cost, RiskCost::Agree);
+    assert!(pw_floor.floor_needs_hand);
+    assert!(!pw_floor.sanitized_proposal.contains("s3cr3t-password"));
+    assert!(pw_floor.sanitized_proposal.contains("[redacted]"));
 
-    let mut enter = action("press", "none");
-    enter.text = Some("enter".into());
-    let term_verdict = classify_risk(
-        &enter,
-        &RiskContext {
-            foreground_app_id: Some("com.googlecode.iterm2".into()),
-            foreground_app_name: Some("iTerm2".into()),
-            ..Default::default()
-        },
-    );
-    assert_eq!(term_verdict.cost, RiskCost::Run);
-    assert!(term_verdict.needs_hand);
-
-    let mut pw_click = action("click", "none");
-    pw_click.x = Some(200.0);
-    pw_click.y = Some(200.0);
-    let pw_verdict = classify_risk(
-        &pw_click,
-        &RiskContext {
-            control_name: Some("Reveal".into()),
-            foreground_app_id: Some("com.1password.1password".into()),
-            foreground_app_name: Some("1Password".into()),
-            ..Default::default()
-        },
-    );
-    assert_ne!(pw_verdict.cost, RiskCost::None);
-    assert!(pw_verdict.needs_hand);
-
-    let bank_verdict = classify_risk(
-        &pw_click,
-        &RiskContext {
-            control_name: Some("Continue".into()),
-            foreground_app_id: Some("com.google.Chrome".into()),
-            browser_url: Some("https://secure.chase.com/web/auth/transfer".into()),
-            ..Default::default()
-        },
-    );
-    assert_eq!(bank_verdict.cost, RiskCost::Pay);
-    assert!(bank_verdict.needs_hand);
-
+    // Destructive OS termination/delete key chords establish a Delete structural floor.
     for chord in ["Cmd+W", "Alt+F4", "Cmd+Q", "Ctrl+Shift+Delete"] {
         let mut press = action("press", "none");
         press.text = Some(chord.into());
-        let verdict = classify_risk(&press, &RiskContext::default());
+        let floor = structural_risk_floor(&press, &RiskContext::default());
         assert_eq!(
-            verdict.cost,
+            floor.floor_cost,
             RiskCost::Delete,
-            "shortcut '{chord}' must be high risk"
+            "shortcut '{chord}' must establish Delete structural floor"
         );
+        assert!(floor.floor_needs_hand);
+        let verdict = classify_risk(&press, &RiskContext::default());
+        assert_eq!(verdict.cost, RiskCost::Delete);
         assert!(verdict.needs_hand);
     }
 
+    // Explicit protocol enum effects establish structural floors.
+    let mut declared_pay = action("click_control", "pay");
+    declared_pay.control_ref = Some("c0123456789ab-1".into());
+    let pay_floor = structural_risk_floor(&declared_pay, &RiskContext::default());
+    assert_eq!(pay_floor.floor_cost, RiskCost::Pay);
+    assert!(pay_floor.floor_needs_hand);
+
+    // Hidden and bidi characters are escaped as explicit [U+XXXX] tokens.
     let mut spoofed = action("type", "send");
     spoofed.text = Some("pay\u{202E}txt.exe\u{200B}\u{0007}".into());
     let escaped_verdict = classify_risk(
@@ -582,13 +550,14 @@ fn locale_bundles_are_complete_and_consistent() {
 
 #[test]
 fn guest_policy_dispatch_routes_pure_operations() {
-    let parsed = dispatch(
-        "opensky.parse_command",
-        json!({ "text": "scroll down", "locale": "en", "follow_up_active": false }),
-    )
-    .expect("parse_command responds");
+    let parsed = dispatch("opensky.parse_command", json!({ "text": "/scroll 600" }))
+        .expect("parse_command responds");
     assert_eq!(parsed["command"], "scroll");
     assert_eq!(parsed["payload"]["dy"], 600);
+
+    let deferred = dispatch("opensky.parse_command", json!({ "text": "scroll down" }))
+        .expect("parse_command responds");
+    assert!(deferred.is_null());
 
     let batch = dispatch(
         "opensky.validate_batch",

@@ -8,6 +8,8 @@ mod browser_tests;
 mod rebound;
 #[path = "support/recording_mock.rs"]
 mod recording_mock;
+#[path = "support/risk_model.rs"]
+mod risk_model;
 mod support;
 
 use std::collections::BTreeMap;
@@ -28,6 +30,7 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 
 use rebound::MockReboundPublisher;
+use risk_model::{bind_scripted_risk_model, verdict_output};
 use support::{
     call_route, invoke_desktop_tool, make_action, make_control, parse_json, setup_opensky,
     solid_png_frame, MockAgentRuntime,
@@ -79,11 +82,22 @@ async fn local_commands_run_offline_without_llm_or_agent_runtime() {
     deferred.commit().await;
     assert!(h.bridge.recorded_calls().len() > calls_before_candidate);
 
-    // 2. Populate controls and subscribe to SSE stream.
+    // 2. Populate controls and subscribe to SSE stream; offline mutating actions
+    // without a bound risk reviewer fail closed into physical consent.
+    h.driver.set_capture_frame(solid_png_frame(40, 80, 120));
     h.driver.set_controls(vec![
         make_control("btn-1", "button", "Refresh", 120.0, 140.0),
         make_control("btn-2", "button", "Settings", 300.0, 140.0),
     ]);
+    let offline_consents = Arc::new(AtomicUsize::new(0));
+    let consents_ref = Arc::clone(&offline_consents);
+    h.bridge.set_handler(Arc::new(move |method, _, _| {
+        if method == "consent.request" {
+            consents_ref.fetch_add(1, Ordering::SeqCst);
+            return Ok(json!({ "approved": true }));
+        }
+        Ok(json!({ "ok": true }))
+    }));
 
     let sse_resp = call_route(&h.kernel, "GET", "/stream", None).await;
     assert_eq!(sse_resp.status, 200);
@@ -97,20 +111,20 @@ async fn local_commands_run_offline_without_llm_or_agent_runtime() {
         .expect("initial SSE frame ok");
     assert!(String::from_utf8_lossy(&initial_chunk).contains("\"kind\":\"status\""));
 
-    // 3. Offline local commands with ZERO LLM and ZERO agent-runtime installed.
+    // 3. Offline explicit `/` directives with ZERO LLM and ZERO agent-runtime installed.
     for (cmd_text, expected_status) in [
-        ("scroll down", "completed"),
-        ("more", "completed"),
-        ("show numbers", "completed"),
-        ("click 1", "completed"),
-        ("hide numbers", "completed"),
-        ("type hello offline", "completed"),
-        ("press primary+c", "completed"),
-        ("screenshot", "completed"),
-        ("use this window", "completed"),
-        ("check my computer", "completed"),
-        ("open calculator", "completed"),
-        ("stop", "stopped"),
+        ("/scroll 600", "completed"),
+        ("/scroll 600", "completed"),
+        ("/badges show", "completed"),
+        ("/badges click 1", "completed"),
+        ("/badges hide", "completed"),
+        ("/type hello offline", "completed"),
+        ("/press primary+c", "completed"),
+        ("/screenshot", "completed"),
+        ("/window lock", "completed"),
+        ("/diagnostics", "completed"),
+        ("/open calculator", "completed"),
+        ("/stop", "stopped"),
     ] {
         let resp = call_route(
             &h.kernel,
@@ -129,13 +143,14 @@ async fn local_commands_run_offline_without_llm_or_agent_runtime() {
         assert_eq!(
             resp.status,
             200,
-            "local command '{cmd_text}' failed: {}",
+            "protocol command '{cmd_text}' failed: {}",
             String::from_utf8_lossy(resp.body_bytes())
         );
         let parsed: OpenskyCommandResponse = parse_json(&resp);
         assert!(parsed.handled_locally);
         assert_eq!(parsed.status, expected_status);
     }
+    assert!(offline_consents.load(Ordering::SeqCst) >= 5);
 
     let actions = h.driver.recorded_actions();
     let scroll_count = actions
@@ -289,7 +304,14 @@ async fn model_or_realtime_rebind_resets_review_mode_and_share_controls() {
             "share_controls": true,
             "require_hand_for_risky": true,
         })),
-        &[],
+        &["llm:use"],
+    )
+    .await;
+    let _reviewer = bind_scripted_risk_model(
+        &h.kernel,
+        "openai",
+        "gpt-5",
+        Arc::new(|_| verdict_output("send", false, "Non-hand message send")),
     )
     .await;
     h.kernel
@@ -709,62 +731,6 @@ async fn control_refs_are_single_use_and_clean_name_redacts_pii() {
 }
 
 #[tokio::test]
-async fn opensky_browser_commands_require_hand_consent_and_verify_post_commit_dom_change() {
-    let h = setup_opensky(Some(json!({ "review_mode": "never" })), &[]).await;
-    let mock = browser_mock::install_mock_browser_bridge(&h.bridge);
-    let run_cmd = |text: &str| {
-        call_route(
-            &h.kernel,
-            "POST",
-            "/command",
-            Some(json!(OpenskyCommandRequest {
-                text: text.into(),
-                locale: Some("en".into()),
-                source: Some("bar".into()),
-                session_id: None,
-                display_id: None,
-                window_only: None,
-            })),
-        )
-    };
-
-    // 1. Open isolated HTTPS browser session.
-    let open_resp = run_cmd("open browser https://shop.example.com/checkout").await;
-    assert_eq!(open_resp.status, 200);
-    assert!(parse_json::<OpenskyCommandResponse>(&open_resp).handled_locally);
-
-    // 2. Denied hand consent blocks commit even when review_mode == "never".
-    let denied = run_cmd("browser in Checkout > click Submit").await;
-    assert_eq!(denied.status, 403);
-    assert_eq!(mock.commit_calls.load(Ordering::SeqCst), 0);
-    let proposal = mock.last_consent_proposal.lock().unwrap().clone().unwrap();
-    assert_eq!(proposal["requires_scroll"], json!(true));
-    assert!(proposal["preview_image_base64"]
-        .as_str()
-        .is_some_and(|s| !s.is_empty()));
-
-    // 3. Approved consent with NO post-commit DOM/pixel mutation fails without automatic retries.
-    mock.consent_approved.store(true, Ordering::SeqCst);
-    let no_change = run_cmd("browser type Email=alice@example.com").await;
-    assert_ne!(no_change.status, 200);
-    assert_eq!(mock.commit_calls.load(Ordering::SeqCst), 1);
-
-    // 4. Approved consent with verified post-commit DOM change succeeds.
-    mock.dom_mutates.store(true, Ordering::SeqCst);
-    let ok_select = run_cmd("browser select Shipping=Express").await;
-    assert_eq!(ok_select.status, 200);
-    let parsed: OpenskyCommandResponse = parse_json(&ok_select);
-    assert!(parsed.handled_locally);
-    assert!(parsed.needs_hand);
-    assert_eq!(parsed.status, "completed");
-    assert_eq!(mock.commit_calls.load(Ordering::SeqCst), 2);
-
-    // 5. Close isolated browser session.
-    let closed = run_cmd("browser close").await;
-    assert_eq!(closed.status, 200);
-}
-
-#[tokio::test]
 async fn opensky_record_command_lists_saved_recording_via_recordings_route() {
     let h = setup_opensky(None, &[]).await;
     let webm = recording_mock::install_mock_recording_bridge(&h.bridge, 5000);
@@ -772,7 +738,7 @@ async fn opensky_record_command_lists_saved_recording_via_recordings_route() {
         &h.kernel,
         "POST",
         "/command",
-        Some(json!({ "text": "record 5s", "locale": "en" })),
+        Some(json!({ "text": "/record 5", "locale": "en" })),
     )
     .await;
     assert_eq!(rec.status, 200);

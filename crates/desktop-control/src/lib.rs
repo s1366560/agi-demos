@@ -12,7 +12,7 @@ pub mod driver_fake;
 pub mod driver_gnome_wayland;
 #[cfg(target_os = "linux")]
 pub mod driver_hyprland;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 pub mod driver_macos;
 #[cfg(target_os = "windows")]
 pub mod driver_windows;

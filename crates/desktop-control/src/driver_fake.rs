@@ -560,7 +560,9 @@ impl DesktopNativeDriver for FakeDesktopDriver {
             .unwrap_or_else(|e| e.into_inner())
             .active_controls
             .clone();
-        Ok(filter_password_controls(nodes))
+        // Password nodes are stripped centrally at DesktopControlPort::inspect_call
+        // after recording the `focused_is_password` boolean metadata flag.
+        Ok(nodes)
     }
 
     async fn background_controls(

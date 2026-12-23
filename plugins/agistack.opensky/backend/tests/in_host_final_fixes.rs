@@ -424,13 +424,13 @@ async fn host_event_bridge_wires_hotkey_toggle_tray_ask_and_epoch_emergency_stop
         "tray_ask should open floating bar"
     );
 
-    // 5. Local command "close bar" also controls the floating bar from UI/API.
+    // 5. Explicit protocol directive "/bar close" controls the floating bar from UI/API.
     let close_cmd = call_route(
         &kernel,
         "POST",
         "/command",
         Some(json!(OpenskyCommandRequest {
-            text: "close bar".into(),
+            text: "/bar close".into(),
             locale: Some("en".into()),
             source: Some("workbench".into()),
             session_id: None,

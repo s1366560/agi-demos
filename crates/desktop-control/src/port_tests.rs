@@ -519,6 +519,7 @@ async fn consent_request_mutes_audio_mints_host_token_and_excludes_password_cont
     let controls = controls_resp.data["controls"].as_array().unwrap();
     assert_eq!(controls.len(), 1);
     assert_eq!(controls[0]["id"], "btn-1");
+    assert_eq!(controls_resp.data["focused_is_password"], true);
 
     // CaptureCrop zooms into a 16x16 region of the 64x64 synthetic PNG.
     let crop_resp = port

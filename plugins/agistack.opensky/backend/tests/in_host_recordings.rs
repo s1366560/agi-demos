@@ -160,7 +160,7 @@ async fn recordings_enforce_tenant_isolation_and_use_permission() {
         &unprivileged,
         "POST",
         "/command",
-        Some(json!({ "text": "record 2s", "locale": "en" })),
+        Some(json!({ "text": "/record 2", "locale": "en" })),
     )
     .await;
     assert_eq!(denied_cmd.status, 403);
@@ -267,7 +267,7 @@ async fn timed_record_1s_auto_completes_and_persists_webm_without_manual_stop() 
         &tenant_a,
         "POST",
         "/command",
-        Some(json!({ "text": "record 1s", "locale": "en" })),
+        Some(json!({ "text": "/record 1", "locale": "en" })),
     )
     .await;
     assert_eq!(cmd.status, 200);
@@ -366,7 +366,7 @@ async fn failed_record_stop_clears_recording_active_so_state_never_wedges() {
         &tenant,
         "POST",
         "/command",
-        Some(json!({ "text": "record 5s", "locale": "en" })),
+        Some(json!({ "text": "/record 5", "locale": "en" })),
     )
     .await;
     assert_eq!(started.status, 200);

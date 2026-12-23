@@ -1,6 +1,6 @@
 //! Pure Wasm32-clean Opensky policy engine: closed desktop batch validation,
-//! multilingual local command parsing, multilingual risk classification with
-//! bidi/hidden-character escaping, workflow placeholder compilation/binding,
+//! strict explicit `/` protocol parsing, deterministic structural risk floors
+//! with bidi/hidden-character escaping, workflow placeholder compilation/binding,
 //! and non-overlapping numbered badge layout.
 
 use std::fmt;
@@ -19,10 +19,13 @@ mod tests;
 
 pub use badges::{layout_numbered_badges, ControlRect, NumberedBadge, MAX_NUMBERED_BADGES};
 pub use commands::{
-    normalize_shortcut, parse_local_command, validate_desktop_batch, BrowserCommand,
-    LearningCommand, LocalCommand, ScrollFollowUp, ValidatedBatch, MAX_BATCH_SIZE,
+    normalize_shortcut, parse_protocol_command, validate_desktop_batch, BrowserCommand,
+    LearningCommand, LocalCommand, ValidatedBatch, MAX_BATCH_SIZE,
 };
-pub use risk::{classify_risk, escape_hidden_chars, RiskContext, RiskCost, RiskVerdict};
+pub use risk::{
+    classify_risk, escape_hidden_chars, higher_risk_cost, structural_risk_floor, RiskContext,
+    RiskCost, RiskVerdict, StructuralRiskFloor,
+};
 pub use workflows::{bind_workflow_placeholders, compile_workflow_step};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,15 +91,7 @@ pub fn dispatch(operation: &str, input: Value) -> Option<Value> {
         }
         "opensky.parse_command" => {
             let text = input.get("text")?.as_str()?;
-            let locale = input
-                .get("locale")
-                .and_then(Value::as_str)
-                .unwrap_or("auto");
-            let follow_up_active = input
-                .get("follow_up_active")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            serde_json::to_value(parse_local_command(text, locale, follow_up_active)).ok()
+            serde_json::to_value(parse_protocol_command(text)).ok()
         }
         "opensky.classify_risk" => {
             let action: DesktopActionDto =
