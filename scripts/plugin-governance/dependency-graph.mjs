@@ -207,7 +207,12 @@ function resolveExternalLockSubgraph(lockIndex, workspaceCrateNames, externalRoo
       const key = `${pkg.name}@${pkg.version}@${pkg.checksum ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      entries.push({ name: pkg.name, version: pkg.version, checksum: pkg.checksum ?? null });
+      entries.push({
+        name: pkg.name,
+        version: pkg.version,
+        checksum: pkg.checksum ?? null,
+        dependencies: [...pkg.dependencies].sort(),
+      });
       for (const child of pkg.dependencies) stack.push(child);
     }
   }

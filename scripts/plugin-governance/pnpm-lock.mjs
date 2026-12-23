@@ -1,5 +1,6 @@
 // Zero-dependency pnpm-lock.yaml (v9) parser extracting per-UI-plugin resolved
-// non-external npm dependency subgraphs for deterministic Layer-1 input digests.
+// non-external npm dependency graphs (nodes, integrity, and resolved edges) for
+// deterministic Layer-1 input digests.
 import path from 'node:path';
 
 function unquoteYamlKey(raw) {
@@ -11,7 +12,6 @@ function unquoteYamlKey(raw) {
 }
 
 function splitYamlPair(trimmed) {
-  // Handle quoted keys like "'@babel/core@7.29.17': ..." or "'@agistack/foo':"
   if (trimmed.startsWith("'") || trimmed.startsWith('"')) {
     const q = trimmed[0];
     const end = trimmed.indexOf(q, 1);
@@ -44,6 +44,38 @@ function isExternalModule(pkgName, externalSet) {
     if (pkgName.startsWith(`${ext}/`)) return true;
   }
   return false;
+}
+
+// Strip only externalized peer groups (e.g. `(react@19.3.1)`) while preserving
+// non-external peer disambiguators so snapshot identities stay exact.
+function canonicalizeSnapshotKey(snapKey, externalSet) {
+  const firstParen = snapKey.indexOf('(');
+  if (firstParen < 0) return snapKey;
+  const base = snapKey.slice(0, firstParen);
+  const rest = snapKey.slice(firstParen);
+  const keptPeers = [];
+
+  let depth = 0;
+  let start = -1;
+  for (let i = 0; i < rest.length; i += 1) {
+    if (rest[i] === '(') {
+      if (depth === 0) start = i + 1;
+      depth += 1;
+    } else if (rest[i] === ')') {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        const inner = rest.slice(start, i);
+        const peerBase = stripPeerSuffix(inner);
+        const { name } = splitPackageKey(peerBase);
+        if (!isExternalModule(name, externalSet)) {
+          keptPeers.push(`(${canonicalizeSnapshotKey(inner, externalSet)})`);
+        }
+        start = -1;
+      }
+    }
+  }
+
+  return `${base}${keptPeers.sort().join('')}`;
 }
 
 export function parsePnpmLock(text) {
@@ -182,14 +214,17 @@ export function resolveUiLockSubgraph(
   const collected = new Map();
   const snapQueue = [];
 
-  const enqueueDep = (fromImporterDir, depName, depVer) => {
+  const enqueueDep = (fromImporterDir, depName, depVer, rootEdges) => {
     if (isExternalModule(depName, externalSet)) return;
     if (depVer.startsWith('link:')) {
       const targetDir = path.posix.normalize(path.posix.join(fromImporterDir, depVer.slice(5)));
+      rootEdges.push(`${depName}->link:${targetDir}`);
       walkImporter(targetDir, { includeBundlerDev: false });
       return;
     }
-    snapQueue.push(resolveSnapshotKey(pnpmLock.snapshots, depName, depVer));
+    const childSnap = resolveSnapshotKey(pnpmLock.snapshots, depName, depVer);
+    rootEdges.push(`${depName}->${canonicalizeSnapshotKey(childSnap, externalSet)}`);
+    snapQueue.push(childSnap);
   };
 
   function walkImporter(importerDir, { includeBundlerDev }) {
@@ -198,14 +233,25 @@ export function resolveUiLockSubgraph(
     visitedImporters.add(norm);
     const imp = pnpmLock.importers.get(norm);
     if (!imp) return;
+    const rootEdges = [];
     for (const [depName, depVer] of imp.dependencies.entries()) {
-      enqueueDep(norm, depName, depVer);
+      enqueueDep(norm, depName, depVer, rootEdges);
     }
     for (const [depName, depVer] of imp.optionalDependencies.entries()) {
-      enqueueDep(norm, depName, depVer);
+      enqueueDep(norm, depName, depVer, rootEdges);
     }
     if (includeBundlerDev && imp.devDependencies.has('vite')) {
-      enqueueDep(norm, 'vite', imp.devDependencies.get('vite'));
+      enqueueDep(norm, 'vite', imp.devDependencies.get('vite'), rootEdges);
+    }
+    if (rootEdges.length > 0) {
+      const importerKey = `importer:${norm}`;
+      collected.set(importerKey, {
+        id: importerKey,
+        name: importerKey,
+        version: 'workspace',
+        resolution: null,
+        dependencies: [...new Set(rootEdges)].sort(),
+      });
     }
   }
 
@@ -223,24 +269,41 @@ export function resolveUiLockSubgraph(
     const { name, version } = splitPackageKey(baseKey);
     if (isExternalModule(name, externalSet)) continue;
 
+    const canonicalId = canonicalizeSnapshotKey(snapKey, externalSet);
     const pkgMeta = pnpmLock.packages.get(baseKey);
     const resolution = pkgMeta?.resolution ?? null;
-    const entryKey = `${name}@${version}`;
-    if (!collected.has(entryKey)) {
-      collected.set(entryKey, { name, version, resolution });
+    const snap = pnpmLock.snapshots.get(snapKey) ?? pnpmLock.snapshots.get(baseKey);
+    const edges = [];
+
+    if (snap) {
+      for (const [childName, childVer] of snap.dependencies.entries()) {
+        if (isExternalModule(childName, externalSet)) continue;
+        const childSnap = resolveSnapshotKey(pnpmLock.snapshots, childName, childVer);
+        edges.push(`${childName}->${canonicalizeSnapshotKey(childSnap, externalSet)}`);
+        snapQueue.push(childSnap);
+      }
+      for (const [childName, childVer] of snap.optionalDependencies.entries()) {
+        if (isExternalModule(childName, externalSet)) continue;
+        const childSnap = resolveSnapshotKey(pnpmLock.snapshots, childName, childVer);
+        edges.push(`opt:${childName}->${canonicalizeSnapshotKey(childSnap, externalSet)}`);
+        snapQueue.push(childSnap);
+      }
     }
 
-    const snap = pnpmLock.snapshots.get(snapKey) ?? pnpmLock.snapshots.get(baseKey);
-    if (!snap) continue;
-    for (const [childName, childVer] of snap.dependencies.entries()) {
-      if (isExternalModule(childName, externalSet)) continue;
-      snapQueue.push(resolveSnapshotKey(pnpmLock.snapshots, childName, childVer));
-    }
-    for (const [childName, childVer] of snap.optionalDependencies.entries()) {
-      if (isExternalModule(childName, externalSet)) continue;
-      snapQueue.push(resolveSnapshotKey(pnpmLock.snapshots, childName, childVer));
+    const sortedEdges = [...new Set(edges)].sort();
+    const existing = collected.get(canonicalId);
+    if (!existing) {
+      collected.set(canonicalId, {
+        id: canonicalId,
+        name,
+        version,
+        resolution,
+        dependencies: sortedEdges,
+      });
+    } else if (sortedEdges.length > 0) {
+      existing.dependencies = [...new Set([...existing.dependencies, ...sortedEdges])].sort();
     }
   }
 
-  return [...collected.values()].sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`));
+  return [...collected.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
