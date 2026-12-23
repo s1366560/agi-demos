@@ -102,6 +102,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "agistack-admin-contracts"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
 name = "agistack-agent-runtime"
 version = "0.3.14"
 dependencies = [
@@ -1115,6 +1124,26 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "agistack-saas-governance"
+version = "0.2.0"
+dependencies = [
+ "agistack-admin-contracts",
+ "agistack-vault-auth",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "hmac 0.12.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
