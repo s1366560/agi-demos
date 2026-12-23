@@ -2,6 +2,7 @@
 //! authorization fingerprints, HostCapabilitiesSnapshot, and HostKernel
 //! contract-based guest service matching.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde_json::json;
@@ -24,27 +25,15 @@ impl ZeroPrivilegePlugin for DummyPlugin {
     }
 }
 
-struct VersionedBotAdapter {
-    current: PluginManifestV2,
-    legacy_v2_0: PluginManifestV2,
-    legacy_v1_0_serial: PluginManifestV2,
-}
+struct StaticAdapter(PluginManifestV2);
 
-impl PluginFactory for VersionedBotAdapter {
+impl PluginFactory for StaticAdapter {
     fn manifest(&self) -> PluginManifestV2 {
-        self.current.clone()
+        self.0.clone()
     }
 
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-        Arc::new(DummyPlugin(self.current.clone()))
-    }
-
-    fn supported_service_contracts(&self, _profile: &str) -> Vec<ServiceContractSpec> {
-        vec![
-            ServiceContractSpec::from_manifest("bot", "2.1.0", self.current.clone()),
-            ServiceContractSpec::from_manifest("bot", "2.0.0", self.legacy_v2_0.clone()),
-            ServiceContractSpec::from_manifest("bot", "1.0.0", self.legacy_v1_0_serial.clone()),
-        ]
+        Arc::new(DummyPlugin(self.0.clone()))
     }
 }
 
@@ -244,20 +233,26 @@ fn host_kernel_matches_historical_036_and_037_by_contract_and_blocks_missing_210
     let v024_serial = bot_manifest_v1_0_serial("0.2.4");
 
     let current = v040.clone();
-    let legacy_20 = v036.clone();
-    let legacy_10 = v024_serial.clone();
+    let new_loads = Arc::new(AtomicUsize::new(0));
+    let new_loads_cb = new_loads.clone();
     new_host
-        .register_guest_adapter(v040.clone(), move || {
-            Arc::new(VersionedBotAdapter {
-                current,
-                legacy_v2_0: legacy_20,
-                legacy_v1_0_serial: legacy_10,
-            })
-        })
+        .register_guest_adapter_with_contracts(
+            v040.clone(),
+            vec![
+                ServiceContractSpec::from_manifest("bot", "2.1.0", v040.clone()),
+                ServiceContractSpec::from_manifest("bot", "2.0.0", v036.clone()),
+                ServiceContractSpec::from_manifest("bot", "1.0.0", v024_serial.clone()),
+            ],
+            move || {
+                new_loads_cb.fetch_add(1, Ordering::SeqCst);
+                Arc::new(StaticAdapter(current))
+            },
+        )
         .unwrap();
 
     // Historical signed 0.3.6 and 0.3.7 (no explicit service_contracts) both pass
-    // via bot@2.0.0 contract match without hardcoded plugin version allowlists.
+    // via bot@2.0.0 contract match without hardcoded plugin version allowlists
+    // and without forcing the lazy native adapter loader.
     new_host.preflight_guest_service(&v036).unwrap();
     new_host.preflight_guest_service(&v037).unwrap();
     new_host.preflight_guest_service(&v024_serial).unwrap();
@@ -271,6 +266,7 @@ fn host_kernel_matches_historical_036_and_037_by_contract_and_blocks_missing_210
     new_host
         .preflight_guest_service_with_contracts(&v040, &req_21)
         .unwrap();
+    assert_eq!(new_loads.load(Ordering::SeqCst), 0);
 
     // Tampered 0.3.7 with extra grant is strictly rejected.
     let mut tampered = v037.clone();
@@ -289,30 +285,27 @@ fn host_kernel_matches_historical_036_and_037_by_contract_and_blocks_missing_210
 
     // Old host (desktop 0.2.0 equivalent) only supports bot@2.0.0.
     let old_host = HostKernel::new("desktop");
-    struct OldBotAdapter(PluginManifestV2);
-    impl PluginFactory for OldBotAdapter {
-        fn manifest(&self) -> PluginManifestV2 {
-            self.0.clone()
-        }
-        fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-            Arc::new(DummyPlugin(self.0.clone()))
-        }
-        fn supported_service_contracts(&self, _profile: &str) -> Vec<ServiceContractSpec> {
+    let old_loads = Arc::new(AtomicUsize::new(0));
+    let old_loads_cb = old_loads.clone();
+    let old_contract = v036.clone();
+    old_host
+        .register_guest_adapter_with_contracts(
+            v036.clone(),
             vec![ServiceContractSpec::from_manifest(
                 "bot",
                 "2.0.0",
-                self.0.clone(),
-            )]
-        }
-    }
-    let old_contract = v036.clone();
-    old_host
-        .register_guest_adapter(v036.clone(), move || Arc::new(OldBotAdapter(old_contract)))
+                v036.clone(),
+            )],
+            move || {
+                old_loads_cb.fetch_add(1, Ordering::SeqCst);
+                Arc::new(StaticAdapter(old_contract))
+            },
+        )
         .unwrap();
 
-    // Old host accepts 0.3.6 and 0.3.7 (bot@2.0.0), rejects 0.4.0 (bot@2.1.0).
+    // Old host accepts 0.3.6 and 0.3.7 (bot@2.0.0), rejects 0.4.0 (bot@2.1.0),
+    // all without invoking the lazy native adapter loader.
     old_host.preflight_guest_service(&v036).unwrap();
-    assert!(old_host.preflight_guest_service(&v040).is_err());
     assert!(old_host
         .preflight_guest_service_with_contracts(&v040, &req_21)
         .is_err());
@@ -320,14 +313,18 @@ fn host_kernel_matches_historical_036_and_037_by_contract_and_blocks_missing_210
     assert!(old_host
         .preflight_guest_service_with_contracts(&v036, &req_21)
         .is_err());
+    assert_eq!(old_loads.load(Ordering::SeqCst), 0);
 
-    // Capabilities snapshot reports all supported contract versions and fingerprints.
+    // Capabilities snapshot reports all supported contract versions and fingerprints
+    // lazily without loading native adapters.
     let snap = new_host.capabilities_snapshot(
         "0.2.1",
         "0.2.0",
         "macos-aarch64",
         vec!["execution:process".into()],
     );
+    assert_eq!(new_loads.load(Ordering::SeqCst), 0);
+    assert!(old_host.preflight_guest_service(&v040).is_err());
     assert_eq!(snap.host_version, "0.2.1");
     assert_eq!(snap.profile, "desktop");
     assert_eq!(snap.os_arch, "macos-aarch64");
@@ -367,26 +364,21 @@ fn preflight_enforces_required_capabilities_advertised_fallback_and_cosmetic_upd
     host.preflight_guest_service_with_contracts(&decl, &missing_cap)
         .unwrap();
 
-    // 2) Adapter keeping default empty supported_service_contracts() still matches
-    //    explicit service_contracts against the advertised fallback version.
-    struct DefaultAdapter(PluginManifestV2);
-    impl PluginFactory for DefaultAdapter {
-        fn manifest(&self) -> PluginManifestV2 {
-            self.0.clone()
-        }
-        fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
-            Arc::new(DummyPlugin(self.0.clone()))
-        }
-    }
+    // 2) Adapter registered with default register_guest_adapter() still matches
+    //    explicit service_contracts lazily without forcing the native loader.
+    let default_loads = Arc::new(AtomicUsize::new(0));
+    let default_loads_cb = default_loads.clone();
     let v036 = bot_manifest_v2_0("0.3.6");
     let adapter_manifest = v036.clone();
     host.register_guest_adapter(v036.clone(), move || {
-        Arc::new(DefaultAdapter(adapter_manifest))
+        default_loads_cb.fetch_add(1, Ordering::SeqCst);
+        Arc::new(StaticAdapter(adapter_manifest))
     })
     .unwrap();
 
     let advertised = host.service_contract_summaries();
     assert_eq!(advertised["bot"][0].contract_version, "0.3.6");
+    assert_eq!(default_loads.load(Ordering::SeqCst), 0);
 
     let mut req_advertised = CompatibilityContracts::default();
     req_advertised
@@ -394,6 +386,14 @@ fn preflight_enforces_required_capabilities_advertised_fallback_and_cosmetic_upd
         .insert("bot".into(), "^0.3.6".into());
     host.preflight_guest_service_with_contracts(&v036, &req_advertised)
         .unwrap();
+    let mut req_too_new = CompatibilityContracts::default();
+    req_too_new
+        .service_contracts
+        .insert("bot".into(), "^9.0.0".into());
+    assert!(host
+        .preflight_guest_service_with_contracts(&v036, &req_too_new)
+        .is_err());
+    assert_eq!(default_loads.load(Ordering::SeqCst), 0);
 
     // 3) Cosmetic route description update keeps the same canonical fingerprint
     //    and MUST pass both explicit and default contract matching.

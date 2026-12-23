@@ -173,8 +173,15 @@ impl ContractVersionedNotes {
     fn manager(&self, root: &Path) -> Arc<PluginManager> {
         let host = HostKernel::new("cloud");
         let adapter = self.clone();
-        host.register_guest_adapter(self.contract.clone(), move || Arc::new(adapter))
-            .unwrap();
+        let spec = agistack_runtime::ServiceContractSpec::from_manifest(
+            "notes",
+            self.contract_version,
+            self.contract.clone(),
+        );
+        host.register_guest_adapter_with_contracts(self.contract.clone(), vec![spec], move || {
+            Arc::new(adapter)
+        })
+        .unwrap();
         PluginManager::new("cloud", root, host, Arc::new(WasmtimePtcRuntime::new()))
     }
 }
@@ -186,17 +193,6 @@ impl PluginFactory for ContractVersionedNotes {
 
     fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
         Arc::new(self.clone())
-    }
-
-    fn supported_service_contracts(
-        &self,
-        _profile: &str,
-    ) -> Vec<agistack_runtime::ServiceContractSpec> {
-        vec![agistack_runtime::ServiceContractSpec::from_manifest(
-            "notes",
-            self.contract_version,
-            self.contract.clone(),
-        )]
     }
 }
 

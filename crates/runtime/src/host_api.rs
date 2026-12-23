@@ -681,12 +681,6 @@ pub trait PluginFactory: Send + Sync {
     fn guest_contract(&self) -> PluginManifestV2 {
         self.manifest()
     }
-    /// Independent versioned service contracts supported by this adapter for `profile`.
-    /// Returning a non-empty list enables contract-version and canonical-fingerprint
-    /// matching without hardcoding plugin release version allowlists.
-    fn supported_service_contracts(&self, _profile: &str) -> Vec<crate::ServiceContractSpec> {
-        Vec::new()
-    }
     /// An earlier contract the service still implements with the guest's original grants.
     /// The kernel compares the complete authorization surface before accepting it.
     fn legacy_guest_contract(
