@@ -1,6 +1,12 @@
 // Pure Cargo [target.<spec>] cfg(...) evaluator and target-specific dependency merger.
 // Used by dependency-graph.mjs so wasm_module and multi-platform MCP closures include
-// applicable [target.'cfg(...)'.dependencies] and [target.'cfg(...)'.build-dependencies].
+// applicable [target.'cfg(...)'.dependencies], [target.'cfg(...)'.build-dependencies],
+// and inherited { workspace = true } specs from [workspace.dependencies].
+import path from 'node:path';
+
+function toPosix(p) {
+  return p.split(path.sep).join('/');
+}
 
 export const WASM32_TARGET_PROFILE = Object.freeze({
   triple: 'wasm32-unknown-unknown',
@@ -213,6 +219,37 @@ function normalizeDepSpec(spec) {
   return { version: String(spec ?? '') };
 }
 
+function resolveDepSpec(depKey, spec, workspaceDeps, { repoRoot, crateDir } = {}) {
+  const member = normalizeDepSpec(spec);
+  if (member.workspace === true && workspaceDeps && Object.prototype.hasOwnProperty.call(workspaceDeps, depKey)) {
+    const ws = normalizeDepSpec(workspaceDeps[depKey]);
+    const features = [...new Set([
+      ...(Array.isArray(ws.features) ? ws.features : []),
+      ...(Array.isArray(member.features) ? member.features : []),
+    ])];
+    const defaultFeatures = (ws['default-features'] !== false) || (member['default-features'] === true);
+    const resolvedPath = typeof ws.path === 'string' && repoRoot
+      ? toPosix(path.relative(repoRoot, path.resolve(repoRoot, ws.path)))
+      : (typeof ws.path === 'string' ? toPosix(ws.path) : null);
+    return {
+      ...ws,
+      ...member,
+      optional: member.optional === true,
+      'default-features': defaultFeatures,
+      ...(features.length > 0 ? { features } : {}),
+      ...(typeof ws.package === 'string' ? { package: ws.package } : {}),
+      ...(resolvedPath !== null ? { resolvedPath } : {}),
+    };
+  }
+  const resolvedPath = typeof member.path === 'string' && repoRoot && crateDir
+    ? toPosix(path.relative(repoRoot, path.resolve(repoRoot, crateDir, member.path)))
+    : null;
+  return {
+    ...member,
+    ...(resolvedPath !== null ? { resolvedPath } : {}),
+  };
+}
+
 function mergeDepSpecs(prev, next) {
   const a = normalizeDepSpec(prev);
   const b = normalizeDepSpec(next);
@@ -227,16 +264,18 @@ function mergeDepSpecs(prev, next) {
     'default-features': (a['default-features'] !== false) || (b['default-features'] !== false),
     ...(features.length > 0 ? { features } : {}),
     ...(a.path && !b.path ? { path: a.path } : {}),
+    ...(a.resolvedPath && !b.resolvedPath ? { resolvedPath: a.resolvedPath } : {}),
     ...(a.package && !b.package ? { package: a.package } : {}),
   };
 }
 
-export function collectApplicableCargoDepsByKind(toml, targetProfile) {
+export function collectApplicableCargoDepsByKind(toml, targetProfile, ctx = {}) {
   const normalDeps = {};
   const buildDeps = {};
   const addTable = (dest, table) => {
     if (!table || typeof table !== 'object') return;
-    for (const [depKey, spec] of Object.entries(table)) {
+    for (const [depKey, rawSpec] of Object.entries(table)) {
+      const spec = resolveDepSpec(depKey, rawSpec, ctx.workspaceDeps, ctx);
       dest[depKey] = depKey in dest ? mergeDepSpecs(dest[depKey], spec) : spec;
     }
   };
@@ -253,8 +292,8 @@ export function collectApplicableCargoDepsByKind(toml, targetProfile) {
   return { normalDeps, buildDeps };
 }
 
-export function collectApplicableCargoDeps(toml, targetProfile) {
-  const { normalDeps, buildDeps } = collectApplicableCargoDepsByKind(toml, targetProfile);
+export function collectApplicableCargoDeps(toml, targetProfile, ctx = {}) {
+  const { normalDeps, buildDeps } = collectApplicableCargoDepsByKind(toml, targetProfile, ctx);
   const merged = { ...normalDeps };
   for (const [depKey, spec] of Object.entries(buildDeps)) {
     merged[depKey] = depKey in merged ? mergeDepSpecs(merged[depKey], spec) : spec;
