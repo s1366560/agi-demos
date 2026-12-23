@@ -18,8 +18,9 @@ use agistack_core::ports::{CoreError, CoreResult, ObjectMeta, ObjectStore};
 pub use attachment_store::{S3AttachmentBlobStore, S3AttachmentStore, MAX_S3_ATTACHMENT_BYTES};
 pub use config::{
     validate_bucket_name, validate_endpoint_url, validate_id, validate_key_prefix, S3Config,
-    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_MAX_RETRY_ATTEMPTS, DEFAULT_OPERATION_ATTEMPT_TIMEOUT_MS,
-    DEFAULT_OPERATION_TIMEOUT_MS, MAX_ALLOWED_RETRY_ATTEMPTS,
+    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_OPERATION_TIMEOUT_MS,
+    DEFAULT_PLUGIN_ARTIFACT_ATTEMPT_TIMEOUT_MS, DEFAULT_PLUGIN_ARTIFACT_MAX_RETRY_ATTEMPTS,
+    MAX_ALLOWED_RETRY_ATTEMPTS,
 };
 pub use file_transfer::MULTIPART_PART_SIZE_BYTES;
 pub use plugin_artifact_store::{

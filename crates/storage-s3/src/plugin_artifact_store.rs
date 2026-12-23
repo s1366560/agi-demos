@@ -22,7 +22,10 @@ use aws_sdk_s3::error::SdkError;
 use aws_sdk_s3::primitives::ByteStream;
 use sha2::{Digest, Sha256};
 
-use crate::config::{validate_id, validate_key_prefix};
+use crate::config::{
+    validate_id, validate_key_prefix, S3Config, DEFAULT_PLUGIN_ARTIFACT_ATTEMPT_TIMEOUT_MS,
+    DEFAULT_PLUGIN_ARTIFACT_MAX_RETRY_ATTEMPTS,
+};
 use crate::S3ObjectStore;
 
 /// Top-level S3 sub-namespace reserved for immutable signed `.agipkg` plugin archives.
@@ -161,6 +164,26 @@ impl S3PluginArtifactStore {
             prefix,
             max_bytes: MAX_PLUGIN_ARTIFACT_BYTES,
         })
+    }
+
+    /// Connect a dedicated [`S3PluginArtifactStore`] client with opt-in plugin-artifact
+    /// bounded retries (`3`) and per-attempt timeout (`min(15_000ms, operation_timeout_ms)`)
+    /// applied whenever `cfg` leaves those fields unset, without modifying shared/backup clients.
+    pub async fn connect_with_config(cfg: &S3Config, project_id: &str) -> CoreResult<Self> {
+        validate_id(project_id).map_err(|_| {
+            CoreError::Plan(format!("invalid plugin artifact project_id '{project_id}'"))
+        })?;
+        let mut effective = cfg.clone();
+        if effective.max_retry_attempts.is_none() {
+            effective.max_retry_attempts = Some(DEFAULT_PLUGIN_ARTIFACT_MAX_RETRY_ATTEMPTS);
+        }
+        if effective.operation_attempt_timeout_ms.is_none() {
+            effective.operation_attempt_timeout_ms = Some(
+                DEFAULT_PLUGIN_ARTIFACT_ATTEMPT_TIMEOUT_MS.min(effective.operation_timeout_ms),
+            );
+        }
+        let store = crate::connect_with_config(&effective).await?;
+        Self::new(store, effective.key_prefix.as_deref(), project_id)
     }
 
     /// Override maximum allowed archive size (strictly clamped to `1..=MAX_PLUGIN_ARTIFACT_BYTES`).

@@ -25,7 +25,8 @@ use agistack_storage_s3::{
         PluginArtifactKey, PutPluginArtifact, S3PluginArtifactStore, MAX_PLUGIN_ARTIFACT_BYTES,
         PLUGIN_ARTIFACT_NAMESPACE,
     },
-    S3Config, S3ObjectStore, DEFAULT_MAX_RETRY_ATTEMPTS, DEFAULT_OPERATION_ATTEMPT_TIMEOUT_MS,
+    S3Config, S3ObjectStore, DEFAULT_PLUGIN_ARTIFACT_ATTEMPT_TIMEOUT_MS,
+    DEFAULT_PLUGIN_ARTIFACT_MAX_RETRY_ATTEMPTS,
 };
 use sha2::{Digest, Sha256};
 
@@ -46,6 +47,7 @@ struct ScriptedResponse {
     content_type: &'static str,
     body: Vec<u8>,
     content_length_override: Option<usize>,
+    delay_ms: u64,
 }
 
 impl ScriptedResponse {
@@ -55,6 +57,14 @@ impl ScriptedResponse {
             content_type: "application/octet-stream",
             body: body.into(),
             content_length_override: None,
+            delay_ms: 0,
+        }
+    }
+
+    fn ok_delayed(body: impl Into<Vec<u8>>, delay_ms: u64) -> Self {
+        Self {
+            delay_ms,
+            ..Self::ok(body)
         }
     }
 
@@ -64,6 +74,7 @@ impl ScriptedResponse {
             content_type: "application/xml",
             body: xml.as_bytes().to_vec(),
             content_length_override: None,
+            delay_ms: 0,
         }
     }
 }
@@ -83,6 +94,7 @@ fn spawn_scripted_s3(
     let handle = thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
         let mut recorded = Vec::with_capacity(responses.len());
+        let mut delayed_responders = Vec::new();
         for resp in responses {
             let deadline = Instant::now() + Duration::from_secs(15);
             let mut stream = loop {
@@ -148,15 +160,27 @@ fn spawn_scripted_s3(
             });
 
             let declared_len = resp.content_length_override.unwrap_or(resp.body.len());
-            write!(
-                stream,
-                "HTTP/1.1 {}\r\nContent-Length: {}\r\nContent-Type: {}\r\nConnection: close\r\n\r\n",
-                resp.status, declared_len, resp.content_type
-            )
-            .unwrap();
-            if !resp.body.is_empty() {
-                stream.write_all(&resp.body).unwrap();
+            let respond = move |mut s: std::net::TcpStream| {
+                if resp.delay_ms > 0 {
+                    thread::sleep(Duration::from_millis(resp.delay_ms));
+                }
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {}\r\nContent-Length: {}\r\nContent-Type: {}\r\nConnection: close\r\n\r\n",
+                    resp.status, declared_len, resp.content_type
+                );
+                if !resp.body.is_empty() {
+                    let _ = s.write_all(&resp.body);
+                }
+            };
+            if resp.delay_ms > 0 {
+                delayed_responders.push(thread::spawn(move || respond(stream)));
+            } else {
+                respond(stream);
             }
+        }
+        for responder in delayed_responders {
+            let _ = responder.join();
         }
         recorded
     });
@@ -173,7 +197,7 @@ fn build_store(
     let mut cfg = S3Config::new("plugin-bucket", "us-east-1", "test-ak", "test-sk");
     cfg.endpoint = Some(endpoint.to_string());
     cfg.force_path_style = true;
-    cfg.max_retry_attempts = max_retry_attempts;
+    cfg.max_retry_attempts = Some(max_retry_attempts);
     cfg.operation_timeout_ms = 10_000;
     cfg.operation_attempt_timeout_ms = Some(5_000);
     let client = cfg.build_sdk_client().expect("build sdk client");
@@ -186,31 +210,40 @@ fn build_store(
 }
 
 #[test]
-fn s3_config_defaults_and_retry_timeout_validation() {
+fn s3_config_defaults_stay_legacy_compatible_and_resilience_is_opt_in() {
     let mut cfg = S3Config::new("plugin-bucket", "us-east-1", "ak", "sk");
-    assert_eq!(cfg.max_retry_attempts, DEFAULT_MAX_RETRY_ATTEMPTS);
-    assert_eq!(DEFAULT_MAX_RETRY_ATTEMPTS, 3);
+    // Default S3Config leaves per-attempt timeout & retry unset to preserve legacy/backup budgets.
+    assert_eq!(cfg.max_retry_attempts, None);
     assert_eq!(cfg.operation_attempt_timeout_ms, None);
-    assert_eq!(
-        cfg.effective_operation_attempt_timeout_ms(),
-        DEFAULT_OPERATION_ATTEMPT_TIMEOUT_MS
-    );
     assert!(cfg.validate().is_ok());
 
-    // Lowering operation_timeout_ms without setting attempt timeout remains valid
-    // (preserving operator backup_exec callers that only override operation_timeout_ms).
+    // Opt-in plugin artifact resilience sets bounded retry and per-attempt timeout.
+    let resilient = cfg.clone().with_plugin_artifact_resilience();
+    assert_eq!(
+        resilient.max_retry_attempts,
+        Some(DEFAULT_PLUGIN_ARTIFACT_MAX_RETRY_ATTEMPTS)
+    );
+    assert_eq!(DEFAULT_PLUGIN_ARTIFACT_MAX_RETRY_ATTEMPTS, 3);
+    assert_eq!(
+        resilient.operation_attempt_timeout_ms,
+        Some(DEFAULT_PLUGIN_ARTIFACT_ATTEMPT_TIMEOUT_MS)
+    );
+    assert!(resilient.validate().is_ok());
+
+    // Opt-in resilience clamps attempt timeout when caller uses a shorter operation_timeout_ms.
     let mut short_cfg = S3Config::new("plugin-bucket", "us-east-1", "ak", "sk");
     short_cfg.operation_timeout_ms = 1_000;
-    assert!(short_cfg.validate().is_ok());
-    assert_eq!(short_cfg.effective_operation_attempt_timeout_ms(), 500);
+    let short_resilient = short_cfg.with_plugin_artifact_resilience();
+    assert!(short_resilient.validate().is_ok());
+    assert_eq!(short_resilient.operation_attempt_timeout_ms, Some(1_000));
 
-    cfg.max_retry_attempts = 0;
+    cfg.max_retry_attempts = Some(0);
     assert!(cfg.validate().is_err());
 
-    cfg.max_retry_attempts = 6;
+    cfg.max_retry_attempts = Some(6);
     assert!(cfg.validate().is_err());
 
-    cfg.max_retry_attempts = 3;
+    cfg.max_retry_attempts = Some(3);
     cfg.operation_attempt_timeout_ms = Some(50);
     assert!(cfg.validate().is_err());
 
@@ -219,10 +252,6 @@ fn s3_config_defaults_and_retry_timeout_validation() {
 
     cfg.operation_attempt_timeout_ms = Some(cfg.operation_timeout_ms);
     assert!(cfg.validate().is_ok());
-    assert_eq!(
-        cfg.effective_operation_attempt_timeout_ms(),
-        cfg.operation_timeout_ms
-    );
 }
 
 #[test]
@@ -471,6 +500,7 @@ async fn get_verified_checks_digest_bounds_not_found_and_no_such_bucket() {
             content_type: "application/octet-stream",
             body: Vec::new(),
             content_length_override: Some(128),
+            delay_ms: 0,
         },
     ]);
 
@@ -544,6 +574,7 @@ async fn exists_list_and_delete_unreferenced_enforce_strict_project_and_generati
             content_type: "application/xml",
             body: list_xml.into_bytes(),
             content_length_override: None,
+            delay_ms: 0,
         },
         // 4. DELETE (g1 only)
         ScriptedResponse {
@@ -551,6 +582,7 @@ async fn exists_list_and_delete_unreferenced_enforce_strict_project_and_generati
             content_type: "application/octet-stream",
             body: Vec::new(),
             content_length_override: None,
+            delay_ms: 0,
         },
     ]);
 
@@ -614,7 +646,12 @@ async fn s3_config_bounded_retry_recovers_transient_503_and_respects_single_atte
         ),
         ScriptedResponse::ok(payload.clone()),
     ]);
-    let store_retry = build_store(&ep_retry, None, "proj-1", DEFAULT_MAX_RETRY_ATTEMPTS);
+    let store_retry = build_store(
+        &ep_retry,
+        None,
+        "proj-1",
+        DEFAULT_PLUGIN_ARTIFACT_MAX_RETRY_ATTEMPTS,
+    );
     let got = store_retry
         .get_verified(&digest, 1)
         .await
@@ -636,4 +673,86 @@ async fn s3_config_bounded_retry_recovers_transient_503_and_respects_single_atte
     assert!(err.to_string().contains("503"), "unexpected error: {err}");
     assert_eq!(hits_once.load(Ordering::SeqCst), 1);
     srv_once.join().unwrap();
+}
+
+#[tokio::test]
+async fn legacy_default_s3_config_preserves_full_operation_timeout_for_slow_backup_transfer() {
+    let payload = b"synthetic-backup-dump-payload-slow-first-response".to_vec();
+    let (endpoint, hits, server) = spawn_scripted_s3(vec![
+        // 1. Slow PUT first response (950ms > 50% of 1500ms operation_timeout_ms)
+        ScriptedResponse::ok_delayed(Vec::new(), 950),
+        // 2. Slow GET first response (950ms > 50% of 1500ms operation_timeout_ms)
+        ScriptedResponse::ok_delayed(payload.clone(), 950),
+    ]);
+
+    // Legacy / Operator backup_exec style S3Config: customizes only operation_timeout_ms,
+    // never opts into per-attempt timeouts.
+    let mut cfg = S3Config::new("backup-bucket", "us-east-1", "test-ak", "test-sk");
+    cfg.endpoint = Some(endpoint);
+    cfg.force_path_style = true;
+    cfg.operation_timeout_ms = 1_500;
+    let client = cfg.build_sdk_client().expect("build legacy sdk client");
+    let store = S3ObjectStore::new(client, "backup-bucket");
+
+    let dir = std::env::temp_dir().join(format!("agistack-s3-slow-backup-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let src_path = dir.join("postgres.dump");
+    let dst_path = dir.join("restored.dump");
+    std::fs::write(&src_path, &payload).unwrap();
+
+    let put_bytes = store
+        .put_file_bounded("backups/b1/postgres.dump", &src_path, None, 1024)
+        .await
+        .expect("legacy default S3Config must not prematurely cut off slow backup PUT at 50%");
+    assert_eq!(put_bytes, payload.len() as u64);
+
+    let got_bytes = store
+        .get_to_file_bounded("backups/b1/postgres.dump", &dst_path, 1024)
+        .await
+        .expect("legacy default S3Config must not prematurely cut off slow backup GET at 50%");
+    assert_eq!(got_bytes, Some(payload.len() as u64));
+    assert_eq!(std::fs::read(&dst_path).unwrap(), payload);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    let recorded = server.join().unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].method, "PUT");
+    assert_eq!(recorded[1].method, "GET");
+}
+
+#[tokio::test]
+async fn plugin_artifact_resilience_recovers_from_hung_attempt_timeout_and_connect_preflight() {
+    let payload = b"plugin-artifact-recovered-after-attempt-timeout".to_vec();
+    let digest = sha256_hex(&payload);
+
+    let (endpoint, hits, server) = spawn_scripted_s3(vec![
+        // 1. connect_with_config HEAD bucket preflight -> 200 OK
+        ScriptedResponse::ok(Vec::new()),
+        // 2. First GET hangs 900ms (> 250ms opt-in attempt timeout) -> aborts & retries
+        ScriptedResponse::ok_delayed(payload.clone(), 900),
+        // 3. Retry GET succeeds immediately
+        ScriptedResponse::ok(payload.clone()),
+    ]);
+
+    let mut cfg = S3Config::new("plugin-bucket", "us-east-1", "test-ak", "test-sk");
+    cfg.endpoint = Some(endpoint);
+    cfg.force_path_style = true;
+    cfg.operation_timeout_ms = 4_000;
+    cfg.operation_attempt_timeout_ms = Some(250);
+    let store = S3PluginArtifactStore::connect_with_config(&cfg, "proj-resilient")
+        .await
+        .expect("connect dedicated plugin artifact store");
+
+    let got = store
+        .get_verified(&digest, 1)
+        .await
+        .expect("opt-in attempt timeout should abort hung attempt 1 and succeed on retry");
+    assert_eq!(got, Some(payload));
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    let recorded = server.join().unwrap();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[0].method, "HEAD");
+    assert_eq!(recorded[1].method, "GET");
+    assert_eq!(recorded[2].method, "GET");
 }
