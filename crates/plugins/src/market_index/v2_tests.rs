@@ -1,0 +1,184 @@
+//! TDD tests for dual signed market index generation (Legacy v1 capped for
+//! shipped Desktop 0.2.0 + Contract-Aware v2 with host_releases, contracts,
+//! fingerprints, and fail-closed cap validation).
+
+use std::fs;
+
+use serde_json::{json, Value};
+
+use super::*;
+
+#[tokio::test]
+async fn dual_index_caps_legacy_v1_to_verified_036_while_v2_exposes_all_contracts_and_040() {
+    let root = tempfile::tempdir().unwrap();
+    let key = root.path().join("market.key");
+    crate::agipkg::keygen(&key).unwrap();
+    let pub_key = fs::read_to_string(key.with_extension("pub")).unwrap();
+    let trusted_path = root.path().join("trusted-publishers.json");
+    fs::write(&trusted_path, json!([pub_key.trim()]).to_string()).unwrap();
+
+    let mut sources = Vec::new();
+    for (ver, desc) in [
+        ("0.3.6", "Bot 0.3.6 compatible with 0.2.0"),
+        ("0.3.7", "Bot 0.3.7 rebuilt for Schema 2.2"),
+        ("0.4.0", "Bot 0.4.0 with 14 new routes"),
+    ] {
+        let stage = root.path().join(format!("stage-{ver}"));
+        fs::create_dir_all(&stage).unwrap();
+        let mut manifest = agistack_runtime::PluginManifestV2::new(
+            "agistack.bot",
+            "Bot",
+            ver,
+            agistack_runtime::PluginRuntimeKind::Declarative,
+        );
+        manifest.schema_version = "2.1".into();
+        manifest.description = desc.into();
+        manifest.compatibility.host_api = Some("^0.2.0".into());
+        fs::write(
+            stage.join("agistack-plugin.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let filename = format!("agistack.bot-{ver}.agipkg");
+        let pkg = root.path().join(&filename);
+        crate::agipkg::pack(&stage, &pkg).unwrap();
+        crate::agipkg::sign(&pkg, &key).unwrap();
+        sources.push(json!({
+            "kind": "package",
+            "path": filename,
+            "url": format!("https://example.com/{filename}")
+        }));
+    }
+
+    let policy_path = root.path().join("host-compatibility.json");
+    fs::write(
+        &policy_path,
+        json!({
+            "schema_version": 1,
+            "host_releases": [
+                {
+                    "id": "desktop-0.2.0",
+                    "host_version": "0.2.0",
+                    "client_version": "0.2.0",
+                    "host_api": "0.2.0",
+                    "max_schema_version": "2.2",
+                    "channel": "stable",
+                    "capabilities": ["execution:process"],
+                    "service_contracts": { "bot": ["2.0.0"] }
+                }
+            ],
+            "legacy_v1_caps": {
+                "agistack.bot": "0.3.6"
+            },
+            "package_overrides": {
+                "agistack.bot@0.3.6": {
+                    "service_contracts": { "bot": "^2.0.0" },
+                    "verified_baselines": ["desktop-0.2.0"]
+                },
+                "agistack.bot@0.4.0": {
+                    "service_contracts": { "bot": "^2.1.0" },
+                    "min_host_version": "0.3.0",
+                    "min_client_version": "0.3.0"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let input = root.path().join("sources.yaml");
+    fs::write(
+        &input,
+        json!({
+            "trusted_keys": "trusted-publishers.json",
+            "sources": sources
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let v1_out = root.path().join("site/index.json");
+    let v2_out = root.path().join("site/v2/index.json");
+    let options = IndexGenOptions {
+        title: "AGI Stack Market".into(),
+        sign_key: Some(key.clone()),
+        include_prerelease: false,
+        compatibility_policy: Some(policy_path.clone()),
+        v2_output: Some(v2_out.clone()),
+    };
+
+    assert_eq!(
+        generate_market_index_with_options(&input, &v1_out, &options)
+            .await
+            .unwrap(),
+        1
+    );
+
+    // 1. Legacy v1 index must keep version == 1 (parseable by shipped Desktop 0.2.0),
+    // cap top-level agistack.bot to 0.3.6, and still retain immutable 0.4.0 & 0.3.7 in versions[].
+    let v1_verified = verify_market_index(&v1_out, Some(&trusted_path)).unwrap();
+    assert!(v1_verified.trusted);
+    assert_eq!(v1_verified.package_count, 1);
+
+    let v1_doc: Value = serde_json::from_slice(&fs::read(&v1_out).unwrap()).unwrap();
+    assert_eq!(v1_doc["version"], 1);
+    let v1_parsed =
+        crate::parse_dsh_v1_index(&v1_doc, "official", "https://example.com/index.json").unwrap();
+    assert_eq!(v1_parsed[0].version, "0.3.6");
+    assert_eq!(v1_parsed[0].description, "Bot 0.3.6 compatible with 0.2.0");
+    let v1_versions: Vec<&str> = v1_parsed[0]
+        .versions
+        .iter()
+        .map(|v| v.version.as_str())
+        .collect();
+    assert_eq!(v1_versions, vec!["0.4.0", "0.3.7", "0.3.6"]);
+
+    // 2. Contract-Aware v2 index must be signed, carry schema_version == 2, host_releases,
+    // uncapped top-level 0.4.0, and per-version contracts & min_client_version hints.
+    let v2_verified = verify_market_index(&v2_out, Some(&trusted_path)).unwrap();
+    assert!(v2_verified.trusted);
+    assert_eq!(v2_verified.package_count, 1);
+
+    let v2_doc: Value = serde_json::from_slice(&fs::read(&v2_out).unwrap()).unwrap();
+    assert_eq!(v2_doc["schema_version"], 2);
+    let (v2_items, host_releases) =
+        v2::parse_market_index_v2(&v2_doc, "official", "https://example.com/v2/index.json")
+            .unwrap();
+    assert_eq!(host_releases.len(), 1);
+    assert_eq!(host_releases[0].id, "desktop-0.2.0");
+    assert_eq!(v2_items[0].version, "0.4.0");
+    let v040 = v2_items[0]
+        .versions
+        .iter()
+        .find(|v| v.version == "0.4.0")
+        .unwrap();
+    let v040_contracts = v040.contracts.as_ref().expect("v040 contracts");
+    assert_eq!(
+        v040_contracts
+            .service_contracts
+            .get("bot")
+            .map(String::as_str),
+        Some("^2.1.0")
+    );
+    assert_eq!(v040_contracts.min_client_version.as_deref(), Some("0.3.0"));
+
+    // 3. Fail-closed: if legacy_v1_caps references a missing version, generation must abort.
+    let bad_policy = root.path().join("bad-policy.json");
+    fs::write(
+        &bad_policy,
+        json!({
+            "schema_version": 1,
+            "legacy_v1_caps": { "agistack.bot": "0.3.5" }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let bad_opts = IndexGenOptions {
+        compatibility_policy: Some(bad_policy),
+        ..options
+    };
+    let err = generate_market_index_with_options(&input, &v1_out, &bad_opts)
+        .await
+        .unwrap_err();
+    assert!(err.contains("0.3.5"), "{err}");
+}

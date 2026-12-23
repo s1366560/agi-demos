@@ -226,10 +226,12 @@ impl PluginManager {
         } else if let Some(remote) = match &options.pinned_remote {
             Some(remote) => Some(remote.clone()),
             None => {
+                let host_snapshot = self.host_capabilities_snapshot();
                 self.market
-                    .resolve_remote_download_preferring_index(
+                    .resolve_remote_download_for_host(
                         spec,
                         options.preferred_index_id.as_deref(),
+                        Some(&host_snapshot),
                     )
                     .await?
             }

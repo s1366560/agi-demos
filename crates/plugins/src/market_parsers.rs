@@ -90,6 +90,7 @@ pub fn parse_dsh_v1_index(
                             .get("prerelease")
                             .and_then(Value::as_bool)
                             .unwrap_or_else(|| ver.contains('-'));
+                        let contracts = parse_version_contracts(vo);
                         Some(MarketVersionEntry {
                             install_spec: None,
                             signer_key_id: vo
@@ -118,6 +119,8 @@ pub fn parse_dsh_v1_index(
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string),
+                            contracts,
+                            visibility: None,
                         })
                     })
                     .collect()
@@ -211,12 +214,39 @@ pub fn parse_dsh_v1_index(
             installed_version: None,
             update_available: false,
             compatibility: None,
+            resolution: None,
         });
     }
     if !out.iter().all(valid_remote_item) {
         return Err("reserved local market identity in DSH index".into());
     }
     Ok(out)
+}
+
+fn parse_version_contracts(
+    vo: &serde_json::Map<String, Value>,
+) -> Option<crate::compat_resolver::MarketVersionContracts> {
+    let raw = vo.get("contracts")?;
+    let mut parsed: crate::compat_resolver::MarketVersionContracts =
+        serde_json::from_value(raw.clone()).ok()?;
+    if let Some(hints) = vo.get("compatibility_hints").and_then(Value::as_object) {
+        if parsed.min_host_version.is_none() {
+            parsed.min_host_version = hints
+                .get("min_host_version")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+        if parsed.min_client_version.is_none() {
+            parsed.min_client_version = hints
+                .get("min_client_version")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+        if parsed.verified_baselines.is_empty() {
+            parsed.verified_baselines = extract_string_array(hints.get("verified_baselines"));
+        }
+    }
+    Some(parsed)
 }
 
 /// Normalize compact `dsh-plugin-hub` (`api.dsh-plugin.org`) short-key catalog payloads:
@@ -341,12 +371,15 @@ pub fn parse_dsh_hub_catalog(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string),
+                contracts: None,
+                visibility: None,
             }],
             install_spec: name.to_string(),
             installed: false,
             installed_version: None,
             update_available: false,
             compatibility: None,
+            resolution: None,
         });
     }
     if !out.iter().all(valid_remote_item) {

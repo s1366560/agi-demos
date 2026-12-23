@@ -1,0 +1,299 @@
+//! TDD tests for 3-state market visibility resolution, 6-platform os-arch
+//! matching, profile filtering, fail-closed unverified baselines, and
+//! non-bypassable contract/client upgrade gates.
+
+use std::collections::BTreeMap;
+
+use agistack_runtime::{
+    authorization_contract_fingerprint, HostCapabilitiesSnapshot, PluginManifestV2,
+    PluginRouteSpec, PluginRuntimeKind, RouteAuthMode, RouteResponseMode, ServiceContractSpec,
+};
+
+use crate::compat_resolver::{
+    resolve_market_item, HostReleaseBaseline, MarketResolutionStatus, MarketVersionContracts,
+    VersionVisibilityState,
+};
+use crate::market::{MarketPluginSummary, MarketVersionEntry};
+
+fn bot_manifest(version: &str, with_v2_1_usage: bool) -> PluginManifestV2 {
+    let mut m = PluginManifestV2::new(
+        "agistack.bot",
+        "Bot",
+        version,
+        PluginRuntimeKind::WasmModule,
+    );
+    m.schema_version = "2.1".into();
+    m.runtime.entry = Some("backend/plugin.wasm".into());
+    m.runtime.parallel = true;
+    m.permissions.required = vec![
+        "event:request:host.service.bot".into(),
+        "route:register:/status".into(),
+    ];
+    m.routes = vec![PluginRouteSpec {
+        response_mode: RouteResponseMode::Unary,
+        method: "GET".into(),
+        path: "/status".into(),
+        auth: RouteAuthMode::Required,
+        permission: Some("agistack.bot:use".into()),
+        description: String::new(),
+        request_schema: None,
+        response_schema: None,
+    }];
+    if with_v2_1_usage {
+        m.permissions.required.push("route:register:/usage".into());
+        m.routes.push(PluginRouteSpec {
+            response_mode: RouteResponseMode::Unary,
+            method: "GET".into(),
+            path: "/usage".into(),
+            auth: RouteAuthMode::Required,
+            permission: Some("agistack.bot:use".into()),
+            description: String::new(),
+            request_schema: None,
+            response_schema: None,
+        });
+    }
+    m
+}
+
+fn empty_summary(
+    id: &str,
+    version: &str,
+    versions: Vec<MarketVersionEntry>,
+) -> MarketPluginSummary {
+    MarketPluginSummary {
+        locales: BTreeMap::new(),
+        id: id.into(),
+        name: id.into(),
+        version: version.into(),
+        description: String::new(),
+        author: "AGI Stack".into(),
+        category: "automation".into(),
+        kind: PluginRuntimeKind::WasmModule,
+        keywords: Vec::new(),
+        index_id: "agistack-github".into(),
+        engine_range: Some("^0.2.0".into()),
+        platforms: vec!["*".into()],
+        stars: 0,
+        forks: 0,
+        homepage: None,
+        repository: None,
+        icon_url: None,
+        updated_at: None,
+        versions,
+        install_spec: id.into(),
+        installed: false,
+        installed_version: None,
+        update_available: false,
+        compatibility: None,
+        resolution: None,
+    }
+}
+
+fn version_entry(version: &str, contracts: MarketVersionContracts) -> MarketVersionEntry {
+    MarketVersionEntry {
+        install_spec: None,
+        signer_key_id: Some("59bd41e38fbcfd96a988853575e5a3e8".into()),
+        version: version.into(),
+        prerelease: version.contains('-'),
+        engine_range: contracts.host_api.clone(),
+        published_at: Some("2026-12-23T10:00:00Z".into()),
+        download_url: Some(format!("https://example.com/{version}.agipkg")),
+        sha256: Some("a".repeat(64)),
+        contracts: Some(contracts),
+        visibility: None,
+    }
+}
+
+#[test]
+fn desktop_020_resolves_bot_036_installable_and_040_requires_upgrade_without_false_compat_for_037()
+{
+    let m036 = bot_manifest("0.3.6", false);
+    let m040 = bot_manifest("0.4.0", true);
+    let fp_20 = authorization_contract_fingerprint(&m036);
+    let fp_21 = authorization_contract_fingerprint(&m040);
+
+    let host_020 = HostCapabilitiesSnapshot::new(
+        "0.2.0",
+        "0.2.0",
+        "desktop",
+        "macos-aarch64",
+        vec!["execution:process".into()],
+        BTreeMap::from([(
+            "bot".into(),
+            vec![ServiceContractSpec::from_manifest("bot", "2.0.0", m036.clone()).summary()],
+        )]),
+    );
+
+    let host_releases = vec![
+        HostReleaseBaseline {
+            id: "desktop-0.2.0".into(),
+            host_version: "0.2.0".into(),
+            client_version: "0.2.0".into(),
+            host_api: "0.2.0".into(),
+            max_schema_version: "2.2".into(),
+            channel: "stable".into(),
+            capabilities: vec!["execution:process".into()],
+            service_contracts: BTreeMap::from([("bot".into(), vec!["2.0.0".into()])]),
+        },
+        HostReleaseBaseline {
+            id: "desktop-0.3.0".into(),
+            host_version: "0.3.0".into(),
+            client_version: "0.3.0".into(),
+            host_api: "0.2.0".into(),
+            max_schema_version: "2.2".into(),
+            channel: "stable".into(),
+            capabilities: vec!["execution:process".into()],
+            service_contracts: BTreeMap::from([(
+                "bot".into(),
+                vec!["2.0.0".into(), "2.1.0".into()],
+            )]),
+        },
+    ];
+
+    let v040 = version_entry(
+        "0.4.0",
+        MarketVersionContracts {
+            schema_version: Some("2.1".into()),
+            host_api: Some("^0.2.0".into()),
+            service_contracts: BTreeMap::from([("bot".into(), "^2.1.0".into())]),
+            service_fingerprints: BTreeMap::from([("bot".into(), fp_21.clone())]),
+            min_host_version: Some("0.3.0".into()),
+            min_client_version: Some("0.3.0".into()),
+            verified_baselines: vec!["desktop-0.3.0".into()],
+            ..Default::default()
+        },
+    );
+    // 0.3.7 is NOT in verified_baselines for desktop-0.2.0 (only verified on 0.3.0):
+    // must NEVER be falsely reported compatible for 0.2.0.
+    let v037 = version_entry(
+        "0.3.7",
+        MarketVersionContracts {
+            schema_version: Some("2.1".into()),
+            host_api: Some("^0.2.0".into()),
+            service_contracts: BTreeMap::from([("bot".into(), "^2.0.0".into())]),
+            service_fingerprints: BTreeMap::from([("bot".into(), fp_20.clone())]),
+            verified_baselines: vec!["desktop-0.3.0".into()],
+            ..Default::default()
+        },
+    );
+    let v036 = version_entry(
+        "0.3.6",
+        MarketVersionContracts {
+            schema_version: Some("2.1".into()),
+            host_api: Some("^0.2.0".into()),
+            service_contracts: BTreeMap::from([("bot".into(), "^2.0.0".into())]),
+            service_fingerprints: BTreeMap::from([("bot".into(), fp_20.clone())]),
+            verified_baselines: vec!["desktop-0.2.0".into(), "desktop-0.3.0".into()],
+            ..Default::default()
+        },
+    );
+
+    let mut summary = empty_summary("agistack.bot", "0.4.0", vec![v040, v037, v036]);
+    summary.installed = true;
+    summary.installed_version = Some("0.3.6".into());
+
+    let (res, per_version) = resolve_market_item(&summary, &host_020, &host_releases, "stable");
+    assert_eq!(res.latest_installable_version.as_deref(), Some("0.3.6"));
+    assert_eq!(
+        res.latest_visible_requires_upgrade_version.as_deref(),
+        Some("0.4.0")
+    );
+    assert_eq!(res.status, MarketResolutionStatus::UpdateRequiresUpgrade);
+    assert_eq!(res.min_client_version.as_deref(), Some("0.3.0"));
+    assert_eq!(res.min_host_version.as_deref(), Some("0.3.0"));
+    assert!(res
+        .missing_contracts
+        .iter()
+        .any(|c| c.contains("host.service.bot") && c.contains("^2.1.0")));
+
+    // Per-version states: 0.4.0 -> RequiresUpgrade, 0.3.7 -> UnsupportedOrUnknown (not verified on 0.2.0), 0.3.6 -> Installable.
+    assert_eq!(
+        per_version[0].state,
+        VersionVisibilityState::RequiresUpgrade
+    );
+    assert!(per_version[0].hard_blocked);
+    assert_eq!(
+        per_version[1].state,
+        VersionVisibilityState::UnsupportedOrUnknown
+    );
+    assert_eq!(per_version[2].state, VersionVisibilityState::Installable);
+
+    // On Desktop 0.3.0 (supports bot@2.0.0 & 2.1.0), 0.4.0 is Installable and 0.3.7/0.3.6 are also Installable for rollback.
+    let host_030 = HostCapabilitiesSnapshot::new(
+        "0.3.0",
+        "0.2.0",
+        "desktop",
+        "macos-aarch64",
+        vec!["execution:process".into()],
+        BTreeMap::from([(
+            "bot".into(),
+            vec![
+                ServiceContractSpec::from_manifest("bot", "2.1.0", m040).summary(),
+                ServiceContractSpec::from_manifest("bot", "2.0.0", m036).summary(),
+            ],
+        )]),
+    );
+    let (res_new, per_new) = resolve_market_item(&summary, &host_030, &host_releases, "stable");
+    assert_eq!(res_new.latest_installable_version.as_deref(), Some("0.4.0"));
+    assert_eq!(res_new.latest_visible_requires_upgrade_version, None);
+    assert_eq!(res_new.status, MarketResolutionStatus::Installable);
+    assert_eq!(per_new[0].state, VersionVisibilityState::Installable);
+    assert_eq!(per_new[1].state, VersionVisibilityState::Installable);
+    assert_eq!(per_new[2].state, VersionVisibilityState::Installable);
+}
+
+#[test]
+fn resolver_marks_desktop_only_on_cloud_and_missing_os_arch_mcp_as_unsupported() {
+    let cloud_arm = HostCapabilitiesSnapshot::new(
+        "0.3.0",
+        "0.2.0",
+        "cloud",
+        "linux-aarch64",
+        vec![],
+        BTreeMap::new(),
+    );
+
+    let dev_ws = empty_summary(
+        "agistack.dev-workspace",
+        "0.3.6",
+        vec![version_entry(
+            "0.3.6",
+            MarketVersionContracts {
+                profiles: vec!["desktop".into()],
+                ..Default::default()
+            },
+        )],
+    );
+    let (res_ws, vis_ws) = resolve_market_item(&dev_ws, &cloud_arm, &[], "stable");
+    assert_eq!(res_ws.status, MarketResolutionStatus::UnsupportedOrUnknown);
+    assert_eq!(res_ws.latest_installable_version, None);
+    assert_eq!(res_ws.latest_visible_requires_upgrade_version, None);
+    assert_eq!(
+        vis_ws[0].state,
+        VersionVisibilityState::UnsupportedOrUnknown
+    );
+    assert!(vis_ws[0].hard_blocked);
+
+    // MCP bundle missing linux-aarch64 variant must be marked unsupported (never falsely compatible).
+    let mcp_pkg = empty_summary(
+        "agistack.browser",
+        "0.3.10",
+        vec![version_entry(
+            "0.3.10",
+            MarketVersionContracts {
+                program_targets: vec!["linux-x86_64".into(), "macos-aarch64".into()],
+                ..Default::default()
+            },
+        )],
+    );
+    let (res_mcp, vis_mcp) = resolve_market_item(&mcp_pkg, &cloud_arm, &[], "stable");
+    assert_eq!(res_mcp.status, MarketResolutionStatus::UnsupportedOrUnknown);
+    assert_eq!(
+        vis_mcp[0].state,
+        VersionVisibilityState::UnsupportedOrUnknown
+    );
+    assert!(vis_mcp[0]
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.contains("linux-aarch64")));
+}

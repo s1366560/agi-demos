@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "host_releases": [
+    {
+      "id": "desktop-0.2.0",
+      "host_version": "0.2.0",
+      "client_version": "0.2.0",
+      "host_api": "0.2.0",
+      "max_schema_version": "2.2",
+      "channel": "stable",
+      "capabilities": [
+        "execution:process"
+      ],
+      "service_contracts": {
+        "bot": [
+          "2.0.0"
+        ]
+      }
+    }
+  ],
+  "legacy_v1_caps": {
+    "agistack.bot": "0.3.6"
+  },
+  "package_overrides": {
+    "agistack.bot@0.3.6": {
+      "service_contracts": {
+        "bot": "^2.0.0"
+      },
+      "verified_baselines": [
+        "desktop-0.2.0"
+      ]
+    },
+    "agistack.bot@0.4.0": {
+      "service_contracts": {
+        "bot": "^2.1.0"
+      },
+      "min_host_version": "0.3.0",
+      "min_client_version": "0.3.0"
+    },
+    "agistack.dev-workspace@*": {
+      "profiles": [
+        "desktop"
+      ]
+    }
+  }
+}

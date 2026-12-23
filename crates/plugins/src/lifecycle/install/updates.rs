@@ -161,6 +161,9 @@ impl PluginManager {
             plugin_ids.map(|ids| ids.into_iter().map(|s| s.trim().to_owned()).collect());
         let mut tasks = Vec::new();
         for cand in candidates {
+            if cand.requires_client_upgrade || cand.latest_version == cand.current_version {
+                continue;
+            }
             if let Some(allowed) = &filter {
                 if !allowed.contains(&cand.plugin_id) {
                     continue;

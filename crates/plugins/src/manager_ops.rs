@@ -114,7 +114,12 @@ impl PluginManager {
 
         // 4. Resolve remote market release first (matching install precedence so preflight
         // inspection reviews the exact version, manifest, and signature that install fetches).
-        if let Some(remote) = self.market.resolve_remote_download(trimmed).await? {
+        let host_snapshot = self.host_capabilities_snapshot();
+        if let Some(remote) = self
+            .market
+            .resolve_remote_download_for_host(trimmed, None, Some(&host_snapshot))
+            .await?
+        {
             return self.inspect_remote(&remote, false).await;
         }
 
@@ -292,6 +297,22 @@ impl PluginManager {
         }
     }
 
+    /// Build the authoritative [`agistack_runtime::HostCapabilitiesSnapshot`]
+    /// for this running Host profile, platform target, and registered service
+    /// contract revisions.
+    pub fn host_capabilities_snapshot(&self) -> agistack_runtime::HostCapabilitiesSnapshot {
+        let mut capabilities = Vec::new();
+        if crate::plugin_host_executable().is_ok() {
+            capabilities.push("execution:process".to_owned());
+        }
+        self.kernel.capabilities_snapshot(
+            env!("CARGO_PKG_VERSION"),
+            AGISTACK_PLUGIN_API_VERSION,
+            crate::compat_resolver::current_host_os_arch(),
+            capabilities,
+        )
+    }
+
     pub async fn search_market(&self, query: &MarketSearchQuery) -> MarketSearchResponse {
         let mut installed: BTreeMap<String, String> = self
             .packages
@@ -326,7 +347,10 @@ impl PluginManager {
             .read()
             .map(|g| g.clone())
             .unwrap_or_default();
-        self.market.search(query, &installed, &compat).await
+        let host_snapshot = self.host_capabilities_snapshot();
+        self.market
+            .search_with_host(query, &installed, &compat, Some(&host_snapshot), "stable")
+            .await
     }
 
     pub async fn market_versions(
@@ -502,6 +526,19 @@ impl PluginManager {
                         )
                     })
             });
+            let resolution = item.resolution.as_ref();
+            let requires_client_upgrade = !item.update_available
+                && resolution.is_some_and(|r| {
+                    r.status
+                        == crate::compat_resolver::MarketResolutionStatus::UpdateRequiresUpgrade
+                });
+            let upgrade_version =
+                resolution.and_then(|r| r.latest_visible_requires_upgrade_version.clone());
+            let min_host_version = resolution.and_then(|r| r.min_host_version.clone());
+            let min_client_version = resolution.and_then(|r| r.min_client_version.clone());
+            let missing_contracts = resolution
+                .map(|r| r.missing_contracts.clone())
+                .unwrap_or_default();
             out.push(crate::fiber_bridge::PluginUpdateCandidate {
                 plugin_id: item.id,
                 name: item.name,
@@ -514,6 +551,11 @@ impl PluginManager {
                 signer_matches_installed,
                 compatibility,
                 available_versions: item.versions.into_iter().map(|v| v.version).collect(),
+                requires_client_upgrade,
+                upgrade_version,
+                min_host_version,
+                min_client_version,
+                missing_contracts,
             });
         }
         // Keep updates supplied by healthy indexes, but never report an
