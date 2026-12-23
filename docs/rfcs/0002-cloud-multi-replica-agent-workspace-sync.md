@@ -22,6 +22,7 @@
 | `v0.1`（已替代） | 2026-12-23 | `origin/main` @ `7a118201b8` | 初版 Draft，提出策略 W2（AGI Stack 自研 S3 16 MiB 分块 + 扫描 + 水化 + 本地 LRU 缓存 + S3 GC 同步引擎）。 |
 | `v0.2`（已替代） | 2026-12-23 | PR `#258` Codex Review (`5027581593` / `5027581598`) | 对原 W2 Draft 补充作用域隔离与墓碑/代次围栏不变量，保持 `Draft (Pending Review)`。 |
 | `v1.0`（**Accepted — 架构切换**） | 2026-12-23 | 用户正式批准；`origin/main` @ `53cf498eae`；CubeSandbox `master` @ `0313a2b9` / `v0.9.1` | **正式替代原 W2 自研同步路线**，改为 **CubeSandbox Provider-Native 持久化工作区**：(1) 逐项核对上游 CubeSandbox 文档/SDK 与当前 AGI Stack 仓库实装能力缺口，严禁将 `master` 文档等同于已部署能力；(2) 普通 Agent 工作区优先评估持久 Volume + `juicefs` 驱动；(3) 严格分离 **VM 快照** 与 **外置 Volume** 的版本/备份/回滚语义，明确未确认远端持久化完成前不得报「已保存」；(4) 如实披露上游 Volume 级版本恢复与 `juicefs` 直读缺口，仅引入必要存储原生能力，不预造并行同步链路；(5) 复用 `sandbox-provider` 与 PG 设计最小业务权威状态、单写者围栏（含防旧沙箱残存双写围栏）与资源生命周期，锁定 Cloud 持久模式默认 CubeSandbox、严禁自动降级 DinD；(6) 明确与 RFC 0001 独立边界、分阶段 PR 文件/依赖矩阵及实测/Mock/Mac 未验证验收分类。 |
+| `v1.1`（评审加固） | 2026-12-23 | PR `#261` Codex Review (`6475169655`, comments `5029289071` & `5029289079`) | 修复两项架构与分布式一致性发现：(1) **P1 — 严格遵守 Zero-Privilege Host 5 项平台职责不变量（`AGENTS.md`）**：明确将 Stage 5 的工作区状态/配额/版本/管理路由与 `ts-rs` 契约全部归属作用域插件（`plugins/agistack.cloud-sandbox/` 动态挂载 `/api/v1/p/agistack.cloud-sandbox/*` 或独立作用域工作区插件），`crates/api/` 零新增业务路由、仅保留鉴权动态分发；(2) **P2 — 补齐 `POST /sandboxes` 创建中断的持久化意图与对账围栏**：在 `agent_workspaces` 增加 `pending_create_intent_id`/`pending_create_lease_epoch`/`pending_create_started_at_ms`，调用 `POST /sandboxes` 前落盘创建意图并注入关联 `metadata`，接管或删卷前（含遇 `409 VolumeInUse`）必须调用 Cube 原生 `GET /sandboxes`（覆盖 `running`/`paused`/`unknown` 创建中状态）扫描并 `DELETE` 所有未落库孤儿或过时代次挂载，确认清空前 Fail-Closed 禁止新建第二个读写挂载，并纳入 `WS-V2` 验收。 |
 
 ---
 
@@ -222,10 +223,11 @@ sequenceDiagram
     C->>J: Control Plane mkdir volumes/<cube_volume_id>
     C-->>A: 201 {volumeID}
     A->>PG: 更新 lifecycle=ready
-    A->>C: POST /sandboxes {templateID, volumeMounts: [{name: cube_volume_id, path: "/workspace", readOnly: false}]}
+    A->>PG: TX-Intent：落盘 pending_create_intent_id=I1 (epoch=E1)
+    A->>C: POST /sandboxes {templateID, metadata: {agistack_workspace_id, agistack_volume_id, agistack_create_intent_id: I1, agistack_lease_epoch: E1}, volumeMounts: [{name: cube_volume_id, path: "/workspace", readOnly: false}]}
     C->>N1: Node Attach (juicefs mount --subdir) + virtiofs /workspace
     C-->>A: 201 {sandboxID: sbx-A, envdAccessToken}
-    A->>PG: 加密存 envdAccessToken 至 plugin_encrypted_secrets; 更新 active_sandbox_id=sbx-A, lifecycle=attached
+    A->>PG: 加密存 envdAccessToken 至 plugin_encrypted_secrets; TX-Commit：active_sandbox_id=sbx-A, lifecycle=attached, pending_create_intent_id=NULL
     A->>N1: envd 写入 /workspace/app.py 并执行测试 (文件关闭同步落 JuiceFS 远端)
     A->>PG: 更新 persistence_status=durable_confirmed; 释放租约 E1
     A-->>U: Turn 1 完成
@@ -233,19 +235,19 @@ sequenceDiagram
     Note over N1,B: 场景 A：Pod A 重启或 sbx-A 空闲销毁/节点故障；Turn 2 路由至 Pod B
     U->>B: 发送 Turn 2 (同一 workspace W)
     B->>PG: 校验 ACL + 抢占 workspace_leases (epoch=E2 > E1)
-    B->>PG: 读取 cube_volume_id 与 active_sandbox_id=sbx-A
-    B->>C: GET /sandboxes/sbx-A (发现已销毁 404，或故障需重建则先 DELETE /sandboxes/sbx-A 围栏单写!)
-    B->>PG: 删除旧 sbx-A 加密 token 密钥
-    B->>C: POST /sandboxes {templateID, volumeMounts: [{name: cube_volume_id, path: "/workspace", readOnly: false}]}
+    B->>PG: 读取 cube_volume_id、active_sandbox_id=sbx-A 及 pending_create_intent_id
+    B->>C: 对账围栏：GET /sandboxes 核查无残存意图/读写挂载 + 确认 sbx-A 已销毁 (必要时先 DELETE /sandboxes/sbx-A)
+    B->>PG: 删除旧 sbx-A 加密 token 密钥; TX-Intent：落盘 pending_create_intent_id=I2 (epoch=E2)
+    B->>C: POST /sandboxes {templateID, metadata: {..., agistack_create_intent_id: I2, agistack_lease_epoch: E2}, volumeMounts: [{name: cube_volume_id, path: "/workspace", readOnly: false}]}
     C->>N2: Node Attach (juicefs mount --subdir volumes/<cube_volume_id>) -> 立刻可见 app.py!
     C-->>B: 201 {sandboxID: sbx-B, envdAccessToken}
-    B->>PG: 加密存 sbx-B token; 更新 active_sandbox_id=sbx-B
+    B->>PG: 加密存 sbx-B token; TX-Commit：active_sandbox_id=sbx-B, pending_create_intent_id=NULL
     B->>N2: envd 读取并修改 /workspace/app.py -> 验证内容延续
     B->>PG: 确认写入完成 -> persistence_status=durable_confirmed; 释放租约 E2
     B-->>U: Turn 2 完成 (跨 Pod + 沙箱重建零丢失)
 ```
 
-### 4.4 时序 2：热沙箱跨 Pod 复用与单写者崩溃接管围栏
+### 4.4 时序 2：热沙箱跨 Pod 复用、创建中断对账与单写者崩溃接管围栏
 
 ```mermaid
 sequenceDiagram
@@ -254,22 +256,24 @@ sequenceDiagram
     participant B as Host Pod B (接管者)
     participant C as CubeAPI / CubeMaster
 
-    Note over A,C: Pod A 持有 epoch=E1 正在 sbx-A 内执行命令，Pod A 突发 SIGKILL
-    A--xPG: 心跳停止，但 sbx-A 可能仍在 Cubelet 内运行!
+    Note over A,C: 崩溃窗口：Pod A 在 POST /sandboxes 返回 201 后、PG 提交 active_sandbox_id 前突发 SIGKILL (或在执行命令中崩溃)
+    A--xPG: 心跳停止，pending_create_intent_id=I1 滞留 PG，且孤儿沙箱 sbx-A 可能已在 Cubelet 读写挂载 Volume!
 
     B->>PG: 尝试抢占 workspace_leases -> 旧租约未过期则返回 409 WORKSPACE_LEASE_HELD
     Note over PG,B: 租约到期 (<= 30s, 严格用 PG clock_timestamp())
     B->>PG: 抢占成功 (epoch=E2 > E1, owner=pod-b:session)
-    B->>PG: 读取 active_sandbox_id=sbx-A 与上次任务状态 (发现未闭环脏执行)
-    Note over B,C: 单写者硬围栏：严禁在 sbx-A 可能仍写 Volume 时直接启动第二个读写沙箱!
-    B->>C: DELETE /sandboxes/sbx-A (或确认 404/stopped，触发 Cubelet juicefs umount --flush)
-    alt DELETE 成功或 404
-        C-->>B: 204 / 404 (sbx-A 已彻底终止并卸载 Volume)
-        B->>PG: 清理 sbx-A token 与 active_sandbox_id; 标记任务态 interrupted_requires_review
+    B->>PG: 读取 active_sandbox_id、pending_create_intent_id=I1 与上次任务状态
+    Note over B,C: 单写者硬围栏：严禁在已知旧沙箱或未决创建意图仍可能挂载 Volume 时新建第二个读写沙箱!
+    B->>C: 调用 Cube 原生 GET /sandboxes (含 running/paused/unknown 创建中状态) 扫描匹配 I1、workspace_id 或 cube_volume_id 读写挂载的沙箱
+    B->>C: 对发现的孤儿 sbx-A 与既有旧沙箱执行 DELETE /sandboxes/<id> (触发 Cubelet juicefs umount --flush)
+    alt 全部匹配沙箱已确认 204 / 404 且复查 GET /sandboxes 清空
+        C-->>B: 204 / 404 (无任何残存读写挂载)
+        B->>PG: 清理旧 token、active_sandbox_id 与 pending_create_intent_id=NULL; 若存在未闭环执行则标 interrupted_requires_review
+        B->>PG: TX-Intent：写入新意图 I2 (epoch=E2)
         B->>C: 经用户确认恢复后 POST /sandboxes 挂载同一 cube_volume_id (readOnly: false)
-    else CubeAPI 不可达或 5xx
-        C-->>B: 5xx / timeout
-        B-->>B: Fail-Closed! 拒绝创建 sbx-B，避免 sbx-A/sbx-B 并发写爆同一 Volume
+    else GET/DELETE 失败 (5xx/超时) 或匹配沙箱仍卡在 unknown 创建中
+        C-->>B: 5xx / timeout / still-creating
+        B-->>B: Fail-Closed! 保留 pending_create_intent_id，拒绝创建 sbx-B，避免并发双写同一 Volume
     end
 ```
 
@@ -286,7 +290,7 @@ sequenceDiagram
    - 核心列：
      - 归属与权限：`owner_user_id TEXT NOT NULL`、`name TEXT NOT NULL`、`visibility TEXT NOT NULL CHECK (visibility IN ('private', 'project_shared'))`
      - Provider 与持久化绑定：`provider_id TEXT NOT NULL`（Cloud 持久模式默认 `'cubesandbox'`）、`persistence_mode TEXT NOT NULL CHECK (persistence_mode IN ('durable_volume', 'ephemeral_local_dev'))`、`cube_volume_id TEXT UNIQUE`（Host 生成的不可猜测唯一 ID `ws-<tenant_hash12>-<uuid32>`，严禁采用用户原始输入以防跨租户撞名）、`volume_driver TEXT`（默认 `'juicefs'`）、`mount_path TEXT NOT NULL DEFAULT '/workspace'`、`writeback_mode TEXT NOT NULL DEFAULT 'sync_on_close' CHECK (writeback_mode IN ('sync_on_close', 'async_buffered'))`
-     - 活跃沙箱引用：`active_sandbox_id TEXT`、`active_sandbox_state TEXT`（`starting|running|paused|stopped|unknown`）、`active_sandbox_backend TEXT`（`cubestor|jfs|xfs`）、`active_pause_snapshot_id TEXT`、`active_pause_remote_status TEXT`（`pending|inprogress|ready|failed`）
+     - 活跃沙箱引用与创建意图围栏：`active_sandbox_id TEXT`、`active_sandbox_state TEXT`（`starting|running|paused|stopped|unknown`）、`active_sandbox_backend TEXT`（`cubestor|jfs|xfs`）、`active_pause_snapshot_id TEXT`、`active_pause_remote_status TEXT`（`pending|inprogress|ready|failed`）、`pending_create_intent_id TEXT`、`pending_create_lease_epoch BIGINT`、`pending_create_started_at_ms BIGINT`
      - 任务与持久化状态：`lifecycle_state TEXT NOT NULL CHECK (lifecycle_state IN ('provisioning', 'ready', 'attached', 'detaching', 'deleting', 'deleted', 'failed'))`、`persistence_status TEXT NOT NULL CHECK (persistence_status IN ('durable_confirmed', 'buffered_pending_flush', 'remote_uploading', 'node_local_only', 'ephemeral_local_dev', 'interrupted', 'unavailable'))`
      - 配额与时间：`quota_max_bytes BIGINT`（SaaS/租户级配额治理参考）、`created_at_ms BIGINT NOT NULL`、`updated_at_ms BIGINT NOT NULL`
    - 机密隔离：**严禁在该表存 `envdAccessToken` 或 `CUBE_API_KEY`**；每个活跃沙箱的 `envdAccessToken` 严格加密存入既有 `plugin_encrypted_secrets`（`record_key = "tenant:<tid>:plugin:agistack.cloud-sandbox:ws_sbx_token:<sandbox_id>"`，AES-256-GCM + AAD），沙箱销毁时立即删除。
@@ -297,8 +301,12 @@ sequenceDiagram
    - 契约：
      - 默认严格单写者：同工作区同时仅允许 1 个活跃读写写者；竞争写入返回 `409 WORKSPACE_LEASE_HELD`（返回持有者会话与状态）；
      - 多会话只读并发：允许任意已授权只读会话以 `volumeMounts: [{name: cube_volume_id, path: "/workspace", readOnly: true}]` 并发只读挂载（若需读一致点则明确提示读到的是活卷实时视图）；
-     - 写操作与状态更新强围栏：所有更改 `active_sandbox_id`、`lifecycle_state`、`persistence_status` 或登记版本/快照引用的 PG 事务，均须在同一事务内校验 `workspace_leases(lease_owner, lease_epoch)` 匹配且未过期；若旧 Pod 发生网络分区导致租约续期失败，`TurnLeaseGuard` 立即中止写操作，防僵尸 Pod 覆写元数据或新建第二个读写沙箱；
-     - 崩溃接管必先围栏旧沙箱（第 4.4 节）：抢占新 `lease_epoch` 后若旧 `active_sandbox_id` 非干净释放，必须先调用 `DELETE /sandboxes/<old>` 成功或确认 `404`（物理切断旧 MicroVM 对 Volume 的读写挂载并触发 `juicefs umount --flush`），方允许挂起新读写沙箱；
+     - 写操作与状态更新强围栏：所有更改 `active_sandbox_id`、`pending_create_intent_id`、`lifecycle_state`、`persistence_status` 或登记版本/快照引用的 PG 事务，均须在同一事务内校验 `workspace_leases(lease_owner, lease_epoch)` 匹配且未过期；若旧 Pod 发生网络分区导致租约续期失败，`TurnLeaseGuard` 立即中止写操作，防僵尸 Pod 覆写元数据或新建第二个读写沙箱；
+     - 持久化沙箱创建意图与中断对账（关闭 `POST /sandboxes` 返回后、PG 提交前的崩溃窗口）：
+       1. **TX-Intent（调用前落盘）**：发起读写 `POST /sandboxes` 前，必须确认 `pending_create_intent_id IS NULL`（非空则先跑步骤 4 对账），并在受 `lease_epoch` 围栏的 PG 事务内写入新 UUID `pending_create_intent_id`、`pending_create_lease_epoch`、`pending_create_started_at_ms`；
+       2. **带标签建箱（超时严小于剩余租约裕度）**：调用 `POST /sandboxes` 时强制写入关联 `metadata`（`agistack_tenant`、`agistack_project`、`agistack_workspace_id`、`agistack_volume_id`、`agistack_create_intent_id`、`agistack_lease_epoch`），且单次建箱超时严格小于当前租约剩余安全裕度；
+       3. **TX-Commit（返回后原位落定）**：将 `envdAccessToken` 加密写入 `plugin_encrypted_secrets` 后，在同一 PG 事务校验 `(lease_owner, lease_epoch)` 与 `pending_create_intent_id` 匹配，原子置 `active_sandbox_id = $id`、`lifecycle_state = 'attached'` 并清空 `pending_create_intent_id = NULL`；若因租约丢失提交失败，立即尽力调用 `DELETE /sandboxes/$id` 并删密文 token（即便该清理前崩溃，滞留的 `pending_create_intent_id` 仍保证接管方发现并清除它）；
+       4. **接管与删卷前强制对账（Cube 原生 `GET /sandboxes`）**：只要 `pending_create_intent_id IS NOT NULL`、或发生崩溃接管、或 `DELETE /volumes/{id}` 返回 `409 VolumeInUse`，接管者/GC 必须先调用 Cube 原生 `GET /sandboxes`（含 `running`/`paused`/**`unknown` 创建中状态**，严禁使用会过滤 `unknown` 的 `GET /v2/sandboxes`），按 `metadata.agistack_create_intent_id`、`metadata.agistack_workspace_id`、`agistack_lease_epoch < current_lease_epoch` 及 `volumeMounts` 中匹配 `cube_volume_id` 的读写挂载（删卷场景覆盖全部挂载）扫描所有残存/未落库孤儿沙箱，逐一调用 `DELETE /sandboxes/<id>`（触发 `juicefs umount --flush`）并复查确认零残存后，才允许清空 `pending_create_intent_id` 并发起新读写建箱或删卷；若 `GET`/`DELETE` 遇 `5xx`/超时或沙箱仍滞留 `unknown`，严格 Fail-Closed 拒绝新建第二读写挂载；
      - Pod 优雅退出（`SIGTERM` pre-drain）契约：不再对持久化工作区无条件调用全局 `destroy_all_sandboxes()` 丢弃任务状态；须先停止接新请求并排空/中止在途执行，随后按配置选择保留健康/已暂停沙箱供其他 Pod 经 PG 加密 `envdAccessToken` 复连，或先安全销毁临时 MicroVM（同步清空 `active_sandbox_id` 与旧 token，保持 `cube_volume_id` 完好）再干净释放 `workspace_leases`。
 
 3. **`workspace_session_bindings`**（会话/任务绑定）
@@ -316,8 +324,8 @@ sequenceDiagram
    - 主键：`(tenant_id, project_id, workspace_id, cube_volume_id)`
    - 列：`reason TEXT NOT NULL`（`user_delete|provision_aborted|tenant_offboard`）、`enqueued_at_ms BIGINT NOT NULL`、`last_attempt_ms BIGINT`、`attempt_count INT NOT NULL DEFAULT 0`、`last_error TEXT`
    - 生命周期闭环：
-     - **正常删除**：`agent_workspaces.lifecycle_state` 置为 `deleting`（封锁新租约与新沙箱）-> 销毁全部绑定沙箱并清理加密 token -> 写 `workspace_volume_gc_queue` -> 后台 Worker 调 `DELETE /volumes/{cube_volume_id}` -> 遇 `409 VolumeInUse` 退避重试，仅当 `200`/`204`/`404` 确认后才移除队列并更新 `lifecycle_state = 'deleted'`（严禁在 CubeSandbox 确认删卷前删除 PG 追踪行）；
-     - **创建中断对账（`provisioning` 崩溃恢复）**：若 Host 在写入 `lifecycle_state = 'provisioning'` 与 `cube_volume_id` 后、调用 `POST /volumes` 期间崩溃，超时对账 Worker 先查 `GET /volumes/{cube_volume_id}`：若卷已创建则按业务状态补转为 `ready` 或入队 `reason = 'provision_aborted'` 执行安全清理，避免无主孤儿卷泄漏。
+     - **正常删除**：`agent_workspaces.lifecycle_state` 置为 `deleting`（封锁新租约与新沙箱）-> 销毁 `active_sandbox_id` 及经 `GET /sandboxes` 对账发现的所有未落库/孤儿绑定沙箱（清理加密 token 与 `pending_create_intent_id`）-> 写 `workspace_volume_gc_queue` -> 后台 Worker 调 `DELETE /volumes/{cube_volume_id}` -> 遇 `409 VolumeInUse` 触发一次 `GET /sandboxes` 挂载核对并终止残存孤儿后退避重试，仅当 `200`/`204`/`404` 确认后才移除队列并更新 `lifecycle_state = 'deleted'`（严禁在 CubeSandbox 确认删卷前删除 PG 追踪行）；
+     - **创建中断对账（Volume `provisioning` 与沙箱 `pending_create_intent_id` 崩溃恢复）**：(a) 若 Host 在写入 `lifecycle_state = 'provisioning'` 与 `cube_volume_id` 后、调用 `POST /volumes` 期间崩溃，超时对账 Worker 先查 `GET /volumes/{cube_volume_id}`：若卷已创建则按业务状态补转为 `ready` 或入队 `reason = 'provision_aborted'` 执行安全清理；(b) 若 Host 在落盘 `pending_create_intent_id` 后、调用 `POST /sandboxes` 期间崩溃，按本节 `workspace_leases` 步骤 4 经 Cube 原生 `GET /sandboxes` 对账并清除未落库孤儿沙箱，避免双写或永久 `409 VolumeInUse` 泄漏。
 
 ### 5.2 访问授权与 Desktop / PC Connector 隔离边界
 
@@ -357,16 +365,16 @@ sequenceDiagram
 | **Stage 2** | **Provider 原生能力适配、Fail-Closed 持久化防降级与线协议验证** | `crates/sandbox-provider/src/{provider.rs, cubesandbox.rs, cubesandbox_config.rs, cubesandbox_volumes.rs, cubesandbox_snapshots.rs, session_fallback.rs, session_manager.rs}` + 回环线协议测试；`plugins/agistack.cloud-sandbox/{agistack-plugin.toml, backend/src/{config.rs, plugin.rs, routes.rs, plugin_tests.rs}, contracts/src/lib.rs}`（+ 生成 TS DTO） | **无** | **等待 Stage 1 PR 合入 `main`**；与 `#253`/`#254`/`#260`、SaaS `0014`/`0015`、`apps/host/src/main.rs` 均**零文件重叠**；可独立合入且随时可逆 |
 | **Stage 3** | **PG 最小业务权威存储、单写者围栏与资源生命周期** | `crates/storage-pg/migrations/0017+_cloud_agent_workspaces.sql`（具体槽位待协调确认）、`crates/storage-pg/src/workspace_store*.rs`、`crates/storage-pg/src/lib.rs` | **有（独立新槽位 `0017+`）** | **等待 Stage 2 合入 + SaaS `0014`/`0015` 与 RFC 0001 Phase 1B `0016` 迁移序列最终确认** |
 | **Stage 4** | **Host 控制面编排、跨 Pod 沙箱接力、单写围栏与工作区工具收敛** | `apps/host/src/{cloud_bootstrap.rs, adapters/sandbox_adapter.rs, workspace_coordinator.rs}`、`plugins/agistack.tools-workspace/`、`plugins/agistack.deliverables/`、`plugins/agistack.skills-rules/`、`profiles/cloud.yaml`（对齐默认 `CubeSandbox`） | **无** | **等待 Stage 3 合入 + `#254` 合入（避免 `apps/host/src/main.rs` 冲突）** |
-| **Stage 5** | **SaaS 门户/API 状态读数、Operator 声明式 Volume 配置与隔离验收** | `crates/api/`（工作区状态/配额/版本只读与受控管理路由）、`apps/web/`（持久化状态与 VM 快照/Volume 语义分离展示）、`apps/operator/`（可选 `spec.sandbox.cubeSandbox.{defaultVolumeDriver, requireDurableWorkspace}`，零 RBAC 扩张） | **无** | **等待 Stage 4 合入**；遵循 `AgiStackBackup` 协同手册，不动真实集群或付费资源 |
+| **Stage 5** | **作用域插件工作区路由、SaaS 状态读数、Operator 声明式 Volume 配置与隔离验收** | `plugins/agistack.cloud-sandbox/`（含 `agistack-plugin.toml` 声明权限与动态路由 `/api/v1/p/agistack.cloud-sandbox/workspaces/*`、`backend/src/` 工作区状态/配额/版本/管理处理器、`contracts/` `ts-rs` 生成 DTO 及 `ui/`，或独立作用域云工作区插件；**严格遵守 `AGENTS.md` Zero-Privilege Host 5 项平台职责不变量，`crates/api/` 零新增业务路由，仅承担既有 `/api/v1/p/{plugin_id}/*` 鉴权动态分发**）、`apps/web/`（仅按生成契约装配插件视图与持久化/快照语义分离展示）、`apps/operator/`（可选 `spec.sandbox.cubeSandbox.{defaultVolumeDriver, requireDurableWorkspace}`，零 RBAC 扩张） | **无** | **等待 Stage 4 合入**；遵循 `AgiStackBackup` 协同手册，不动真实集群或付费资源 |
 
-### 7.2 与在途 PR / 并行流的共享文件冲突核对（基于 `origin/main` @ `53cf498ea`）
+### 7.2 与在途 PR / 并行流的共享文件冲突核对（基于 `origin/main` @ `2fe63ae30`）
 
 | 并行流 / PR | 状态 | 关键触达路径 | 与 Stage 1 / Stage 2 冲突评估 |
 | :--- | :--- | :--- | :--- |
-| **#256** (`feat/pr1-process-worker-foundation`) | **MERGED** @ `53cf498ea` | `crates/plugins`, `crates/ptc-wasm`, `crates/runtime`, `packages/plugin-contracts` | 已合入主线，本分支基于 `53cf498ea` |
+| **#256** (`feat/pr1-process-worker-foundation`) | **MERGED** @ `53cf498ea` | `crates/plugins`, `crates/ptc-wasm`, `crates/runtime`, `packages/plugin-contracts` | 已合入主线 |
+| **#260** (`apple_windows_signing`) | **MERGED** @ `2fe63ae30` | `.github/workflows/desktop-release.yml`, `Makefile`, `apps/desktop/electron-builder.yml`, `scripts/desktop-*` | 已合入主线，零重叠 |
 | **#253** (`feat/bot-ds-upgrade`) | OPEN | `crates/bot-protocol`, `crates/bot-runtime`, `plugins/agistack.bot`, `apps/web/src/styles/tokens.css`, `Cargo.lock` | **零重叠**（Stage 1 & Stage 2 均不碰 Bot 与 `Cargo.lock`） |
 | **#254** (`feat/opensky-pr-candidate`) | OPEN | `apps/desktop`, `apps/host/src/main.rs`, `apps/host/src/desktop_control.rs`, `crates/desktop-control`, `crates/harness`, `apps/web/src/host` | **Stage 1 & Stage 2 零重叠**；Stage 4 涉及 `apps/host/src/main.rs` 时待 `#254` 合入后再同步 |
-| **#260** (`apple_windows_signing`) | OPEN | `.github/workflows/desktop-release.yml`, `Makefile`, `apps/desktop/electron-builder.yml`, `scripts/desktop-*` | **零重叠** |
 | **SaaS Admin Portal** (`feature/saas-admin-portal`, 本地 `7770bb7`) | 未推送云端分支 | `crates/storage-pg/migrations/0014_saas_admin_governance.sql`, `0015_external_resources.sql`, `crates/storage-pg/src/lib.rs` | **Stage 1 & Stage 2 零重叠**；Stage 3 严禁抢占 `0014`/`0015`/`0016`，须待协调确认后分配 `0017+` |
 | **RFC 0001 Phase 1B–5** | 独立串行队列 | `crates/storage-pg`（候选 `0016`）、`crates/plugins`、`crates/api`、`apps/operator` | **完全解耦**；RFC 0001 Phase 1A（`#259`）已合并，后续独立推进 |
 
@@ -379,7 +387,7 @@ sequenceDiagram
 1. **实测（Real-Measured / Executed）**：在本机真实编译与运行的单元测试、架构约束检查（`make check-arch`）、PG 临时隔离库租约与状态机测试。
 2. **Mock / 线协议实测（Loopback Wire-Tested）**：在本机通过回环 TCP 搭建脚本化 CubeAPI + `envd` 服务端，发送真实 HTTP/JSON/ConnectRPC 请求并校验：
    - **WS-V1（Volume CRUD + `volumeMounts` + 沙箱销毁重建）**：合成文件写入 `/workspace/app.py` -> 销毁沙箱 `sbx-A`（验证 Volume 未被删除、`DELETE /volumes/{id}` 在挂载期返回 `409`）-> 创建新沙箱 `sbx-B` 挂载同一 `cube_volume_id` -> 读回相同合成文件；
-   - **WS-V2（跨 Pod 接力与崩溃单写围栏）**：模拟 Pod A 与 Pod B 共享隔离 PG 租约与加密 token：正常交接复用或重建；模拟 Pod A 崩溃且 `sbx-A` 残留，验证 Pod B 在 `DELETE /sandboxes/sbx-A` 未确认前绝不发起 `sbx-B` 读写挂载（`5xx` Fail-Closed），确认终止后再挂载接力；
+   - **WS-V2（跨 Pod 接力、创建中断对账与崩溃单写围栏）**：模拟 Pod A 与 Pod B 共享隔离 PG 租约与加密 token：(a) 正常交接复用或重建；(b) 模拟 Pod A 崩溃且既有 `sbx-A` 残留，验证 Pod B 在 `DELETE /sandboxes/sbx-A` 未确认前绝不发起 `sbx-B` 读写挂载（`5xx` Fail-Closed），确认终止后再挂载接力；(c) **创建中断崩溃窗口**：模拟 Pod A 落盘 `pending_create_intent_id` 后，`POST /sandboxes` 已返回 `201`（带 `agistack_create_intent_id` 元数据与可写 `volumeMounts`）但在提交 `active_sandbox_id` 前崩溃 -> 验证 Pod B 接管及 `DELETE /volumes/{id}` 遇到 `409 VolumeInUse` 时均通过 Cube 原生 `GET /sandboxes`（含 `unknown` 创建中状态）发现并 `DELETE` 未落库孤儿沙箱（`DELETE` 遇 `5xx` 保持 Fail-Closed 拒绝新建第二读写挂载），清空意图后方可新建 `sbx-B` 或完成删卷；
    - **WS-V3（VM 快照与外置 Volume 语义分离 + 远端状态门禁）**：验证 `POST /sandboxes/{id}/snapshots` 在 `remoteStatus=inprogress` 时不上报跨节点就绪，仅 `remoteStatus=ready` 才上报；验证 `xfs` 空 `remoteStatus` 显式报 `node_local_only`；验证 `rollback` 后外置 Volume 文件保持最新且 `mode="fs-only"` 带可写卷返回 `409` 被明确分类；验证 `volume_version_refs`（如合成 Git commit）与 `vm_snapshot_refs` 严格分表与分字段展示；
    - **WS-V4（防 DinD 自动降级与老版本 CubeAPI Fail-Closed）**：验证 Cloud 持久模式下 CubeAPI 返回 `503`/超时时绝不降级到 `docker`/`DinD`，而是返回明确不可用错误；验证针对 `< 0.6.0`（`/volumes` 返回 `404`/`405`）、`< 0.8.0`（`/v2/volumes` 返回 `404`）、`< 0.9.0`（`/sandboxes/{id}/volumes` 与 `content-url` 返回 `404`/`501`）及 `juicefs` 无 `presign`（`500`/`501`）均按缺口 Fail-Closed，绝不假报成功；
    - **WS-V5（多租户与外部目录隔离）**：验证租户 B 无法读/写/删除/挂载租户 A 的工作区或猜测 `cube_volume_id`；验证 `envdAccessToken` 仅以密文入 `plugin_encrypted_secrets` 不落日志或工作区表；验证 Desktop/PC Connector 模拟目录从未触发 CubeSandbox Volume API。

@@ -25,9 +25,8 @@ All `crates/storage-pg/migrations/` entries are allocated **serially** by coordi
 
 ```mermaid
 flowchart LR
-    M0["origin/main @ 53cf498ea (#258, #259, #256 merged)"] --> P253["In-flight PR #253 (Bot v0.4.0)"]
+    M0["origin/main @ 2fe63ae30 (#258, #259, #256, #260 merged)"] --> P253["In-flight PR #253 (Bot v0.4.0)"]
     M0 --> P254["In-flight PR #254 (OpenSky)"]
-    M0 --> P260["In-flight PR #260 (Desktop Signing)"]
 
     M0 -.->|"Wait for SaaS 0014/0015 + confirm PG slot (tentative 0016+)"| R1B["RFC 0001 Phase 1B: storage-pg Plugin Registry"]
     R1B --> R2["RFC 0001 Phase 2: PluginManager PG+S3 Control Plane"]
@@ -40,5 +39,5 @@ flowchart LR
     W2 -.->|"Wait for Stage 2 + SaaS/0016 slots (0017+)"| W3["RFC 0002 Stage 3: PG Workspace Authority + Single-Writer Leases"]
     W3 --> W4["RFC 0002 Stage 4: Host Handoff + Tool Convergence"]
     P254 -.-> W4
-    W4 --> W5["RFC 0002 Stage 5: SaaS/API Visibility + Operator Defaults + Verification"]
+    W4 --> W5["RFC 0002 Stage 5: Scoped Plugin Routes + SaaS Visibility + Operator Defaults"]
 ```
