@@ -182,6 +182,7 @@ impl Record {
         digest: String,
         candidate_published_at: Option<String>,
         policy: Option<&v2::HostCompatibilityPolicy>,
+        emit_contracts: bool,
     ) -> Result<(), String> {
         let manifest = pkg.manifest;
         let version = Version::parse(&manifest.version).map_err(|_| "invalid package version")?;
@@ -210,17 +211,28 @@ impl Record {
         if let Some(ts) = published_at {
             descriptor["published_at"] = Value::String(ts);
         }
-        if let Some(compat_policy) = policy {
+        if emit_contracts || policy.is_some() || !pkg.contracts.is_empty() {
             let mut contracts = crate::compat_resolver::extract_version_contracts_from_manifest(
                 &manifest,
                 &pkg.contracts,
             );
-            compat_policy.apply_to_contracts(
-                &manifest.id,
-                &manifest.version,
-                &digest,
-                &mut contracts,
-            )?;
+            if let Some(compat_policy) = policy {
+                compat_policy.apply_to_contracts(
+                    &manifest.id,
+                    &manifest.version,
+                    &digest,
+                    &mut contracts,
+                )?;
+                if compat_policy
+                    .legacy_v1_caps
+                    .get(&manifest.id)
+                    .is_some_and(|capped| capped == &manifest.version)
+                {
+                    let (summary_val, summary_icon) = Self::build_summary(&manifest, &pkg.files)?;
+                    self.summaries
+                        .insert(version.clone(), (summary_val, summary_icon));
+                }
+            }
             let mut hints = serde_json::Map::new();
             if let Some(min_h) = &contracts.min_host_version {
                 hints.insert("min_host_version".into(), Value::String(min_h.clone()));
@@ -238,15 +250,6 @@ impl Record {
                 serde_json::to_value(&contracts).map_err(|e| e.to_string())?;
             if !hints.is_empty() {
                 descriptor["compatibility_hints"] = Value::Object(hints);
-            }
-            if compat_policy
-                .legacy_v1_caps
-                .get(&manifest.id)
-                .is_some_and(|capped| capped == &manifest.version)
-            {
-                let (summary_val, summary_icon) = Self::build_summary(&manifest, &pkg.files)?;
-                self.summaries
-                    .insert(version.clone(), (summary_val, summary_icon));
             }
         }
         self.descriptors_size += descriptor.to_string().len();
@@ -441,6 +444,7 @@ async fn generate_at(
                 digest,
                 candidate.published_at,
                 policy.as_ref(),
+                options.v2_output.is_some(),
             )?;
             total += record.size();
             if total > MAX_PACKAGE {

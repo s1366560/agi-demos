@@ -139,7 +139,7 @@ impl Resources {
         }
         #[cfg(feature = "bot")]
         kernel.register_guest_adapter(agistack_bot::manifest(), || {
-            Arc::new(agistack_bot::BotFactory::default())
+            Arc::new(VersionedBotAdapter(agistack_bot::BotFactory::default()))
         })?;
         #[cfg(feature = "bot-acp")]
         kernel.register_guest_adapter(agistack_bot_acp::manifest(), || {
@@ -281,5 +281,88 @@ impl Resources {
             })?;
         }
         Ok(())
+    }
+}
+
+/// Host-side wrapper declaring the independent Bot service contract revisions
+/// supported by this Host binary without modifying the Bot `.wasm` guest.
+#[cfg(feature = "bot")]
+struct VersionedBotAdapter(agistack_bot::BotFactory);
+
+#[cfg(feature = "bot")]
+impl agistack_runtime::PluginFactory for VersionedBotAdapter {
+    fn manifest(&self) -> agistack_runtime::PluginManifestV2 {
+        self.0.manifest()
+    }
+
+    fn guest_contract(&self) -> agistack_runtime::PluginManifestV2 {
+        self.0.guest_contract()
+    }
+
+    fn legacy_guest_contract(
+        &self,
+        profile: &str,
+        version: &str,
+    ) -> Option<agistack_runtime::PluginManifestV2> {
+        self.0.legacy_guest_contract(profile, version)
+    }
+
+    fn supported_service_contracts(
+        &self,
+        profile: &str,
+    ) -> Vec<agistack_runtime::ServiceContractSpec> {
+        let mut specs = vec![agistack_runtime::ServiceContractSpec::from_manifest(
+            "bot",
+            "2.1.0",
+            self.0.manifest(),
+        )];
+        if let Some(v2_0) = self.0.legacy_guest_contract(profile, "0.3.7") {
+            specs.push(agistack_runtime::ServiceContractSpec::from_manifest(
+                "bot", "2.0.0", v2_0,
+            ));
+        }
+        if let Some(v1_0) = self.0.legacy_guest_contract(profile, "0.2.4") {
+            specs.push(agistack_runtime::ServiceContractSpec::from_manifest(
+                "bot", "1.0.0", v1_0,
+            ));
+        }
+        specs
+    }
+
+    fn build(&self) -> Arc<dyn agistack_runtime::ZeroPrivilegePlugin> {
+        self.0.build()
+    }
+
+    fn retains_policy(&self) -> bool {
+        self.0.retains_policy()
+    }
+
+    fn journal_retention(&self) -> Option<agistack_runtime::journal::JournalRetention> {
+        self.0.journal_retention()
+    }
+
+    fn policy_in_use(&self, artifact: &str) -> RuntimeResult<bool> {
+        self.0.policy_in_use(artifact)
+    }
+}
+
+#[cfg(all(test, feature = "bot"))]
+mod bot_contract_tests {
+    use super::*;
+
+    #[test]
+    fn host_kernel_advertises_bot_210_200_and_100_contract_revisions() {
+        let kernel = HostKernel::new("desktop");
+        kernel
+            .register_guest_adapter(agistack_bot::manifest(), || {
+                Arc::new(VersionedBotAdapter(agistack_bot::BotFactory::default()))
+            })
+            .unwrap();
+        let summaries = kernel.service_contract_summaries();
+        let versions: Vec<&str> = summaries["bot"]
+            .iter()
+            .map(|s| s.contract_version.as_str())
+            .collect();
+        assert_eq!(versions, vec!["2.1.0", "2.0.0", "1.0.0"]);
     }
 }

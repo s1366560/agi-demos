@@ -41,6 +41,8 @@ pub struct PackageContractOverride {
 #[serde(deny_unknown_fields)]
 pub struct HostCompatibilityPolicy {
     pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_v1_client_note: Option<String>,
     #[serde(default)]
     pub host_releases: Vec<HostReleaseBaseline>,
     #[serde(default)]

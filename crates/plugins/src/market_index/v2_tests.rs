@@ -182,3 +182,101 @@ async fn dual_index_caps_legacy_v1_to_verified_036_while_v2_exposes_all_contract
         .unwrap_err();
     assert!(err.contains("0.3.5"), "{err}");
 }
+
+#[tokio::test]
+async fn v2_index_extracts_manifest_contracts_without_policy_and_repo_policy_caps_bot_at_037() {
+    // 1. Verify checked-in market/host-compatibility.json reflects empirical 0.3.7 compatibility on 0.2.0.
+    let repo_policy_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../market/host-compatibility.json");
+    let repo_policy = v2::HostCompatibilityPolicy::load(&repo_policy_path).unwrap();
+    assert_eq!(
+        repo_policy
+            .legacy_v1_caps
+            .get("agistack.bot")
+            .map(String::as_str),
+        Some("0.3.7")
+    );
+    assert!(repo_policy
+        .package_overrides
+        .contains_key("agistack.bot@0.3.7"));
+    assert!(repo_policy
+        .package_overrides
+        .contains_key("agistack.bot@0.3.6"));
+    assert!(repo_policy.legacy_v1_client_note.is_some());
+
+    // 2. Generating v2 index WITHOUT compatibility_policy still extracts manifest-declared contracts.
+    let root = tempfile::tempdir().unwrap();
+    let key = root.path().join("market.key");
+    crate::agipkg::keygen(&key).unwrap();
+    let pub_key = fs::read_to_string(key.with_extension("pub")).unwrap();
+    let trusted_path = root.path().join("trusted-publishers.json");
+    fs::write(&trusted_path, json!([pub_key.trim()]).to_string()).unwrap();
+
+    let stage = root.path().join("stage-desktop-only");
+    fs::create_dir_all(&stage).unwrap();
+    let manifest_json = json!({
+        "schema_version": "2.1",
+        "id": "acme.desktop-tool",
+        "name": "Desktop Tool",
+        "version": "1.0.0",
+        "compatibility": {
+            "host_api": "^0.2.0",
+            "platforms": ["*"],
+            "profiles": ["desktop"],
+            "service_contracts": { "bot": "^2.1.0" },
+            "required_capabilities": ["execution:process"]
+        },
+        "runtime": { "kind": "declarative" }
+    });
+    fs::write(
+        stage.join("agistack-plugin.json"),
+        serde_json::to_vec(&manifest_json).unwrap(),
+    )
+    .unwrap();
+    let pkg = root.path().join("acme.desktop-tool-1.0.0.agipkg");
+    crate::agipkg::pack(&stage, &pkg).unwrap();
+    crate::agipkg::sign(&pkg, &key).unwrap();
+
+    let input = root.path().join("sources.yaml");
+    fs::write(
+        &input,
+        json!({
+            "trusted_keys": "trusted-publishers.json",
+            "sources": [{
+                "kind": "package",
+                "path": "acme.desktop-tool-1.0.0.agipkg",
+                "url": "https://example.com/acme.desktop-tool-1.0.0.agipkg"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let v1_out = root.path().join("site/index.json");
+    let v2_out = root.path().join("site/v2/index.json");
+    let options = IndexGenOptions {
+        title: "AGI Stack Market".into(),
+        sign_key: Some(key),
+        include_prerelease: false,
+        compatibility_policy: None,
+        v2_output: Some(v2_out.clone()),
+    };
+    generate_market_index_with_options(&input, &v1_out, &options)
+        .await
+        .unwrap();
+
+    let v2_doc: Value = serde_json::from_slice(&fs::read(&v2_out).unwrap()).unwrap();
+    let (v2_items, _) =
+        v2::parse_market_index_v2(&v2_doc, "official", "https://example.com/v2/index.json")
+            .unwrap();
+    let contracts = v2_items[0].versions[0]
+        .contracts
+        .as_ref()
+        .expect("manifest contracts must be extracted without policy");
+    assert_eq!(contracts.profiles, vec!["desktop"]);
+    assert_eq!(
+        contracts.service_contracts.get("bot").map(String::as_str),
+        Some("^2.1.0")
+    );
+    assert_eq!(contracts.required_capabilities, vec!["execution:process"]);
+}
