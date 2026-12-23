@@ -17,6 +17,8 @@ extraResources:
     filter:
       - agistack-host
       - agistack-host.exe
+      - agistack-plugin-host
+      - agistack-plugin-host.exe
   - from: staged/web-dist
     to: web-dist
   - from: staged/build-meta.json

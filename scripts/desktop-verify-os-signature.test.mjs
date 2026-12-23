@@ -27,13 +27,16 @@ function makeTempDir(t, prefix = 'agistack-os-sig-test-') {
   return dir;
 }
 
-function createFakeMacApp(rootDir, { withCodeResources = true, withHost = true } = {}) {
+function createFakeMacApp(rootDir, { withCodeResources = true, withHost = true, withPluginHost = true } = {}) {
   const appPath = path.join(rootDir, 'AGI Stack.app');
   fs.mkdirSync(path.join(appPath, 'Contents', 'MacOS'), { recursive: true });
   fs.mkdirSync(path.join(appPath, 'Contents', 'Resources'), { recursive: true });
   fs.writeFileSync(path.join(appPath, 'Contents', 'MacOS', 'AGI Stack'), Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]));
   if (withHost) {
     fs.writeFileSync(path.join(appPath, 'Contents', 'Resources', 'agistack-host'), Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]));
+  }
+  if (withPluginHost) {
+    fs.writeFileSync(path.join(appPath, 'Contents', 'Resources', 'agistack-plugin-host'), Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]));
   }
   if (withCodeResources) {
     fs.mkdirSync(path.join(appPath, 'Contents', '_CodeSignature'), { recursive: true });
@@ -238,30 +241,45 @@ test('verifyMacOsArtifacts enforces Developer ID, Hardened Runtime, Timestamp, G
   assert.equal(unnotarized.osSecurityPolicy.ready, false);
   assert.ok(unnotarized.errors.some((e) => /Gatekeeper/i.test(e)));
   assert.ok(unnotarized.errors.some((e) => /stapler/i.test(e)));
+  // Fails closed if embedded agistack-plugin-host is missing in macOS bundle.
+  const missingPluginHostApp = createFakeMacApp(makeTempDir(t), { withPluginHost: false });
+  const missingPluginHost = verifyMacOsArtifacts({
+    appPath: missingPluginHostApp,
+    osSigned: true,
+    requireOsTrust: true,
+    execFn: makeExec(),
+  });
+  assert.equal(missingPluginHost.ok, false);
+  assert.equal(missingPluginHost.artifactIntegrity.targets[0].pluginHostBinarySigned, false);
+  assert.ok(missingPluginHost.errors.some((e) => /agistack-plugin-host/.test(e)));
 });
 
 test('verifyWindowsArtifacts validates PE headers, Authenticode status, publisher matching, and unsigned blockers', (t) => {
   const work = makeTempDir(t);
   const exePath = path.join(work, 'AGI Stack.exe');
   const hostPath = path.join(work, 'agistack-host.exe');
+  const pluginHostPath = path.join(work, 'agistack-plugin-host.exe');
   const installerPath = path.join(work, 'AGI-Stack-Setup-0.2.0-beta.1-x64.exe');
-  for (const p of [exePath, hostPath, installerPath]) fs.writeFileSync(p, Buffer.from('MZ\x90\x00fakepe'));
+  for (const p of [exePath, hostPath, pluginHostPath, installerPath]) fs.writeFileSync(p, Buffer.from('MZ\x90\x00fakepe'));
 
   const unsignedRes = verifyWindowsArtifacts({
     exePath,
     hostPath,
+    pluginHostPath,
     installerPath,
     osSigned: false,
     requireOsTrust: false,
   });
   assert.equal(unsignedRes.ok, true);
   assert.equal(unsignedRes.artifactIntegrity.passed, true);
+  assert.equal(unsignedRes.artifactIntegrity.files.length, 4);
   assert.equal(unsignedRes.osSecurityPolicy.ready, false);
   assert.deepEqual(unsignedRes.osSecurityPolicy.blockers, [...WINDOWS_OS_SIGNING_BLOCKERS]);
 
   const signedPass = verifyWindowsArtifacts({
     exePath,
     hostPath,
+    pluginHostPath,
     installerPath,
     osSigned: true,
     requireOsTrust: true,
@@ -282,8 +300,23 @@ test('verifyWindowsArtifacts validates PE headers, Authenticode status, publishe
   assert.equal(signedPass.osSecurityPolicy.ready, true);
   assert.deepEqual(signedPass.osSecurityPolicy.blockers, []);
 
+  // Fails closed if plugin-host-exe is missing or not a valid PE binary.
+  const badPluginHost = path.join(work, 'bad-plugin-host.exe');
+  fs.writeFileSync(badPluginHost, Buffer.from('NOTPE'));
+  const badPe = verifyWindowsArtifacts({
+    exePath,
+    hostPath,
+    pluginHostPath: badPluginHost,
+    installerPath,
+    osSigned: false,
+    requireOsTrust: false,
+  });
+  assert.equal(badPe.ok, false);
+  assert.ok(badPe.errors.some((e) => /plugin-host-exe.*valid PE/i.test(e)));
+
   const wrongPublisher = verifyWindowsArtifacts({
     exePath,
+    pluginHostPath,
     osSigned: true,
     requireOsTrust: true,
     windowsPublisherName: 'AGI Stack Inc.',
@@ -294,23 +327,45 @@ test('verifyWindowsArtifacts validates PE headers, Authenticode status, publishe
     }),
   });
   assert.equal(wrongPublisher.ok, false);
-  assert.ok(wrongPublisher.errors.some((e) => /does not match publisher/i.test(e)));
+  assert.ok(wrongPublisher.errors.some((e) => /plugin-host-exe.*does not match publisher/i.test(e)));
 });
 
 test('verifyLinuxArtifacts and CLI verify subcommand work end-to-end and write markdown summary', (t) => {
   const work = makeTempDir(t);
   const appImage = path.join(work, 'AGI-Stack-0.2.0-beta.1-linux-x64.AppImage');
+  const hostBin = path.join(work, 'agistack-host');
+  const pluginHostBin = path.join(work, 'agistack-plugin-host');
   const summaryFile = path.join(work, 'summary.md');
-  fs.writeFileSync(appImage, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]), { mode: 0o755 });
+  for (const p of [appImage, hostBin, pluginHostBin]) {
+    fs.writeFileSync(p, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]), { mode: 0o755 });
+  }
 
   const out = execFileSync(
     process.execPath,
-    [CLI_PATH, 'verify', '--platform', 'linux', '--arch', 'x64', '--appimage-path', appImage, '--os-signed', 'false', '--summary-file', summaryFile],
+    [
+      CLI_PATH,
+      'verify',
+      '--platform',
+      'linux',
+      '--arch',
+      'x64',
+      '--appimage-path',
+      appImage,
+      '--host-path',
+      hostBin,
+      '--plugin-host-path',
+      pluginHostBin,
+      '--os-signed',
+      'false',
+      '--summary-file',
+      summaryFile,
+    ],
     { encoding: 'utf8' },
   );
   const parsed = JSON.parse(out);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.artifactIntegrity.elfValid, true);
+  assert.equal(parsed.artifactIntegrity.embeddedBinaries.length, 2);
   assert.equal(parsed.osSecurityPolicy.ready, true);
 
   const summary = fs.readFileSync(summaryFile, 'utf8');
@@ -318,10 +373,18 @@ test('verifyLinuxArtifacts and CLI verify subcommand work end-to-end and write m
   assert.match(summary, /Update Manifest Trust/);
   assert.equal(formatMarkdownSummary(parsed, 'x64'), summary);
 
-  // Rejects non-ELF binary.
+  // Rejects non-ELF binary or missing embedded agistack-plugin-host.
   const badImg = path.join(work, 'bad.AppImage');
   fs.writeFileSync(badImg, Buffer.from('not-an-elf'), { mode: 0o755 });
   const bad = verifyLinuxArtifacts({ appImagePath: badImg });
   assert.equal(bad.ok, false);
   assert.ok(bad.errors.some((e) => /valid ELF/i.test(e)));
+
+  const missingLinuxPluginHost = verifyLinuxArtifacts({
+    appImagePath: appImage,
+    hostPath: hostBin,
+    pluginHostPath: path.join(work, 'missing-plugin-host'),
+  });
+  assert.equal(missingLinuxPluginHost.ok, false);
+  assert.ok(missingLinuxPluginHost.errors.some((e) => /agistack-plugin-host/.test(e)));
 });
