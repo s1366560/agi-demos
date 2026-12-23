@@ -3,8 +3,8 @@
 // Updates agistack-plugin.toml, backend/Cargo.toml, ui/package.json, Cargo.lock,
 // optional consumer dependency version_range overrides, removes consumed changesets,
 // and writes market/release-plan.json with full rollback on any I/O failure.
-import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isPrerelease, satisfiesRange } from './semver.mjs';
 import { computePlanSha256 } from './version-planner.mjs';
@@ -156,8 +156,40 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
     if (nextLock !== prevLock) writes.set(lockRel, nextLock);
   }
 
+  const changesetsDir = '.changesets';
+  const expectedChangesetFiles = new Set();
   for (const cs of plan.consumed_changesets ?? []) {
-    if (existsSync(path.join(repoRoot, cs.file))) deletes.add(cs.file);
+    if (typeof cs?.file !== 'string' || typeof cs?.sha256 !== 'string') {
+      throw new Error('Stale or malformed plan: consumed_changesets entry missing file or sha256');
+    }
+    const abs = path.resolve(repoRoot, cs.file);
+    const csRoot = path.resolve(repoRoot, changesetsDir);
+    if (!abs.startsWith(`${csRoot}${path.sep}`)) {
+      throw new Error(`Refusing to delete changeset path outside ${changesetsDir}: '${cs.file}'`);
+    }
+    if (!existsSync(abs)) {
+      throw new Error(`Stale plan: consumed changeset '${cs.file}' is missing from workspace`);
+    }
+    const actualSha = createHash('sha256').update(readFileSync(abs, 'utf8')).digest('hex');
+    if (actualSha !== cs.sha256) {
+      throw new Error(
+        `Stale plan: consumed changeset '${cs.file}' was modified since plan generation (sha256 mismatch)`,
+      );
+    }
+    expectedChangesetFiles.add(cs.file);
+    deletes.add(cs.file);
+  }
+
+  const csDirAbs = path.join(repoRoot, changesetsDir);
+  if (existsSync(csDirAbs)) {
+    const onDisk = readdirSync(csDirAbs, { withFileTypes: true })
+      .filter((d) => d.isFile() && d.name.endsWith('.json'))
+      .map((d) => `${changesetsDir}/${d.name}`)
+      .sort();
+    const unconsumed = onDisk.filter((rel) => !expectedChangesetFiles.has(rel));
+    if (unconsumed.length > 0) {
+      throw new Error(`Stale plan: unconsumed changeset(s) present on disk: ${unconsumed.join(', ')}`);
+    }
   }
 
   const planDoc = {

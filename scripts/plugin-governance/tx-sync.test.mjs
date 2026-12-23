@@ -220,3 +220,53 @@ test('verifyReleasePlan performs post-transaction validation without re-allocati
   assert.equal(tamperRes.valid, false);
   assert.equal(tamperRes.status, 'PLAN_TAMPERED');
 });
+
+test('applyReleasePlanTransaction rejects stale plans if consumed changesets were modified, removed, or joined by new changesets', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6' });
+  const baseline = fx.buildBaseline();
+  fx.write('plugins/agistack.agent-runtime/backend/src/lib.rs', 'pub fn run_agent() -> u32 { 77 }\n');
+  fx.writeChangeset('req.json', {
+    schema_version: 1,
+    id: 'req',
+    summary: 'Patch agent',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+
+  const { inventory, plan } = planWorkspace(fx.root, baseline);
+  assert.equal(plan.status, 'READY');
+  const origManifest = readFileSync(path.join(fx.root, 'plugins/agistack.agent-runtime/agistack-plugin.toml'), 'utf8');
+
+  // 1) Mutating the planned changeset from patch -> major MUST reject the transaction without writing or deleting
+  fx.writeChangeset('req.json', {
+    schema_version: 1,
+    id: 'req',
+    summary: 'Major breaking change',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'major' }],
+  });
+  assert.throws(
+    () => applyReleasePlanTransaction({ repoRoot: fx.root, plan, inventory }),
+    /sha256|modified|stale/i,
+  );
+  assert.equal(existsSync(path.join(fx.root, '.changesets/req.json')), true);
+  assert.equal(existsSync(path.join(fx.root, 'market/release-plan.json')), false);
+  assert.equal(readFileSync(path.join(fx.root, 'plugins/agistack.agent-runtime/agistack-plugin.toml'), 'utf8'), origManifest);
+
+  // 2) Restoring req.json but adding an extra unconsumed changeset MUST also reject
+  fx.writeChangeset('req.json', {
+    schema_version: 1,
+    id: 'req',
+    summary: 'Patch agent',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+  fx.writeChangeset('extra.json', {
+    schema_version: 1,
+    id: 'extra',
+    summary: 'Unplanned bot bump',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'minor' }],
+  });
+  assert.throws(
+    () => applyReleasePlanTransaction({ repoRoot: fx.root, plan, inventory }),
+    /unconsumed|stale/i,
+  );
+  assert.equal(existsSync(path.join(fx.root, 'market/release-plan.json')), false);
+});
