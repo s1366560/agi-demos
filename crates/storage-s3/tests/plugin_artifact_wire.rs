@@ -1,0 +1,544 @@
+//! Wire-level and validation tests for [`S3PluginArtifactStore`] and bounded S3 retry config.
+//!
+//! Captures the AWS SDK's real HTTP traffic over a disposable loopback TCP socket to verify:
+//! - `S3Config` bounded retry (`max_retry_attempts`) and `operation_attempt_timeout_ms` validation
+//!   and real transient-503 recovery vs single-attempt fail-fast.
+//! - Conditional `PUT` with `If-None-Match: *`, `412` read-back byte/digest confirmation,
+//!   tampered `412` conflict rejection, `409` non-overwrite, `get_verified` SHA-256 tamper
+//!   rejection, `NoSuchBucket` fail-closed handling, size caps, listing, and deletion.
+
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use agistack_storage_s3::{
+    plugin_artifact_store::{
+        PutPluginArtifact, S3PluginArtifactStore, MAX_PLUGIN_ARTIFACT_BYTES,
+        PLUGIN_ARTIFACT_NAMESPACE,
+    },
+    S3Config, S3ObjectStore, DEFAULT_MAX_RETRY_ATTEMPTS, DEFAULT_OPERATION_ATTEMPT_TIMEOUT_MS,
+};
+use sha2::{Digest, Sha256};
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+struct RecordedRequest {
+    method: String,
+    target: String,
+    if_none_match: Option<String>,
+    content_type: Option<String>,
+    body: Vec<u8>,
+}
+
+struct ScriptedResponse {
+    status: &'static str,
+    content_type: &'static str,
+    body: Vec<u8>,
+    content_length_override: Option<usize>,
+}
+
+impl ScriptedResponse {
+    fn ok(body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status: "200 OK",
+            content_type: "application/octet-stream",
+            body: body.into(),
+            content_length_override: None,
+        }
+    }
+
+    fn xml(status: &'static str, xml: &'static str) -> Self {
+        Self {
+            status,
+            content_type: "application/xml",
+            body: xml.as_bytes().to_vec(),
+            content_length_override: None,
+        }
+    }
+}
+
+fn spawn_scripted_s3(
+    responses: Vec<ScriptedResponse>,
+) -> (
+    String,
+    Arc<AtomicUsize>,
+    thread::JoinHandle<Vec<RecordedRequest>>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback s3");
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_bg = Arc::clone(&hits);
+
+    let handle = thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let mut recorded = Vec::with_capacity(responses.len());
+        for resp in responses {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!(
+                        "scripted S3 accept failed after {} reqs: {e}",
+                        recorded.len()
+                    ),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut parts = request_line.split_whitespace();
+            let method = parts.next().unwrap().to_string();
+            let target = parts.next().unwrap().to_string();
+
+            let mut content_length = 0usize;
+            let mut if_none_match = None;
+            let mut content_type = None;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    let v = value.trim();
+                    if name.eq_ignore_ascii_case("Content-Length") {
+                        content_length = v.parse().unwrap_or(0);
+                    } else if name.eq_ignore_ascii_case("If-None-Match") {
+                        if_none_match = Some(v.to_string());
+                    } else if name.eq_ignore_ascii_case("Content-Type") {
+                        content_type = Some(v.to_string());
+                    } else if name.eq_ignore_ascii_case("Expect")
+                        && v.eq_ignore_ascii_case("100-continue")
+                    {
+                        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).unwrap();
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            recorded.push(RecordedRequest {
+                method,
+                target,
+                if_none_match,
+                content_type,
+                body,
+            });
+
+            let declared_len = resp.content_length_override.unwrap_or(resp.body.len());
+            write!(
+                stream,
+                "HTTP/1.1 {}\r\nContent-Length: {}\r\nContent-Type: {}\r\nConnection: close\r\n\r\n",
+                resp.status, declared_len, resp.content_type
+            )
+            .unwrap();
+            if !resp.body.is_empty() {
+                stream.write_all(&resp.body).unwrap();
+            }
+        }
+        recorded
+    });
+
+    (endpoint, hits, handle)
+}
+
+fn build_store(
+    endpoint: &str,
+    prefix: Option<&str>,
+    max_retry_attempts: u32,
+) -> S3PluginArtifactStore {
+    let mut cfg = S3Config::new("plugin-bucket", "us-east-1", "test-ak", "test-sk");
+    cfg.endpoint = Some(endpoint.to_string());
+    cfg.force_path_style = true;
+    cfg.max_retry_attempts = max_retry_attempts;
+    cfg.operation_timeout_ms = 10_000;
+    cfg.operation_attempt_timeout_ms = Some(5_000);
+    let client = cfg.build_sdk_client().expect("build sdk client");
+    S3PluginArtifactStore::new(S3ObjectStore::new(client, "plugin-bucket"), prefix)
+        .expect("build plugin artifact store")
+}
+
+#[test]
+fn s3_config_defaults_and_retry_timeout_validation() {
+    let mut cfg = S3Config::new("plugin-bucket", "us-east-1", "ak", "sk");
+    assert_eq!(cfg.max_retry_attempts, DEFAULT_MAX_RETRY_ATTEMPTS);
+    assert_eq!(DEFAULT_MAX_RETRY_ATTEMPTS, 3);
+    assert_eq!(cfg.operation_attempt_timeout_ms, None);
+    assert_eq!(
+        cfg.effective_operation_attempt_timeout_ms(),
+        DEFAULT_OPERATION_ATTEMPT_TIMEOUT_MS
+    );
+    assert!(cfg.validate().is_ok());
+
+    // Lowering operation_timeout_ms without setting attempt timeout remains valid
+    // (preserving operator backup_exec callers that only override operation_timeout_ms).
+    let mut short_cfg = S3Config::new("plugin-bucket", "us-east-1", "ak", "sk");
+    short_cfg.operation_timeout_ms = 1_000;
+    assert!(short_cfg.validate().is_ok());
+    assert_eq!(short_cfg.effective_operation_attempt_timeout_ms(), 500);
+
+    cfg.max_retry_attempts = 0;
+    assert!(cfg.validate().is_err());
+
+    cfg.max_retry_attempts = 6;
+    assert!(cfg.validate().is_err());
+
+    cfg.max_retry_attempts = 3;
+    cfg.operation_attempt_timeout_ms = Some(50);
+    assert!(cfg.validate().is_err());
+
+    cfg.operation_attempt_timeout_ms = Some(cfg.operation_timeout_ms + 1);
+    assert!(cfg.validate().is_err());
+
+    cfg.operation_attempt_timeout_ms = Some(cfg.operation_timeout_ms);
+    assert!(cfg.validate().is_ok());
+    assert_eq!(
+        cfg.effective_operation_attempt_timeout_ms(),
+        cfg.operation_timeout_ms
+    );
+}
+
+#[test]
+fn object_key_strictly_validates_lowercase_sha256_and_key_prefix() {
+    let cfg = S3Config::new("plugin-bucket", "us-east-1", "ak", "sk");
+    let client = cfg.build_sdk_client().unwrap();
+    let backend = S3ObjectStore::new(client, "plugin-bucket");
+
+    let store_no_prefix = S3PluginArtifactStore::new(backend.clone(), None).unwrap();
+    let store_prefixed =
+        S3PluginArtifactStore::new(backend.clone(), Some("tenant-a/prod")).unwrap();
+    assert_eq!(store_no_prefix.scope_prefix(), PLUGIN_ARTIFACT_NAMESPACE);
+    assert_eq!(
+        store_prefixed.scope_prefix(),
+        format!("tenant-a/prod/{PLUGIN_ARTIFACT_NAMESPACE}")
+    );
+    assert!(S3PluginArtifactStore::new(backend, Some("../escape")).is_err());
+
+    let valid = "a".repeat(64);
+    assert_eq!(
+        store_no_prefix.object_key(&valid).unwrap(),
+        format!("{PLUGIN_ARTIFACT_NAMESPACE}/{valid}.agipkg")
+    );
+    assert_eq!(
+        store_prefixed.object_key(&valid).unwrap(),
+        format!("tenant-a/prod/{PLUGIN_ARTIFACT_NAMESPACE}/{valid}.agipkg")
+    );
+
+    for bad in [
+        "",
+        "abc",
+        &"A".repeat(64),
+        &"g".repeat(64),
+        &"a".repeat(63),
+        &"a".repeat(65),
+        &format!("../{}", "a".repeat(61)),
+        &format!("a/{}", "a".repeat(62)),
+    ] {
+        assert!(
+            store_no_prefix.object_key(bad).is_err(),
+            "expected invalid digest rejection for {bad:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn put_once_sends_if_none_match_and_verifies_412_readback_and_rejects_conflicts() {
+    let payload = b"synthetic-signed-agipkg-archive-bytes-v1".to_vec();
+    let digest = sha256_hex(&payload);
+    let expected_target =
+        format!("/plugin-bucket/cluster-1/{PLUGIN_ARTIFACT_NAMESPACE}/{digest}.agipkg");
+
+    let (endpoint, _hits, server) = spawn_scripted_s3(vec![
+        // 1. Fresh conditional PUT -> 200 OK -> Created
+        ScriptedResponse::ok(Vec::new()),
+        // 2. Duplicate conditional PUT -> 412 -> GET returns identical bytes -> Identical
+        ScriptedResponse::xml(
+            "412 Precondition Failed",
+            "<Error><Code>PreconditionFailed</Code></Error>",
+        ),
+        ScriptedResponse::ok(payload.clone()),
+        // 3. Duplicate conditional PUT -> 412 -> GET returns tampered bytes -> conflict error
+        ScriptedResponse::xml(
+            "412 Precondition Failed",
+            "<Error><Code>PreconditionFailed</Code></Error>",
+        ),
+        ScriptedResponse::ok(b"tampered-bytes-different-length".to_vec()),
+        // 4. Duplicate conditional PUT -> 412 -> GET returns 404 NoSuchKey -> conflict error
+        ScriptedResponse::xml(
+            "412 Precondition Failed",
+            "<Error><Code>PreconditionFailed</Code></Error>",
+        ),
+        ScriptedResponse::xml("404 Not Found", "<Error><Code>NoSuchKey</Code></Error>"),
+        // 5. Conditional PUT -> 409 Conflict -> fail closed without overwrite
+        ScriptedResponse::xml(
+            "409 Conflict",
+            "<Error><Code>ConditionalRequestConflict</Code></Error>",
+        ),
+    ]);
+
+    let store = build_store(&endpoint, Some("cluster-1"), 1);
+
+    let created = store.put_once(&payload).await.expect("fresh put");
+    assert_eq!(created.outcome, PutPluginArtifact::Created);
+    assert_eq!(created.archive_sha256, digest);
+    assert_eq!(created.byte_len, payload.len() as u64);
+    assert_eq!(
+        created.object_key,
+        format!("cluster-1/{PLUGIN_ARTIFACT_NAMESPACE}/{digest}.agipkg")
+    );
+
+    let identical = store
+        .put_once_expected(&digest, &payload)
+        .await
+        .expect("idempotent 412");
+    assert_eq!(identical.outcome, PutPluginArtifact::Identical);
+
+    let conflict_err = store
+        .put_once(&payload)
+        .await
+        .expect_err("tampered 412 must fail");
+    assert!(
+        conflict_err
+            .to_string()
+            .contains("immutable plugin artifact conflict"),
+        "unexpected error: {conflict_err}"
+    );
+
+    let vanished_err = store
+        .put_once(&payload)
+        .await
+        .expect_err("412 followed by 404 must fail");
+    assert!(
+        vanished_err
+            .to_string()
+            .contains("immutable plugin artifact conflict"),
+        "unexpected error: {vanished_err}"
+    );
+
+    let err_409 = store
+        .put_once(&payload)
+        .await
+        .expect_err("409 must fail closed");
+    assert!(
+        err_409
+            .to_string()
+            .contains("conditional plugin artifact write unavailable"),
+        "unexpected error: {err_409}"
+    );
+
+    let recorded = server.join().unwrap();
+    assert_eq!(recorded.len(), 8);
+    for (idx, req) in recorded.iter().enumerate() {
+        let path = req.target.split('?').next().unwrap();
+        assert_eq!(path, expected_target, "request #{idx} target mismatch");
+        if req.method == "PUT" {
+            assert_eq!(req.if_none_match.as_deref(), Some("*"));
+            assert_eq!(
+                req.content_type.as_deref(),
+                Some("application/octet-stream")
+            );
+            assert_eq!(req.body, payload);
+        } else {
+            assert_eq!(req.method, "GET");
+            assert!(req.if_none_match.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn put_once_rejects_empty_oversized_and_digest_mismatch_without_network_io() {
+    let (endpoint, hits, _server) = spawn_scripted_s3(vec![]);
+    let store = build_store(&endpoint, None, 1).with_max_bytes(16);
+
+    assert!(store.put_once(&[]).await.is_err());
+    assert!(store.put_once(&[0x42u8; 17]).await.is_err());
+    let wrong_digest = "0".repeat(64);
+    assert!(store
+        .put_once_expected(&wrong_digest, b"hello")
+        .await
+        .is_err());
+    assert_eq!(MAX_PLUGIN_ARTIFACT_BYTES, 64 * 1024 * 1024);
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn get_verified_checks_digest_bounds_not_found_and_no_such_bucket() {
+    let payload = b"verified-archive-payload".to_vec();
+    let digest = sha256_hex(&payload);
+
+    let (endpoint, _hits, server) = spawn_scripted_s3(vec![
+        // 1. Valid read
+        ScriptedResponse::ok(payload.clone()),
+        // 2. Tampered read -> digest mismatch
+        ScriptedResponse::ok(b"corrupted-archive-payload".to_vec()),
+        // 3. 404 NoSuchKey -> Ok(None)
+        ScriptedResponse::xml("404 Not Found", "<Error><Code>NoSuchKey</Code></Error>"),
+        // 4. 404 NoSuchBucket -> Err
+        ScriptedResponse::xml("404 Not Found", "<Error><Code>NoSuchBucket</Code></Error>"),
+        // 5. Oversized Content-Length -> Err
+        ScriptedResponse {
+            status: "200 OK",
+            content_type: "application/octet-stream",
+            body: Vec::new(),
+            content_length_override: Some(128),
+        },
+    ]);
+
+    let store = build_store(&endpoint, None, 1).with_max_bytes(64);
+
+    assert_eq!(store.get_verified(&digest).await.unwrap(), Some(payload));
+
+    let tamper_err = store
+        .get_verified(&digest)
+        .await
+        .expect_err("tampered payload must fail");
+    assert!(
+        tamper_err
+            .to_string()
+            .contains("plugin artifact digest mismatch"),
+        "unexpected error: {tamper_err}"
+    );
+
+    assert_eq!(store.get_verified(&digest).await.unwrap(), None);
+
+    let bucket_err = store
+        .get_verified(&digest)
+        .await
+        .expect_err("NoSuchBucket must not be treated as missing key");
+    assert!(
+        bucket_err.to_string().contains("NoSuchBucket"),
+        "unexpected error: {bucket_err}"
+    );
+
+    let size_err = store
+        .get_verified(&digest)
+        .await
+        .expect_err("oversized object must fail");
+    assert!(
+        size_err.to_string().contains("exceeds"),
+        "unexpected error: {size_err}"
+    );
+
+    let recorded = server.join().unwrap();
+    assert_eq!(recorded.len(), 5);
+}
+
+#[tokio::test]
+async fn exists_list_and_delete_unreferenced_enforce_strict_prefix() {
+    let d1 = "1".repeat(64);
+    let d2 = "2".repeat(64);
+    let list_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult>
+  <IsTruncated>false</IsTruncated>
+  <Contents><Key>p1/{PLUGIN_ARTIFACT_NAMESPACE}/{d2}.agipkg</Key></Contents>
+  <Contents><Key>p1/{PLUGIN_ARTIFACT_NAMESPACE}/{d1}.agipkg</Key></Contents>
+  <Contents><Key>p1/{PLUGIN_ARTIFACT_NAMESPACE}/stray.txt</Key></Contents>
+  <Contents><Key>p1/{PLUGIN_ARTIFACT_NAMESPACE}/nested/{d1}.agipkg</Key></Contents>
+  <Contents><Key>p1-other/{PLUGIN_ARTIFACT_NAMESPACE}/{d1}.agipkg</Key></Contents>
+</ListBucketResult>"#
+    );
+
+    let (endpoint, _hits, server) = spawn_scripted_s3(vec![
+        // 1. HEAD -> 200 OK
+        ScriptedResponse::ok(Vec::new()),
+        // 2. HEAD -> 404 NotFound (NoSuchKey)
+        ScriptedResponse::xml("404 Not Found", ""),
+        // 3. LIST
+        ScriptedResponse {
+            status: "200 OK",
+            content_type: "application/xml",
+            body: list_xml.into_bytes(),
+            content_length_override: None,
+        },
+        // 4. DELETE
+        ScriptedResponse {
+            status: "204 No Content",
+            content_type: "application/octet-stream",
+            body: Vec::new(),
+            content_length_override: None,
+        },
+    ]);
+
+    let store = build_store(&endpoint, Some("p1"), 1);
+
+    assert!(store.exists(&d1).await.unwrap());
+    assert!(!store.exists(&d2).await.unwrap());
+    assert_eq!(
+        store.list_archive_sha256s().await.unwrap(),
+        vec![d1.clone(), d2]
+    );
+    store.delete_unreferenced(&d1).await.unwrap();
+
+    let recorded = server.join().unwrap();
+    assert_eq!(recorded.len(), 4);
+    assert_eq!(recorded[0].method, "HEAD");
+    assert_eq!(recorded[1].method, "HEAD");
+    assert_eq!(recorded[2].method, "GET");
+    assert_eq!(recorded[3].method, "DELETE");
+    assert_eq!(
+        recorded[3].target.split('?').next().unwrap(),
+        format!("/plugin-bucket/p1/{PLUGIN_ARTIFACT_NAMESPACE}/{d1}.agipkg")
+    );
+}
+
+#[tokio::test]
+async fn s3_config_bounded_retry_recovers_transient_503_and_respects_single_attempt() {
+    let payload = b"retry-recovered-plugin-archive".to_vec();
+    let digest = sha256_hex(&payload);
+
+    // Default max_retry_attempts = 3 recovers after 2 transient 503s.
+    let (ep_retry, hits_retry, srv_retry) = spawn_scripted_s3(vec![
+        ScriptedResponse::xml(
+            "503 Service Unavailable",
+            "<Error><Code>SlowDown</Code><Message>try again</Message></Error>",
+        ),
+        ScriptedResponse::xml(
+            "503 Service Unavailable",
+            "<Error><Code>ServiceUnavailable</Code><Message>try again</Message></Error>",
+        ),
+        ScriptedResponse::ok(payload.clone()),
+    ]);
+    let store_retry = build_store(&ep_retry, None, DEFAULT_MAX_RETRY_ATTEMPTS);
+    let got = store_retry
+        .get_verified(&digest)
+        .await
+        .expect("should recover on 3rd attempt");
+    assert_eq!(got, Some(payload));
+    assert_eq!(hits_retry.load(Ordering::SeqCst), 3);
+    srv_retry.join().unwrap();
+
+    // max_retry_attempts = 1 fails immediately on the first 503 without retrying.
+    let (ep_once, hits_once, srv_once) = spawn_scripted_s3(vec![ScriptedResponse::xml(
+        "503 Service Unavailable",
+        "<Error><Code>ServiceUnavailable</Code><Message>down</Message></Error>",
+    )]);
+    let store_once = build_store(&ep_once, None, 1);
+    let err = store_once
+        .get_verified(&digest)
+        .await
+        .expect_err("single-attempt config must not retry");
+    assert!(err.to_string().contains("503"), "unexpected error: {err}");
+    assert_eq!(hits_once.load(Ordering::SeqCst), 1);
+    srv_once.join().unwrap();
+}

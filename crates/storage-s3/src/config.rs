@@ -8,6 +8,7 @@ use agistack_core::ports::{CoreError, CoreResult};
 use aws_credential_types::Credentials;
 use aws_sdk_s3::config::{BehaviorVersion, Region};
 use aws_sdk_s3::Client;
+use aws_smithy_types::retry::RetryConfig;
 use aws_smithy_types::timeout::TimeoutConfig;
 use url::{Host, Url};
 
@@ -16,6 +17,9 @@ pub const MAX_KEY_PREFIX_LEN: usize = 256;
 pub const MAX_KEY_PREFIX_SEGMENTS: usize = 8;
 pub const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 5_000;
 pub const DEFAULT_OPERATION_TIMEOUT_MS: u64 = 30_000;
+pub const DEFAULT_OPERATION_ATTEMPT_TIMEOUT_MS: u64 = 15_000;
+pub const DEFAULT_MAX_RETRY_ATTEMPTS: u32 = 3;
+pub const MAX_ALLOWED_RETRY_ATTEMPTS: u32 = 5;
 const AWS_IPV6_IMDS: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
 
 /// Operator-supplied configuration for connecting to an S3 / MinIO bucket.
@@ -32,6 +36,8 @@ pub struct S3Config {
     pub ensure_bucket: bool,
     pub connect_timeout_ms: u64,
     pub operation_timeout_ms: u64,
+    pub operation_attempt_timeout_ms: Option<u64>,
+    pub max_retry_attempts: u32,
 }
 
 impl fmt::Debug for S3Config {
@@ -51,6 +57,11 @@ impl fmt::Debug for S3Config {
             .field("ensure_bucket", &self.ensure_bucket)
             .field("connect_timeout_ms", &self.connect_timeout_ms)
             .field("operation_timeout_ms", &self.operation_timeout_ms)
+            .field(
+                "operation_attempt_timeout_ms",
+                &self.operation_attempt_timeout_ms,
+            )
+            .field("max_retry_attempts", &self.max_retry_attempts)
             .finish()
     }
 }
@@ -74,6 +85,23 @@ impl S3Config {
             ensure_bucket: false,
             connect_timeout_ms: DEFAULT_CONNECT_TIMEOUT_MS,
             operation_timeout_ms: DEFAULT_OPERATION_TIMEOUT_MS,
+            operation_attempt_timeout_ms: None,
+            max_retry_attempts: DEFAULT_MAX_RETRY_ATTEMPTS,
+        }
+    }
+
+    /// Resolve the effective per-attempt timeout in milliseconds, staying strictly within
+    /// `operation_timeout_ms` so callers that only customize `operation_timeout_ms` remain valid.
+    pub fn effective_operation_attempt_timeout_ms(&self) -> u64 {
+        if let Some(explicit) = self.operation_attempt_timeout_ms {
+            return explicit;
+        }
+        if self.max_retry_attempts <= 1 {
+            self.operation_timeout_ms
+        } else {
+            (self.operation_timeout_ms / 2)
+                .max(100)
+                .min(self.operation_timeout_ms)
         }
     }
 
@@ -103,6 +131,19 @@ impl S3Config {
                 "S3 timeouts must be at least 100ms".into(),
             ));
         }
+        if self.max_retry_attempts == 0 || self.max_retry_attempts > MAX_ALLOWED_RETRY_ATTEMPTS {
+            return Err(CoreError::Storage(format!(
+                "S3 max_retry_attempts must be in 1..={MAX_ALLOWED_RETRY_ATTEMPTS}"
+            )));
+        }
+        if let Some(attempt_ms) = self.operation_attempt_timeout_ms {
+            if attempt_ms < 100 || attempt_ms > self.operation_timeout_ms {
+                return Err(CoreError::Storage(
+                    "S3 operation_attempt_timeout_ms must be between 100ms and operation_timeout_ms"
+                        .into(),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -118,12 +159,17 @@ impl S3Config {
         let timeout_cfg = TimeoutConfig::builder()
             .connect_timeout(Duration::from_millis(self.connect_timeout_ms))
             .operation_timeout(Duration::from_millis(self.operation_timeout_ms))
+            .operation_attempt_timeout(Duration::from_millis(
+                self.effective_operation_attempt_timeout_ms(),
+            ))
             .build();
+        let retry_cfg = RetryConfig::standard().with_max_attempts(self.max_retry_attempts);
         let mut builder = aws_sdk_s3::config::Builder::new()
             .behavior_version(BehaviorVersion::latest())
             .region(Region::new(self.region.clone()))
             .credentials_provider(creds)
             .timeout_config(timeout_cfg)
+            .retry_config(retry_cfg)
             .force_path_style(self.force_path_style);
         if let Some(ref ep) = self.endpoint {
             let normalized = validate_endpoint_url(ep)?;
