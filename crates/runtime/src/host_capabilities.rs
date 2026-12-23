@@ -698,6 +698,11 @@ fn next_bound(base: &ParsedSemVer, precision: u8) -> ParsedSemVer {
     }
 }
 
+fn below_next_bound(ver: &ParsedSemVer, base: &ParsedSemVer, precision: u8) -> bool {
+    let nb = next_bound(base, precision);
+    (ver.major, ver.minor, ver.patch) < (nb.major, nb.minor, nb.patch)
+}
+
 fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), String> {
     if matches!(comp, "*" | "x" | "X") {
         return Ok((true, false));
@@ -709,7 +714,7 @@ fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), St
     if let Some(rest) = comp.strip_prefix("<=") {
         let (base, prec) = ParsedSemVer::parse_partial(rest)?;
         let ok = if prec < 3 {
-            ver < &next_bound(&base, prec)
+            below_next_bound(ver, &base, prec)
         } else {
             ver <= &base
         };
@@ -730,30 +735,30 @@ fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), St
     }
     if let Some(rest) = comp.strip_prefix('^') {
         let (base, prec) = ParsedSemVer::parse_partial(rest)?;
-        let upper = if base.major > 0 || prec == 1 {
-            next_bound(&base, 1)
+        let upper_prec = if base.major > 0 || prec == 1 {
+            1
         } else if base.minor > 0 || prec == 2 {
-            next_bound(&base, 2)
+            2
         } else {
-            next_bound(&base, 3)
+            3
         };
         return Ok((
-            ver >= &base && ver < &upper,
+            ver >= &base && below_next_bound(ver, &base, upper_prec),
             same_core_prerelease(ver, &base),
         ));
     }
     if let Some(rest) = comp.strip_prefix('~') {
         let (base, prec) = ParsedSemVer::parse_partial(rest)?;
-        let upper = next_bound(&base, if prec == 1 { 1 } else { 2 });
+        let upper_prec = if prec == 1 { 1 } else { 2 };
         return Ok((
-            ver >= &base && ver < &upper,
+            ver >= &base && below_next_bound(ver, &base, upper_prec),
             same_core_prerelease(ver, &base),
         ));
     }
     let rest = comp.strip_prefix('=').unwrap_or(comp);
     let (base, prec) = ParsedSemVer::parse_partial(rest)?;
     let ok = if prec < 3 {
-        ver >= &base && ver < &next_bound(&base, prec)
+        ver >= &base && below_next_bound(ver, &base, prec)
     } else {
         ver == &base
     };
