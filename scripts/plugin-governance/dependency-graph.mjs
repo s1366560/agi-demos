@@ -33,9 +33,17 @@ const PACKAGER_FILES = [
   'crates/plugins/src/agipkg/mod.rs',
   'crates/plugins/src/agipkg/codec.rs',
   'crates/plugins/src/program.rs',
+  'crates/plugins/src/manifest.rs',
+  'crates/plugin-abi/src/manifest.rs',
+  'crates/plugin-abi/src/scope.rs',
   'apps/host/src/plugin_cli.rs',
   'apps/host/src/plugin_cli/project.rs',
+  'apps/host/src/plugin_cli/project/check.rs',
   'apps/host/src/plugin_cli/project/toolchain.rs',
+];
+const PACKAGER_DIRS = [
+  'crates/plugin-abi/src/manifest',
+  'crates/plugins/src/manifest',
 ];
 const CURATED_FILES = [
   'crates/plugins/src/builtin_catalog.rs',
@@ -368,7 +376,7 @@ export function resolvePluginGraph(repoRoot, inventory) {
       })
       : [];
     const depFiles = [];
-    for (const dir of [...workspaceCrateDirs, ...uiContractDirs, ...uiBundlerDirs, ...extraDirs]) {
+    for (const dir of [...workspaceCrateDirs, ...uiContractDirs, ...uiBundlerDirs, ...extraDirs, ...PACKAGER_DIRS]) {
       walkFiles(root, dir, depFiles, (p) => !isTestOnlyFile(p));
     }
     for (const rel of [...PACKAGER_FILES, ...watchedExactFiles]) {
@@ -475,7 +483,10 @@ export function affectedPluginsForFiles(graph, changedFiles) {
       for (const extra of node.extraDirs) {
         if (matchesPrefixOrFile(file, extra)) add(node.id, `curated_input:${extra}`);
       }
-      if (node.watchedExactFiles.includes(file)) {
+      if (
+        node.watchedExactFiles.includes(file)
+        || PACKAGER_DIRS.some((d) => matchesPrefixOrFile(file, d))
+      ) {
         add(node.id, `global_input:${file}`);
       }
       if (file === 'Cargo.lock' && node.lockSubgraph.length > 0) {

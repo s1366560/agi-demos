@@ -130,12 +130,19 @@ test('CLI inventory and deps commands work read-only against the real repository
   assert.equal(invOut.curated_count, 4);
   assert.equal(invOut.toolchain.rustChannel, '1.100.1');
 
-  const depsOut = JSON.parse(runCli([
+  const depsSdkOut = JSON.parse(runCli([
+    'deps', '--root', REPO_ROOT, '--changed-files', 'crates/plugin-sdk/src/lib.rs', '--json',
+  ]));
+  assert.equal(depsSdkOut.affected_count, 22);
+  assert.ok(depsSdkOut.affected['agistack.agent-runtime']);
+  assert.equal(depsSdkOut.affected['agistack.browser'], undefined);
+
+  const depsManifestOut = JSON.parse(runCli([
     'deps', '--root', REPO_ROOT, '--changed-files', 'crates/plugin-abi/src/manifest.rs', '--json',
   ]));
-  assert.equal(depsOut.affected_count, 22);
-  assert.ok(depsOut.affected['agistack.agent-runtime']);
-  assert.equal(depsOut.affected['agistack.browser'], undefined);
+  assert.equal(depsManifestOut.affected_count, 28);
+  assert.ok(depsManifestOut.affected['agistack.browser']);
+  assert.ok(depsManifestOut.affected['agistack.lsp']);
 });
 
 test('CLI precheck and plan succeed on clean dev PR and exit non-zero on real signer/corruption blockers', (t) => {
