@@ -239,6 +239,9 @@ impl ExternalResourceStore for PgExternalResourceStore {
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13) \
              ON CONFLICT (provider_id, external_sandbox_id) DO UPDATE SET \
                tenant_id = COALESCE(EXCLUDED.tenant_id, external_sandbox_instances.tenant_id), \
+               user_id = COALESCE(EXCLUDED.user_id, external_sandbox_instances.user_id), \
+               session_id = COALESCE(EXCLUDED.session_id, external_sandbox_instances.session_id), \
+               template_id = CASE WHEN EXCLUDED.template_id <> '' THEN EXCLUDED.template_id ELSE external_sandbox_instances.template_id END, \
                state = EXCLUDED.state, \
                attribution_status = EXCLUDED.attribution_status, \
                vcpu_millis = COALESCE(EXCLUDED.vcpu_millis, external_sandbox_instances.vcpu_millis), \

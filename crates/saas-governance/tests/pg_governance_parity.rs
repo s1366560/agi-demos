@@ -5,10 +5,15 @@
 //! 3. Transactional `record_usage` and `reserve` replay validation rejects cross-tenant or
 //!    mismatched-parameter idempotency reuse without committing or leaking another tenant's data.
 
-use agistack_admin_contracts::{PlatformRoleDto, QuotaDimension, TenantQuotaLimitsDto};
+use agistack_admin_contracts::{
+    ExternalProviderKind, PlatformRoleDto, QuotaDimension, SandboxAttributionStatus,
+    TenantQuotaLimitsDto,
+};
 use agistack_saas_governance::{
-    now_ms, GovernanceError, PgPlatformAuthStore, PgQuotaLedger, PlatformAuthStore, QuotaLedger,
-    RecordUsageInput, ReserveOutcome, ReserveQuotaInput,
+    default_capabilities_for_kind, default_limitations_note, now_ms, ExternalResourceStore,
+    GovernanceError, PgExternalResourceStore, PgPlatformAuthStore, PgQuotaLedger,
+    PlatformAuthStore, QuotaLedger, RecordUsageInput, ReserveOutcome, ReserveQuotaInput,
+    UpsertProviderInput, UpsertSandboxInstanceInput,
 };
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
@@ -403,6 +408,204 @@ async fn pg_role_revocation_attachment_metering_and_replay_consistency() {
         regranted.platform_role,
         Some(PlatformRoleDto::PlatformAuditor)
     );
+
+    // 6. Verify PgExternalResourceStore::upsert_instance persists newly supplied user_id/session_id
+    //    and preserves existing ownership when omitted by subsequent heartbeats.
+    let ext = PgExternalResourceStore::new(pool.clone());
+    ext.upsert_provider(UpsertProviderInput {
+        provider_id: "cube-pg-parity".into(),
+        kind: ExternalProviderKind::CubeSandbox,
+        display_name: "Cube PG Parity".into(),
+        endpoint_url: "https://cube-pg.internal:3000".into(),
+        domain: None,
+        secret_record_key: None,
+        operator_cr_ref: None,
+        enabled: true,
+        capabilities: default_capabilities_for_kind(ExternalProviderKind::CubeSandbox),
+        limitations_note: default_limitations_note(ExternalProviderKind::CubeSandbox).into(),
+    })
+    .await
+    .unwrap();
+
+    ext.upsert_instance(UpsertSandboxInstanceInput {
+        provider_id: "cube-pg-parity".into(),
+        external_sandbox_id: "sbx-pg-own-1".into(),
+        tenant_id: None,
+        user_id: None,
+        session_id: None,
+        template_id: "agistack-base".into(),
+        state: "running".into(),
+        attribution: SandboxAttributionStatus::Orphan,
+        vcpu_millis: Some(2000),
+        memory_mb: Some(2048),
+        encrypted_envd_token: None,
+        expires_at_ms: None,
+    })
+    .await
+    .unwrap();
+
+    let attributed = ext
+        .upsert_instance(UpsertSandboxInstanceInput {
+            provider_id: "cube-pg-parity".into(),
+            external_sandbox_id: "sbx-pg-own-1".into(),
+            tenant_id: Some("tenant-alpha".into()),
+            user_id: Some("usr-pg-1".into()),
+            session_id: Some("sess-pg-1".into()),
+            template_id: "agistack-base".into(),
+            state: "running".into(),
+            attribution: SandboxAttributionStatus::Attributed,
+            vcpu_millis: None,
+            memory_mb: None,
+            encrypted_envd_token: None,
+            expires_at_ms: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(attributed.tenant_id.as_deref(), Some("tenant-alpha"));
+    assert_eq!(attributed.user_id.as_deref(), Some("usr-pg-1"));
+    assert_eq!(attributed.session_id.as_deref(), Some("sess-pg-1"));
+
+    let listed_sbx = ext
+        .list_instances(Some("cube-pg-parity"), Some("tenant-alpha"))
+        .await
+        .unwrap();
+    assert_eq!(listed_sbx.len(), 1);
+    assert_eq!(listed_sbx[0].user_id.as_deref(), Some("usr-pg-1"));
+    assert_eq!(listed_sbx[0].session_id.as_deref(), Some("sess-pg-1"));
+
+    let heartbeat = ext
+        .upsert_instance(UpsertSandboxInstanceInput {
+            provider_id: "cube-pg-parity".into(),
+            external_sandbox_id: "sbx-pg-own-1".into(),
+            tenant_id: None,
+            user_id: None,
+            session_id: None,
+            template_id: String::new(),
+            state: "paused".into(),
+            attribution: SandboxAttributionStatus::Attributed,
+            vcpu_millis: None,
+            memory_mb: None,
+            encrypted_envd_token: None,
+            expires_at_ms: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(heartbeat.user_id.as_deref(), Some("usr-pg-1"));
+    assert_eq!(heartbeat.session_id.as_deref(), Some("sess-pg-1"));
+    assert_eq!(heartbeat.template_id, "agistack-base");
+
+    let reassigned = ext
+        .upsert_instance(UpsertSandboxInstanceInput {
+            provider_id: "cube-pg-parity".into(),
+            external_sandbox_id: "sbx-pg-own-1".into(),
+            tenant_id: Some("tenant-alpha".into()),
+            user_id: Some("usr-pg-2".into()),
+            session_id: Some("sess-pg-2".into()),
+            template_id: "agistack-base".into(),
+            state: "running".into(),
+            attribution: SandboxAttributionStatus::Attributed,
+            vcpu_millis: None,
+            memory_mb: None,
+            encrypted_envd_token: None,
+            expires_at_ms: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(reassigned.user_id.as_deref(), Some("usr-pg-2"));
+    assert_eq!(reassigned.session_id.as_deref(), Some("sess-pg-2"));
+
+    // 7. Verify rolling 30-day monthly_model_tokens counts in-window cutoff-hour events accurately
+    //    without dropping events inside [cutoff, cutoff_hour + 1h) or double-counting full buckets.
+    const HOUR_MS: i64 = 60 * 60 * 1000;
+    const THIRTY_DAYS_MS: i64 = 30 * 24 * HOUR_MS;
+    let base_hour: i64 = 1_750_000_000_000_i64.div_euclid(HOUR_MS) * HOUR_MS;
+    for (ev_id, idem, delta, ts) in [
+        (
+            "ev-cut-before",
+            "idem-cut-before",
+            1_111_i64,
+            base_hour + 15 * 60 * 1000,
+        ),
+        (
+            "ev-cut-after",
+            "idem-cut-after",
+            2_222_i64,
+            base_hour + 45 * 60 * 1000,
+        ),
+        (
+            "ev-next-hour",
+            "idem-next-hour",
+            4_000_i64,
+            base_hour + 75 * 60 * 1000,
+        ),
+    ] {
+        let bucket = ts.div_euclid(HOUR_MS) * HOUR_MS;
+        sqlx::query(
+            "INSERT INTO usage_ledger_events \
+             (event_id, tenant_id, dimension, delta, unit, resource_ref, idempotency_key, recorded_at_ms) \
+             VALUES ($1, 'tenant-beta', 'monthly_model_tokens', $2, 'tokens', $1, $3, $4)",
+        )
+        .bind(ev_id)
+        .bind(delta)
+        .bind(idem)
+        .bind(ts)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO usage_rollups_hourly (tenant_id, dimension, bucket_start_ms, total_delta, updated_at_ms) \
+             VALUES ('tenant-beta', 'monthly_model_tokens', $1, $2, $3) \
+             ON CONFLICT (tenant_id, dimension, bucket_start_ms) \
+             DO UPDATE SET total_delta = usage_rollups_hourly.total_delta + EXCLUDED.total_delta, updated_at_ms = EXCLUDED.updated_at_ms",
+        )
+        .bind(bucket)
+        .bind(delta)
+        .bind(ts)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let mid_hour_sum = ledger
+        .summarize_usage_at("tenant-beta", base_hour + THIRTY_DAYS_MS + 30 * 60 * 1000)
+        .await
+        .unwrap();
+    let mid_hour_toks = mid_hour_sum
+        .items
+        .iter()
+        .find(|i| i.dimension == QuotaDimension::MonthlyModelTokens)
+        .unwrap();
+    assert_eq!(
+        mid_hour_toks.used,
+        Some(6_222),
+        "mid-hour cutoff must include 2222 from [12:30, 13:00) + 4000 from 13:00 bucket and exclude 1111 from 12:15"
+    );
+
+    let exact_hour_sum = ledger
+        .summarize_usage_at("tenant-beta", base_hour + THIRTY_DAYS_MS)
+        .await
+        .unwrap();
+    let exact_hour_toks = exact_hour_sum
+        .items
+        .iter()
+        .find(|i| i.dimension == QuotaDimension::MonthlyModelTokens)
+        .unwrap();
+    assert_eq!(
+        exact_hour_toks.used,
+        Some(7_333),
+        "exact hour cutoff must count entire 12:00 + 13:00 buckets exactly once"
+    );
+
+    let next_hour_sum = ledger
+        .summarize_usage_at("tenant-beta", base_hour + THIRTY_DAYS_MS + HOUR_MS)
+        .await
+        .unwrap();
+    let next_hour_toks = next_hour_sum
+        .items
+        .iter()
+        .find(|i| i.dimension == QuotaDimension::MonthlyModelTokens)
+        .unwrap();
+    assert_eq!(next_hour_toks.used, Some(4_000));
 
     // Clean up temporary schema.
     sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))

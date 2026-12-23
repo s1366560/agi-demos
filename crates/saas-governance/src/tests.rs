@@ -652,3 +652,112 @@ async fn record_usage_rejects_conflicting_idempotent_replays_across_tenants_and_
         .unwrap();
     assert_eq!(beta_toks.used, Some(0));
 }
+
+#[test]
+fn rolling_30d_window_bounds_splits_partial_cutoff_hour_and_exact_hour() {
+    use crate::pg_quota::{rolling_30d_window_bounds, HOUR_MS, THIRTY_DAYS_MS};
+
+    // Exact hour boundary: no partial cutoff hour.
+    let exact_now = THIRTY_DAYS_MS + 12 * HOUR_MS;
+    assert_eq!(
+        rolling_30d_window_bounds(exact_now),
+        (12 * HOUR_MS, 12 * HOUR_MS)
+    );
+
+    // Mid-hour cutoff at 12:30: partial cutoff hour [12:30, 13:00), full buckets >= 13:00.
+    let mid_now = THIRTY_DAYS_MS + 12 * HOUR_MS + 30 * 60 * 1000;
+    assert_eq!(
+        rolling_30d_window_bounds(mid_now),
+        (12 * HOUR_MS + 30 * 60 * 1000, 13 * HOUR_MS)
+    );
+
+    // 1ms past hour boundary: partial cutoff hour [12:00:00.001, 13:00), full buckets >= 13:00.
+    let edge_now = THIRTY_DAYS_MS + 12 * HOUR_MS + 1;
+    assert_eq!(
+        rolling_30d_window_bounds(edge_now),
+        (12 * HOUR_MS + 1, 13 * HOUR_MS)
+    );
+}
+
+#[tokio::test]
+async fn external_instance_upsert_persists_newly_supplied_ownership_and_preserves_existing() {
+    let ext = InMemoryExternalResourceStore::new();
+    ext.upsert_provider(UpsertProviderInput {
+        provider_id: "cube-own".into(),
+        kind: ExternalProviderKind::CubeSandbox,
+        display_name: "Cube Ownership".into(),
+        endpoint_url: "https://cube-own.internal:3000".into(),
+        domain: None,
+        secret_record_key: None,
+        operator_cr_ref: None,
+        enabled: true,
+        capabilities: default_capabilities_for_kind(ExternalProviderKind::CubeSandbox),
+        limitations_note: default_limitations_note(ExternalProviderKind::CubeSandbox).into(),
+    })
+    .await
+    .unwrap();
+
+    // Initially recorded without ownership details.
+    ext.upsert_instance(UpsertSandboxInstanceInput {
+        provider_id: "cube-own".into(),
+        external_sandbox_id: "sbx-1".into(),
+        tenant_id: None,
+        user_id: None,
+        session_id: None,
+        template_id: "base".into(),
+        state: "running".into(),
+        attribution: SandboxAttributionStatus::Orphan,
+        vcpu_millis: Some(1000),
+        memory_mb: Some(1024),
+        encrypted_envd_token: None,
+        expires_at_ms: None,
+    })
+    .await
+    .unwrap();
+
+    // Subsequent upsert supplies tenant/user/session attribution.
+    let updated = ext
+        .upsert_instance(UpsertSandboxInstanceInput {
+            provider_id: "cube-own".into(),
+            external_sandbox_id: "sbx-1".into(),
+            tenant_id: Some("tenant-alpha".into()),
+            user_id: Some("usr-1".into()),
+            session_id: Some("sess-1".into()),
+            template_id: "base".into(),
+            state: "running".into(),
+            attribution: SandboxAttributionStatus::Attributed,
+            vcpu_millis: None,
+            memory_mb: None,
+            encrypted_envd_token: None,
+            expires_at_ms: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(updated.tenant_id.as_deref(), Some("tenant-alpha"));
+    assert_eq!(updated.user_id.as_deref(), Some("usr-1"));
+    assert_eq!(updated.session_id.as_deref(), Some("sess-1"));
+    assert_eq!(updated.vcpu_millis, Some(1000));
+    assert_eq!(updated.memory_mb, Some(1024));
+
+    // Heartbeat without ownership fields preserves recorded attribution.
+    let heartbeat = ext
+        .upsert_instance(UpsertSandboxInstanceInput {
+            provider_id: "cube-own".into(),
+            external_sandbox_id: "sbx-1".into(),
+            tenant_id: None,
+            user_id: None,
+            session_id: None,
+            template_id: String::new(),
+            state: "paused".into(),
+            attribution: SandboxAttributionStatus::Attributed,
+            vcpu_millis: None,
+            memory_mb: None,
+            encrypted_envd_token: None,
+            expires_at_ms: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(heartbeat.user_id.as_deref(), Some("usr-1"));
+    assert_eq!(heartbeat.session_id.as_deref(), Some("sess-1"));
+    assert_eq!(heartbeat.template_id, "base");
+}

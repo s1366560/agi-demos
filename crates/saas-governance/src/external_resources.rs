@@ -412,26 +412,39 @@ impl ExternalResourceStore for InMemoryExternalResourceStore {
         }
         let now = now_ms();
         let key = (input.provider_id.clone(), input.external_sandbox_id.clone());
-        let created_at_ms = g
-            .instances
-            .get(&key)
-            .map(|(i, _)| i.created_at_ms)
-            .unwrap_or(now);
-        let prev_token = g.instances.get(&key).and_then(|(_, t)| t.clone());
+        let prev = g.instances.get(&key);
+        let created_at_ms = prev.map(|(i, _)| i.created_at_ms).unwrap_or(now);
+        let prev_token = prev.and_then(|(_, t)| t.clone());
         let dto = ExternalSandboxInstanceDto {
             provider_id: input.provider_id,
             external_sandbox_id: input.external_sandbox_id,
-            tenant_id: input.tenant_id,
-            user_id: input.user_id,
-            session_id: input.session_id,
-            template_id: input.template_id,
+            tenant_id: input
+                .tenant_id
+                .or_else(|| prev.and_then(|(i, _)| i.tenant_id.clone())),
+            user_id: input
+                .user_id
+                .or_else(|| prev.and_then(|(i, _)| i.user_id.clone())),
+            session_id: input
+                .session_id
+                .or_else(|| prev.and_then(|(i, _)| i.session_id.clone())),
+            template_id: if input.template_id.is_empty() {
+                prev.map(|(i, _)| i.template_id.clone()).unwrap_or_default()
+            } else {
+                input.template_id
+            },
             state: input.state,
             attribution: input.attribution,
-            vcpu_millis: input.vcpu_millis,
-            memory_mb: input.memory_mb,
+            vcpu_millis: input
+                .vcpu_millis
+                .or_else(|| prev.and_then(|(i, _)| i.vcpu_millis)),
+            memory_mb: input
+                .memory_mb
+                .or_else(|| prev.and_then(|(i, _)| i.memory_mb)),
             created_at_ms,
             last_seen_at_ms: now,
-            expires_at_ms: input.expires_at_ms,
+            expires_at_ms: input
+                .expires_at_ms
+                .or_else(|| prev.and_then(|(i, _)| i.expires_at_ms)),
         };
         let token = input.encrypted_envd_token.or(prev_token);
         g.instances.insert(key, (dto.clone(), token));

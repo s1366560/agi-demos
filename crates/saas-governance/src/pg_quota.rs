@@ -18,8 +18,23 @@ use crate::quota::{
     RecordUsageInput, ReserveOutcome, ReserveQuotaInput, DEFAULT_RESERVATION_TTL_MS,
 };
 
-const THIRTY_DAYS_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-const HOUR_MS: i64 = 60 * 60 * 1000;
+pub(crate) const THIRTY_DAYS_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+pub(crate) const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// Returns `(window_start_ms, full_buckets_start_ms)` for a rolling 30-day window ending at `now_ms`.
+/// Events in `[window_start_ms, full_buckets_start_ms)` live inside a partial cutoff hour bucket
+/// and must be summed by exact `recorded_at_ms`; buckets with `bucket_start_ms >= full_buckets_start_ms`
+/// lie wholly inside the window and are summed from `usage_rollups_hourly`.
+pub(crate) fn rolling_30d_window_bounds(now_ms: i64) -> (i64, i64) {
+    let window_start = now_ms.saturating_sub(THIRTY_DAYS_MS);
+    let rem = window_start.rem_euclid(HOUR_MS);
+    let full_buckets_start = if rem == 0 {
+        window_start
+    } else {
+        window_start.saturating_add(HOUR_MS - rem)
+    };
+    (window_start, full_buckets_start)
+}
 
 fn pg_err(ctx: &str, err: sqlx::Error) -> GovernanceError {
     if let sqlx::Error::Database(ref db_err) = err {
@@ -108,13 +123,24 @@ impl PgQuotaLedger {
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| pg_err("sum active sandboxes", e))?;
-        let window_start = now.saturating_sub(THIRTY_DAYS_MS);
+        let (window_start, full_buckets_start) = rolling_30d_window_bounds(now);
         let monthly_model_tokens: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(total_delta), 0)::BIGINT FROM usage_rollups_hourly \
-             WHERE tenant_id = $1 AND dimension = 'monthly_model_tokens' AND bucket_start_ms >= $2",
+            "SELECT ( \
+                 COALESCE(( \
+                     SELECT SUM(total_delta) FROM usage_rollups_hourly \
+                     WHERE tenant_id = $1 AND dimension = 'monthly_model_tokens' \
+                       AND bucket_start_ms >= $3 \
+                 ), 0) \
+                 + COALESCE(( \
+                     SELECT SUM(delta) FROM usage_ledger_events \
+                     WHERE tenant_id = $1 AND dimension = 'monthly_model_tokens' \
+                       AND recorded_at_ms >= $2 AND recorded_at_ms < $3 \
+                 ), 0) \
+             )::BIGINT",
         )
         .bind(tenant_id)
         .bind(window_start)
+        .bind(full_buckets_start)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| pg_err("sum monthly tokens", e))?;
@@ -139,6 +165,41 @@ impl PgQuotaLedger {
             monthly_model_tokens: monthly_model_tokens.max(0) as u64,
             isolation_mode: iso_raw.as_deref().and_then(ClusterIsolationMode::parse),
         })
+    }
+
+    /// Evaluate tenant usage summary at an explicit timestamp `now` (epoch ms).
+    pub async fn summarize_usage_at(
+        &self,
+        tenant_id: &str,
+        now: i64,
+    ) -> GovernanceResult<TenantUsageSummaryDto> {
+        let policy = self.get_policy(tenant_id).await?;
+        let mut tx = self.pool.begin().await.map_err(|e| pg_err("begin tx", e))?;
+        let counters = Self::fetch_counters_tx(&mut tx, tenant_id, now).await?;
+        let res_rows = sqlx::query(
+            "SELECT dimension, COALESCE(SUM(amount), 0)::BIGINT AS total \
+             FROM quota_reservations WHERE tenant_id = $1 AND state = 'active' AND lease_expires_at_ms > $2 \
+             GROUP BY dimension",
+        )
+        .bind(tenant_id)
+        .bind(now)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| pg_err("sum active reservations by dim", e))?;
+        tx.commit().await.map_err(|e| pg_err("commit summary", e))?;
+        let mut active_reserved = BTreeMap::new();
+        for r in res_rows {
+            if let Some(dim) = QuotaDimension::parse(&r.get::<String, _>("dimension")) {
+                active_reserved.insert(dim, r.get::<i64, _>("total").max(0) as u64);
+            }
+        }
+        Ok(build_usage_summary(
+            tenant_id,
+            &policy,
+            &counters,
+            &active_reserved,
+            now,
+        ))
     }
 }
 
@@ -512,7 +573,7 @@ impl QuotaLedger for PgQuotaLedger {
         }
         let now = now_ms();
         let event_id = format!("use_{}", Uuid::new_v4().simple());
-        let bucket = (now / HOUR_MS) * HOUR_MS;
+        let bucket = now.div_euclid(HOUR_MS) * HOUR_MS;
         let mut tx = self.pool.begin().await.map_err(|e| pg_err("begin tx", e))?;
         let inserted = sqlx::query(
             "INSERT INTO usage_ledger_events (event_id, tenant_id, user_id, session_id, dimension, delta, unit, provider_id, model_id, resource_ref, idempotency_key, recorded_at_ms) \
@@ -609,34 +670,7 @@ impl QuotaLedger for PgQuotaLedger {
     }
 
     async fn summarize_usage(&self, tenant_id: &str) -> GovernanceResult<TenantUsageSummaryDto> {
-        let now = now_ms();
-        let policy = self.get_policy(tenant_id).await?;
-        let mut tx = self.pool.begin().await.map_err(|e| pg_err("begin tx", e))?;
-        let counters = Self::fetch_counters_tx(&mut tx, tenant_id, now).await?;
-        let res_rows = sqlx::query(
-            "SELECT dimension, COALESCE(SUM(amount), 0)::BIGINT AS total \
-             FROM quota_reservations WHERE tenant_id = $1 AND state = 'active' AND lease_expires_at_ms > $2 \
-             GROUP BY dimension",
-        )
-        .bind(tenant_id)
-        .bind(now)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| pg_err("sum active reservations by dim", e))?;
-        tx.commit().await.map_err(|e| pg_err("commit summary", e))?;
-        let mut active_reserved = BTreeMap::new();
-        for r in res_rows {
-            if let Some(dim) = QuotaDimension::parse(&r.get::<String, _>("dimension")) {
-                active_reserved.insert(dim, r.get::<i64, _>("total").max(0) as u64);
-            }
-        }
-        Ok(build_usage_summary(
-            tenant_id,
-            &policy,
-            &counters,
-            &active_reserved,
-            now,
-        ))
+        self.summarize_usage_at(tenant_id, now_ms()).await
     }
 
     async fn count_active_reservations_all(&self) -> GovernanceResult<u64> {
