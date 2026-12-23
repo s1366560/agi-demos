@@ -281,7 +281,9 @@ export function detectChanges({
       });
     }
 
-    if (!inputChanged && !hasActiveChangeset) {
+    const digestUnknownWithProbe = !hasStoredDigest && !changedFilesImpact && Boolean(payloadProbe);
+
+    if (!inputChanged && !hasActiveChangeset && !digestUnknownWithProbe) {
       if (forceVerifyUnchanged && payloadProbe) {
         const probe = payloadProbe(plugin, node, basePkg);
         if (probe.status === 'corrupted') {
