@@ -3,6 +3,11 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import {
+  NATIVE_TARGET_PROFILES,
+  WASM32_TARGET_PROFILE,
+  collectApplicableCargoDeps,
+} from './cargo-cfg.mjs';
 import { parsePnpmLock, resolveUiLockSubgraph } from './pnpm-lock.mjs';
 import { parseCargoLock, parseToml } from './toml.mjs';
 
@@ -115,7 +120,12 @@ function loadWorkspaceCrates(repoRoot, workspaceMembers) {
   return { byDir, byName };
 }
 
-function resolveCargoClosure(repoRoot, crates, startDir, { defaultFeatures, initialFeatures = [] }) {
+function resolveCargoClosureForTarget(
+  repoRoot,
+  crates,
+  startDir,
+  { defaultFeatures, initialFeatures = [], targetProfile },
+) {
   const crateStates = new Map();
   const externalRoots = new Set();
 
@@ -175,7 +185,7 @@ function resolveCargoClosure(repoRoot, crates, startDir, { defaultFeatures, init
       const crate = crates.byDir.get(crateDir);
       if (!crate) continue;
       const featsTable = crate.toml.features ?? {};
-      const allDeps = { ...(crate.toml.dependencies ?? {}), ...(crate.toml['build-dependencies'] ?? {}) };
+      const allDeps = collectApplicableCargoDeps(crate.toml, targetProfile);
 
       while (state.pending.length > 0) {
         const item = state.pending.pop();
@@ -249,6 +259,29 @@ function resolveCargoClosure(repoRoot, crates, startDir, { defaultFeatures, init
   return {
     workspaceCrateDirs: wsDirs.sort(),
     externalRoots: [...externalRoots].sort(),
+  };
+}
+
+function resolveCargoClosure(
+  repoRoot,
+  crates,
+  startDir,
+  { defaultFeatures, initialFeatures = [], targetProfiles = [WASM32_TARGET_PROFILE] },
+) {
+  const wsSet = new Set();
+  const extSet = new Set();
+  for (const targetProfile of targetProfiles) {
+    const sub = resolveCargoClosureForTarget(repoRoot, crates, startDir, {
+      defaultFeatures,
+      initialFeatures,
+      targetProfile,
+    });
+    for (const dir of sub.workspaceCrateDirs) wsSet.add(dir);
+    for (const ext of sub.externalRoots) extSet.add(ext);
+  }
+  return {
+    workspaceCrateDirs: [...wsSet].sort(),
+    externalRoots: [...extSet].sort(),
   };
 }
 
@@ -451,7 +484,10 @@ export function resolvePluginGraph(repoRoot, inventory) {
       watchedExactFiles.push('Cargo.toml');
     } else if (plugin.kind === 'wasm_module') {
       const backendDir = `${plugin.dir}/backend`;
-      const closure = resolveCargoClosure(root, crates, backendDir, { defaultFeatures: false });
+      const closure = resolveCargoClosure(root, crates, backendDir, {
+        defaultFeatures: false,
+        targetProfiles: [WASM32_TARGET_PROFILE],
+      });
       workspaceCrateDirs = closure.workspaceCrateDirs;
       externalRoots = closure.externalRoots;
       watchedExactFiles.push('rust-toolchain.toml', 'Cargo.toml');
@@ -462,7 +498,10 @@ export function resolvePluginGraph(repoRoot, inventory) {
         const progCrate = crates.byName.get(prog);
         if (!progCrate) continue;
         wsSet.add(progCrate.dir);
-        const closure = resolveCargoClosure(root, crates, progCrate.dir, { defaultFeatures: true });
+        const closure = resolveCargoClosure(root, crates, progCrate.dir, {
+          defaultFeatures: true,
+          targetProfiles: NATIVE_TARGET_PROFILES,
+        });
         for (const d of closure.workspaceCrateDirs) wsSet.add(d);
         for (const e of closure.externalRoots) extSet.add(e);
       }
