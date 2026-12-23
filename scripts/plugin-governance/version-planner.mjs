@@ -140,7 +140,11 @@ export function buildReleasePlan({
     }
 
     const publishedFloor = basePkg
-      ? maxSemver([basePkg.latest_stable_version, basePkg.latest_prerelease_version])
+      ? maxSemver([
+        basePkg.latest_stable_version,
+        basePkg.latest_prerelease_version,
+        ...(Array.isArray(basePkg.exported_versions) ? basePkg.exported_versions : []),
+      ])
       : null;
     const fromVersion = publishedFloor ?? plugin.version;
 

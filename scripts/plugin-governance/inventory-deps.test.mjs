@@ -195,6 +195,16 @@ test('input_digest ignores non-packaged tests and unrelated Cargo.lock entries, 
   write('Cargo.lock', lockBase('1.0.1', '1.0.201'));
   const digest2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha').inputDigest;
   assert.notEqual(digest2, digest0);
+
+  // Non-UTF-8 binary asset change (0x80 -> 0x81) MUST change BOTH inputDigest and contentDigest
+  const binPath = path.join(dir, 'plugins/agistack.alpha/docs/asset.bin');
+  mkdirSync(path.dirname(binPath), { recursive: true });
+  writeFileSync(binPath, Buffer.from([0x80, 0x01, 0xfe]));
+  const binNode1 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  writeFileSync(binPath, Buffer.from([0x81, 0x01, 0xfe]));
+  const binNode2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  assert.notEqual(binNode2.inputDigest, binNode1.inputDigest);
+  assert.notEqual(binNode2.contentDigest, binNode1.contentDigest);
 });
 
 test('uiLockSubgraph captures resolved non-external pnpm UI dependencies and detects pnpm-lock.yaml changes in digests', (t) => {
