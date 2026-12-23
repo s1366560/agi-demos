@@ -13,6 +13,7 @@ import {
   UNIFIED_MANIFEST_NAMES,
   computeEd25519KeyId,
   evaluateReleaseGates,
+  evaluateSigningCredentials,
   extractRawPublicKeyFromPkcs8,
   generateEd25519Keypair,
   mergeMacManifests,
@@ -488,8 +489,8 @@ test('Review Focus #4: evaluateReleaseGates enforces all-or-nothing OS signing, 
   assert.equal(unsignedBeta.osTrust.macosSigningMode, 'ad-hoc');
   assert.equal(unsignedBeta.osTrust.windowsSigningMode, 'unsigned');
   assert.equal(unsignedBeta.osTrust.blockers.length, 2);
-  assert.ok(unsignedBeta.osTrust.blockers.some((b) => /APPLE_CERT_B64/.test(b)));
-  assert.ok(unsignedBeta.osTrust.blockers.some((b) => /WIN_CSC_CERT_B64/.test(b)));
+  assert.ok(unsignedBeta.osTrust.blockers.some((b) => /APPLE_CERT_B64/.test(b) && /APPLE_API_KEY_B64/.test(b) && !/APPLE_ID\b/.test(b)));
+  assert.ok(unsignedBeta.osTrust.blockers.some((b) => /AZURE_ARTIFACT_SIGNING_ENDPOINT/.test(b) && /DESKTOP_WINDOWS_PUBLISHER_NAME/.test(b) && /AZURE_TENANT_ID/.test(b) && !/WIN_CSC_CERT_B64/.test(b)));
 
   // Infers beta channel for prerelease semver.
   const betaRes = evaluateReleaseGates({
@@ -713,4 +714,58 @@ test('CLI subcommands keygen, merge-mac, sign, verify, and check-release-gates w
     { encoding: 'utf8' },
   );
   assert.equal(parseManifestYaml(fs.readFileSync(explicitMerged, 'utf8')).files.length, 2);
+});
+
+test('evaluateSigningCredentials enforces fail-closed Apple & Azure matrices and CLI check-signing-creds', () => {
+  const fullApple = { appleCertPresent: true, appleCertPasswordPresent: true, appleApiKeyB64Present: true, appleApiKeyIdPresent: true, appleApiIssuerPresent: true };
+  const fullAzure = { azureTenantIdPresent: true, azureClientIdPresent: true, azureEndpoint: 'https://eus.codesigning.azure.net/', azureAccount: 'acct', azureCertProfile: 'prof', windowsPublisherName: 'CN=AGI Stack Inc.' };
+
+  assert.deepEqual(evaluateSigningCredentials({}), { ok: true, hasAppleSigning: false, hasWindowsSigning: false, azureAuthMode: 'none', errors: [] });
+  assert.deepEqual(evaluateSigningCredentials({ ...fullApple, ...fullAzure, azureClientSecretPresent: false }), { ok: true, hasAppleSigning: true, hasWindowsSigning: true, azureAuthMode: 'oidc', errors: [] });
+  assert.deepEqual(evaluateSigningCredentials({ ...fullApple, appleApiKeyB64Present: false, appleApiKeyRawPresent: true, appleApiKeyRawIsPem: true, ...fullAzure, azureClientSecretPresent: true }), { ok: true, hasAppleSigning: true, hasWindowsSigning: true, azureAuthMode: 'client_secret', errors: [] });
+
+  const appleBad = [
+    [{ ...fullApple, appleCertPresent: false }, /APPLE_CERT_B64/],
+    [{ ...fullApple, appleCertPasswordPresent: false }, /APPLE_CERT_PASSWORD/],
+    [{ ...fullApple, appleApiIssuerPresent: false }, /APPLE_API_ISSUER/],
+    [{ ...fullApple, appleApiKeyIdPresent: false }, /APPLE_API_KEY_ID/],
+    [{ appleApiKeyB64Present: true, appleApiKeyIdPresent: true, appleApiIssuerPresent: true }, /APPLE_CERT_B64/],
+    [{ ...fullApple, appleApiKeyB64Present: false, appleApiKeyRawPresent: true, appleApiKeyRawIsPem: false }, /PEM|-----BEGIN/i],
+    [{ appleCertPresent: true, appleCertPasswordPresent: true, appleApiKeyIdPresent: true, appleApiIssuerPresent: true }, /APPLE_API_KEY_B64/],
+  ];
+  for (const [cfg, re] of appleBad) {
+    const r = evaluateSigningCredentials(cfg);
+    assert.equal(r.ok, false);
+    assert.equal(r.hasAppleSigning, false);
+    assert.ok(r.errors.some((e) => re.test(e)), `expected ${re} in ${JSON.stringify(r.errors)}`);
+  }
+
+  const azureBad = [
+    [{ ...fullAzure, azureTenantIdPresent: false }, /AZURE_TENANT_ID/],
+    [{ ...fullAzure, azureClientIdPresent: false }, /AZURE_CLIENT_ID/],
+    [{ ...fullAzure, azureAccount: '' }, /AZURE_ARTIFACT_SIGNING_ACCOUNT/],
+    [{ ...fullAzure, azureCertProfile: '' }, /AZURE_ARTIFACT_SIGNING_CERT_PROFILE/],
+    [{ ...fullAzure, windowsPublisherName: ' | ' }, /DESKTOP_WINDOWS_PUBLISHER_NAME/],
+    [{ ...fullAzure, azureEndpoint: 'http://eus.codesigning.azure.net' }, /endpoint/i],
+    [{ ...fullAzure, azureEndpoint: 'https://example.com' }, /endpoint/i],
+    [{ azureClientSecretPresent: true }, /AZURE_TENANT_ID/],
+  ];
+  for (const [cfg, re] of azureBad) {
+    const r = evaluateSigningCredentials(cfg);
+    assert.equal(r.ok, false);
+    assert.equal(r.hasWindowsSigning, false);
+    assert.ok(r.errors.some((e) => re.test(e)), `expected ${re} in ${JSON.stringify(r.errors)}`);
+  }
+
+  const okCli = execFileSync(
+    process.execPath,
+    [CLI_PATH, 'check-signing-creds', '--apple-cert-present', 'true', '--apple-cert-password-present', 'true', '--apple-api-key-b64-present', 'true', '--apple-api-key-id-present', 'true', '--apple-api-issuer-present', 'true', '--azure-tenant-id-present', 'true', '--azure-client-id-present', 'true', '--azure-client-secret-present', 'false'],
+    { encoding: 'utf8', env: { ...process.env, AZURE_ARTIFACT_SIGNING_ENDPOINT: fullAzure.azureEndpoint, AZURE_ARTIFACT_SIGNING_ACCOUNT: 'acct', AZURE_ARTIFACT_SIGNING_CERT_PROFILE: 'prof', DESKTOP_WINDOWS_PUBLISHER_NAME: fullAzure.windowsPublisherName } },
+  );
+  assert.deepEqual(JSON.parse(okCli), { ok: true, hasAppleSigning: true, hasWindowsSigning: true, azureAuthMode: 'oidc', errors: [] });
+
+  assert.throws(
+    () => execFileSync(process.execPath, [CLI_PATH, 'check-signing-creds', '--azure-client-secret-present', 'true', '--azure-endpoint', 'http://bad.example'], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, AZURE_ARTIFACT_SIGNING_ENDPOINT: '', AZURE_ARTIFACT_SIGNING_ACCOUNT: '', AZURE_ARTIFACT_SIGNING_CERT_PROFILE: '', DESKTOP_WINDOWS_PUBLISHER_NAME: '' } }),
+    (err) => err?.status === 1 && JSON.parse(String(err.stdout)).ok === false && /AZURE_TENANT_ID/.test(String(err.stderr)),
+  );
 });

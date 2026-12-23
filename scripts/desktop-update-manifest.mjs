@@ -3,6 +3,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseWindowsPublisherNames } from './desktop-stage-resources.mjs';
+import { validateAzureEndpoint } from './desktop-win-azure-sign.mjs';
 
 export const DEFAULT_RELEASE_REPO = 's1366560/agi-stack-releases';
 export const UNIFIED_MANIFEST_NAMES = Object.freeze(['latest-mac.yml', 'latest.yml', 'latest-arm64.yml', 'latest-linux.yml', 'latest-linux-arm64.yml']);
@@ -274,6 +276,77 @@ export function verifyReleaseDirectory({ dir, trustedKeys, expectedVersion, requ
     verifiedFiles: [...verifiedFiles].sort(),
   };
 }
+export function evaluateSigningCredentials({
+  appleCertPresent = false,
+  appleCertPasswordPresent = false,
+  appleApiKeyB64Present = false,
+  appleApiKeyRawPresent = false,
+  appleApiKeyRawIsPem = false,
+  appleApiKeyIdPresent = false,
+  appleApiIssuerPresent = false,
+  azureTenantIdPresent = false,
+  azureClientIdPresent = false,
+  azureClientSecretPresent = false,
+  azureSubscriptionIdPresent = false,
+  azureEndpoint = '',
+  azureAccount = '',
+  azureCertProfile = '',
+  windowsPublisherName = '',
+} = {}) {
+  const errors = [];
+  const cert = appleCertPresent === true;
+  const certPwd = appleCertPasswordPresent === true;
+  const keyB64 = appleApiKeyB64Present === true;
+  const keyRaw = appleApiKeyRawPresent === true;
+  const keyRawPem = appleApiKeyRawIsPem === true;
+  const keyId = appleApiKeyIdPresent === true;
+  const issuer = appleApiIssuerPresent === true;
+  const anyApple = cert || certPwd || keyB64 || keyRaw || keyId || issuer;
+  let hasAppleSigning = false;
+  if (anyApple) {
+    const start = errors.length;
+    if (!cert) errors.push('Missing APPLE_CERT_B64 (required when any Apple signing credential is configured)');
+    if (!certPwd) errors.push('Missing APPLE_CERT_PASSWORD (required when any Apple signing credential is configured)');
+    if (!keyB64 && !keyRaw) errors.push('Missing APPLE_API_KEY_B64 or APPLE_API_KEY (required when any Apple signing credential is configured)');
+    else if (!keyB64 && keyRaw && !keyRawPem) {
+      errors.push('APPLE_API_KEY is set without APPLE_API_KEY_B64 and does not contain a PEM header (-----BEGIN); provide base64 in APPLE_API_KEY_B64 or raw PEM in APPLE_API_KEY');
+    }
+    if (!keyId) errors.push('Missing APPLE_API_KEY_ID (required when any Apple signing credential is configured)');
+    if (!issuer) errors.push('Missing APPLE_API_ISSUER (required when any Apple signing credential is configured)');
+    hasAppleSigning = errors.length === start;
+  }
+
+  const tenantId = azureTenantIdPresent === true;
+  const clientId = azureClientIdPresent === true;
+  const clientSecret = azureClientSecretPresent === true;
+  const subscriptionId = azureSubscriptionIdPresent === true;
+  const endpoint = typeof azureEndpoint === 'string' ? azureEndpoint.trim() : '';
+  const account = typeof azureAccount === 'string' ? azureAccount.trim() : '';
+  const certProfile = typeof azureCertProfile === 'string' ? azureCertProfile.trim() : '';
+  const rawPublisher = typeof windowsPublisherName === 'string' ? windowsPublisherName.trim() : '';
+  const publishers = parseWindowsPublisherNames(windowsPublisherName);
+  const anyWindows = tenantId || clientId || clientSecret || subscriptionId || Boolean(endpoint) || Boolean(account) || Boolean(certProfile) || Boolean(rawPublisher);
+  let hasWindowsSigning = false;
+  let azureAuthMode = 'none';
+  if (anyWindows) {
+    const start = errors.length;
+    azureAuthMode = clientSecret ? 'client_secret' : 'oidc';
+    if (!tenantId) errors.push('Missing AZURE_TENANT_ID (required when any Azure signing credential is configured)');
+    if (!clientId) errors.push('Missing AZURE_CLIENT_ID (required when any Azure signing credential is configured)');
+    if (!endpoint) errors.push('Missing AZURE_ARTIFACT_SIGNING_ENDPOINT (required when any Azure signing credential is configured)');
+    else {
+      try { validateAzureEndpoint(endpoint); }
+      catch (err) { errors.push(err instanceof Error ? err.message : String(err)); }
+    }
+    if (!account) errors.push('Missing AZURE_ARTIFACT_SIGNING_ACCOUNT (required when any Azure signing credential is configured)');
+    if (!certProfile) errors.push('Missing AZURE_ARTIFACT_SIGNING_CERT_PROFILE (required when any Azure signing credential is configured)');
+    if (publishers.length === 0) errors.push('Missing or empty DESKTOP_WINDOWS_PUBLISHER_NAME (required when any Azure signing credential is configured)');
+    hasWindowsSigning = errors.length === start;
+  }
+
+  return { ok: errors.length === 0, hasAppleSigning, hasWindowsSigning, azureAuthMode, errors };
+}
+
 export function evaluateReleaseGates({
   tagOrVersion, packageVersion, releaseRepo = DEFAULT_RELEASE_REPO, channel = '', dryRun = false,
   hasAppleSigning = false, hasWindowsSigning = false, requireOsSigning = false, trustedKeys = {}, signingKeyPkcs8B64 = '', hasReleaseToken = false,
@@ -324,12 +397,12 @@ export function evaluateReleaseGates({
   const osTrustBlockers = [];
   if (!apple) {
     osTrustBlockers.push(
-      'Missing Apple Developer ID Application certificate secrets (APPLE_CERT_B64, APPLE_CERT_PASSWORD) and Apple Notarization credentials (APPLE_API_KEY_B64/APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER, or APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID)',
+      'Missing Apple Developer ID Application certificate secrets (APPLE_CERT_B64, APPLE_CERT_PASSWORD) and App Store Connect API Key credentials (APPLE_API_KEY_B64 or PEM APPLE_API_KEY, plus APPLE_API_KEY_ID and APPLE_API_ISSUER)',
     );
   }
   if (!win) {
     osTrustBlockers.push(
-      'Missing Windows Authenticode certificate secrets (WIN_CSC_CERT_B64, WIN_CSC_KEY_PASSWORD) and recommended DESKTOP_WINDOWS_PUBLISHER_NAME variable',
+      'Missing Azure Artifact Signing configuration (AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_ARTIFACT_SIGNING_ENDPOINT, AZURE_ARTIFACT_SIGNING_ACCOUNT, AZURE_ARTIFACT_SIGNING_CERT_PROFILE, DESKTOP_WINDOWS_PUBLISHER_NAME, plus OIDC or optional AZURE_CLIENT_SECRET)',
     );
   }
   return {
@@ -389,21 +462,60 @@ function runCli(argv) {
   } else if (cmd === 'verify') {
     if (!f.dir || !f['trusted-keys'] || !f.version) fail('verify requires --dir, --trusted-keys, and --version');
     writeJson(verifyReleaseDirectory({ dir: f.dir, trustedKeys: JSON.parse(fs.readFileSync(f['trusted-keys'], 'utf8')), expectedVersion: f.version, requireAllArches: parseBool(f['require-all-arches'], true) }));
+  } else if (cmd === 'check-signing-creds') {
+    const res = evaluateSigningCredentials({
+      appleCertPresent: parseBool(f['apple-cert-present'], false),
+      appleCertPasswordPresent: parseBool(f['apple-cert-password-present'], false),
+      appleApiKeyB64Present: parseBool(f['apple-api-key-b64-present'], false),
+      appleApiKeyRawPresent: parseBool(f['apple-api-key-raw-present'], false),
+      appleApiKeyRawIsPem: parseBool(f['apple-api-key-raw-is-pem'], false),
+      appleApiKeyIdPresent: parseBool(f['apple-api-key-id-present'], false),
+      appleApiIssuerPresent: parseBool(f['apple-api-issuer-present'], false),
+      azureTenantIdPresent: parseBool(f['azure-tenant-id-present'], false),
+      azureClientIdPresent: parseBool(f['azure-client-id-present'], false),
+      azureClientSecretPresent: parseBool(f['azure-client-secret-present'], false),
+      azureSubscriptionIdPresent: parseBool(f['azure-subscription-id-present'], false),
+      azureEndpoint: f['azure-endpoint'] ?? process.env.AZURE_ARTIFACT_SIGNING_ENDPOINT ?? '',
+      azureAccount: f['azure-account'] ?? process.env.AZURE_ARTIFACT_SIGNING_ACCOUNT ?? '',
+      azureCertProfile: f['azure-cert-profile'] ?? process.env.AZURE_ARTIFACT_SIGNING_CERT_PROFILE ?? '',
+      windowsPublisherName: f['win-publisher'] ?? process.env.DESKTOP_WINDOWS_PUBLISHER_NAME ?? '',
+    });
+    writeJson(res);
+    if (!res.ok) { for (const err of res.errors) process.stderr.write(`ERROR: ${err}\n`); process.exitCode = 1; }
   } else if (cmd === 'check-release-gates') {
     const packageVersion = f['package-version'] ?? JSON.parse(fs.readFileSync(f['package-json'] || 'apps/desktop/package.json', 'utf8')).version;
     const trustedKeys = JSON.parse(fs.readFileSync(f['trusted-keys'] || 'apps/desktop/update-trusted-keys.json', 'utf8'));
     const signingKeyPkcs8B64 = f['signing-key-file'] ? fs.readFileSync(f['signing-key-file']).toString('base64') : process.env[f['signing-key-env'] || 'DESKTOP_UPDATE_SIGNING_KEY_B64'] || '';
+    const envCreds = (f['has-apple-signing'] === undefined || f['has-windows-signing'] === undefined)
+      ? evaluateSigningCredentials({
+        appleCertPresent: Boolean(process.env.APPLE_CERT_B64?.trim()),
+        appleCertPasswordPresent: Boolean(process.env.APPLE_CERT_PASSWORD?.trim()),
+        appleApiKeyB64Present: Boolean(process.env.APPLE_API_KEY_B64?.trim()),
+        appleApiKeyRawPresent: Boolean(process.env.APPLE_API_KEY?.trim()),
+        appleApiKeyRawIsPem: Boolean(process.env.APPLE_API_KEY?.includes('-----BEGIN')),
+        appleApiKeyIdPresent: Boolean(process.env.APPLE_API_KEY_ID?.trim()),
+        appleApiIssuerPresent: Boolean(process.env.APPLE_API_ISSUER?.trim()),
+        azureTenantIdPresent: Boolean(process.env.AZURE_TENANT_ID?.trim()),
+        azureClientIdPresent: Boolean(process.env.AZURE_CLIENT_ID?.trim()),
+        azureClientSecretPresent: Boolean(process.env.AZURE_CLIENT_SECRET?.trim()),
+        azureSubscriptionIdPresent: Boolean(process.env.AZURE_SUBSCRIPTION_ID?.trim()),
+        azureEndpoint: process.env.AZURE_ARTIFACT_SIGNING_ENDPOINT ?? '',
+        azureAccount: process.env.AZURE_ARTIFACT_SIGNING_ACCOUNT ?? '',
+        azureCertProfile: process.env.AZURE_ARTIFACT_SIGNING_CERT_PROFILE ?? '',
+        windowsPublisherName: process.env.DESKTOP_WINDOWS_PUBLISHER_NAME ?? '',
+      })
+      : null;
     const res = evaluateReleaseGates({
       tagOrVersion: f.tag ?? f['tag-or-version'] ?? f.version, packageVersion,
       releaseRepo: f['release-repo'] || process.env.DESKTOP_RELEASE_REPO || DEFAULT_RELEASE_REPO, channel: f.channel || '',
-      dryRun: parseBool(f['dry-run'], false), hasAppleSigning: parseBool(f['has-apple-signing'], Boolean(process.env.CSC_LINK?.trim())),
-      hasWindowsSigning: parseBool(f['has-windows-signing'], Boolean(process.env.WIN_CSC_LINK?.trim())),
+      dryRun: parseBool(f['dry-run'], false), hasAppleSigning: parseBool(f['has-apple-signing'], envCreds?.hasAppleSigning ?? false),
+      hasWindowsSigning: parseBool(f['has-windows-signing'], envCreds?.hasWindowsSigning ?? false),
       requireOsSigning: parseBool(f['require-os-signing'], false), trustedKeys, signingKeyPkcs8B64,
       hasReleaseToken: parseBool(f['has-release-token'], Boolean(process.env.DESKTOP_RELEASE_REPO_TOKEN?.trim())),
     });
     writeJson(res);
     if (!res.ok) { for (const err of res.errors) process.stderr.write(`ERROR: ${err}\n`); process.exitCode = 1; }
-  } else fail(`Unknown subcommand '${cmd ?? ''}'. Expected: keygen | merge-mac | sign | verify | check-release-gates`);
+  } else fail(`Unknown subcommand '${cmd ?? ''}'. Expected: keygen | merge-mac | sign | verify | check-signing-creds | check-release-gates`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
