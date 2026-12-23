@@ -120,6 +120,16 @@ pub fn display_point_to_normalized(sx: f64, sy: f64, display: &DisplayGeometry) 
     (nx, ny)
 }
 
+/// Converts absolute screen coordinates `(sx, sy)` into window-local normalized
+/// `0..=1000` coordinates for window-scoped captures.
+pub fn bounds_point_to_normalized(sx: f64, sy: f64, bounds: &BoundsRect) -> (f64, f64) {
+    let w = bounds.width.max(1.0);
+    let h = bounds.height.max(1.0);
+    let nx = ((sx - bounds.x) / w * 1000.0).clamp(0.0, 1000.0);
+    let ny = ((sy - bounds.y) / h * 1000.0).clamp(0.0, 1000.0);
+    (nx, ny)
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(64);
@@ -264,6 +274,9 @@ pub struct TargetSnapshot {
     pub screen_y: f64,
     pub norm_x: f64,
     pub norm_y: f64,
+    pub patch_norm_x: f64,
+    pub patch_norm_y: f64,
+    pub window_bounds: Option<BoundsRect>,
     pub pixel_patch_hash: Option<String>,
     pub preview_image_base64: Option<String>,
 }
@@ -307,10 +320,19 @@ pub async fn capture_target_snapshot(
         None
     };
 
+    let window_bounds = match target.window_id.as_deref() {
+        Some(wid) => query_window_bounds(host, principal, wid).await,
+        None => None,
+    };
+    let (patch_norm_x, patch_norm_y) = match window_bounds.as_ref() {
+        Some(bounds) => bounds_point_to_normalized(target.screen_x, target.screen_y, bounds),
+        None => (target.norm_x, target.norm_y),
+    };
+
     let (pixel_patch_hash, preview_image_base64) = if target.require_capture {
         let frame =
             query_capture_frame(host, principal, target.display_id, target.window_id).await?;
-        let (hash, preview) = patch_hash_and_preview(&frame, target.norm_x, target.norm_y);
+        let (hash, preview) = patch_hash_and_preview(&frame, patch_norm_x, patch_norm_y);
         if hash.is_none() {
             return Err(RuntimeError::Other(
                 "capture_snapshot_failed: unable to compute target pixel patch hash for consent-gated action"
@@ -324,7 +346,7 @@ pub async fn capture_target_snapshot(
             .ok();
         frame
             .as_ref()
-            .map(|f| patch_hash_and_preview(f, target.norm_x, target.norm_y))
+            .map(|f| patch_hash_and_preview(f, patch_norm_x, patch_norm_y))
             .unwrap_or((None, None))
     };
 
@@ -341,6 +363,9 @@ pub async fn capture_target_snapshot(
         screen_y: target.screen_y,
         norm_x: target.norm_x,
         norm_y: target.norm_y,
+        patch_norm_x,
+        patch_norm_y,
+        window_bounds,
         pixel_patch_hash,
         preview_image_base64,
     })
@@ -426,10 +451,22 @@ pub async fn verify_post_approval_no_drift(
         );
     }
     if let Some(expected_hash) = before.pixel_patch_hash.as_deref() {
+        if let (Some(wid), Some(prev_bounds)) =
+            (window_id.as_deref(), before.window_bounds.as_ref())
+        {
+            let cur_bounds = query_window_bounds(host, principal, wid).await;
+            if cur_bounds.as_ref() != Some(prev_bounds) {
+                return Err(
+                    "post_approval_pixel_drift: locked window moved or resized after approval; aborted without retry"
+                        .into(),
+                );
+            }
+        }
         let frame_now = query_capture_frame(host, principal, display_id, window_id)
             .await
             .map_err(|e| format!("post_approval_pixel_drift: frame re-capture failed: {e}"))?;
-        let (now_hash, _) = patch_hash_and_preview(&frame_now, before.norm_x, before.norm_y);
+        let (now_hash, _) =
+            patch_hash_and_preview(&frame_now, before.patch_norm_x, before.patch_norm_y);
         if now_hash.as_deref() != Some(expected_hash) {
             return Err(
                 "post_approval_pixel_drift: target pixel patch changed after approval; aborted without retry"
@@ -685,6 +722,39 @@ pub async fn query_displays(
         .unwrap_or_else(|| Value::Array(Vec::new()));
     serde_json::from_value(arr)
         .map_err(|e| RuntimeError::Other(format!("invalid displays payload: {e}")))
+}
+
+pub async fn query_window_bounds(
+    host: &ScopedHostApi,
+    principal: &PrincipalContext,
+    window_id: &str,
+) -> Option<BoundsRect> {
+    let resp = host
+        .desktop_inspect_call(
+            principal,
+            DesktopInspectRequest::Windows {
+                include_minimized: false,
+            },
+        )
+        .await
+        .ok()?;
+    if !resp.ok {
+        return None;
+    }
+    let windows = resp.data.get("windows")?.as_array()?;
+    windows.iter().find_map(|w| {
+        if w.get("id").and_then(Value::as_str)? != window_id {
+            return None;
+        }
+        let bounds: BoundsRect = serde_json::from_value(w.get("bounds")?.clone()).ok()?;
+        (bounds.x.is_finite()
+            && bounds.y.is_finite()
+            && bounds.width.is_finite()
+            && bounds.height.is_finite()
+            && bounds.width > 0.0
+            && bounds.height > 0.0)
+            .then_some(bounds)
+    })
 }
 
 pub async fn query_capture_frame(

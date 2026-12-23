@@ -4,7 +4,6 @@
 //! allowlisted session environment variables — NEVER spawns `sh -c` or any shell.
 
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
@@ -13,15 +12,14 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use serde_json::{json, Value};
-use tokio::io::AsyncWriteExt;
 
 use crate::clipboard::ClipboardSnapshot;
 use crate::driver::{
-    build_clean_command, spawn_allowlisted_app, AppLaunchAllowlist, CapturedFrame, ControlBounds,
-    CursorPoint, DesktopControlNode, DesktopNativeDriver, DisplayInfo, DriverCapabilities,
-    DriverDiagnostics, ForegroundWindowIdentity, HardwareActivityCounters, WindowInfo,
-    WindowLockState,
+    spawn_allowlisted_app, AppLaunchAllowlist, CapturedFrame, ControlBounds, CursorPoint,
+    DesktopControlNode, DesktopNativeDriver, DisplayInfo, DriverCapabilities, DriverDiagnostics,
+    ForegroundWindowIdentity, HardwareActivityCounters, WindowInfo, WindowLockState,
 };
+use crate::process_guard::{run_clean_command_output, run_clean_command_with_stdin};
 
 const XDOTOOL_BIN: &str = "/usr/bin/xdotool";
 const XCLIP_BIN: &str = "/usr/bin/xclip";
@@ -85,14 +83,7 @@ impl X11DesktopDriver {
         if !path.is_file() {
             return Err(format!("required desktop helper '{bin}' is not installed"));
         }
-        let output = build_clean_command(path)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await
-            .map_err(|e| format!("failed to execute '{bin}': {e}"))?;
+        let output = run_clean_command_output(path, args).await?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
             return Err(format!("'{bin}' exited with error: {stderr}"));
@@ -112,34 +103,7 @@ impl X11DesktopDriver {
         if !path.is_file() {
             return Err(format!("required desktop helper '{bin}' is not installed"));
         }
-        let mut child = build_clean_command(path)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("failed to spawn '{bin}': {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(stdin_bytes)
-                .await
-                .map_err(|e| format!("failed writing stdin to '{bin}': {e}"))?;
-            let _ = stdin.shutdown().await;
-            drop(stdin);
-        }
-        match tokio::time::timeout(CLIPBOARD_CMD_TIMEOUT, child.wait()).await {
-            Ok(Ok(status)) if status.success() => Ok(()),
-            Ok(Ok(status)) => Err(format!("'{bin}' exited with status {status}")),
-            Ok(Err(e)) => Err(format!("failed awaiting '{bin}': {e}")),
-            Err(_) => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                Err(format!(
-                    "'{bin}' timed out after {:?}",
-                    CLIPBOARD_CMD_TIMEOUT
-                ))
-            }
-        }
+        run_clean_command_with_stdin(path, args, stdin_bytes, CLIPBOARD_CMD_TIMEOUT).await
     }
 
     fn record_clipboard_ownership(&self, text: &str, marker: Option<&str>) {

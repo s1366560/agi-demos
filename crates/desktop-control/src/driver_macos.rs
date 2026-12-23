@@ -4,26 +4,27 @@
 //! session environment variables; zero shell execution and zero OS keychain deps.
 
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::Mutex as StdMutex;
+use std::time::Duration;
 
 use agistack_runtime::DesktopMouseButton;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use serde_json::{json, Value};
-use tokio::io::AsyncWriteExt;
 
 use crate::clipboard::ClipboardSnapshot;
 use crate::driver::{
-    build_clean_command, spawn_allowlisted_app, AppLaunchAllowlist, CapturedFrame, CursorPoint,
-    DesktopControlNode, DesktopNativeDriver, DisplayInfo, DriverCapabilities, DriverDiagnostics,
+    spawn_allowlisted_app, AppLaunchAllowlist, CapturedFrame, CursorPoint, DesktopControlNode,
+    DesktopNativeDriver, DisplayInfo, DriverCapabilities, DriverDiagnostics,
     ForegroundWindowIdentity, HardwareActivityCounters, WindowInfo, WindowLockState,
 };
+use crate::process_guard::{run_clean_command_output, run_clean_command_with_stdin};
 
 const PBCOPY_BIN: &str = "/usr/bin/pbcopy";
 const PBPASTE_BIN: &str = "/usr/bin/pbpaste";
 const SCREENCAPTURE_BIN: &str = "/usr/sbin/screencapture";
+const CLIPBOARD_CMD_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct MacOsState {
     locked_window_id: Option<String>,
@@ -158,13 +159,7 @@ impl DesktopNativeDriver for MacOsDesktopDriver {
         if !path.is_file() {
             return Err("pbpaste unavailable".into());
         }
-        let output = build_clean_command(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await
-            .map_err(|e| format!("failed to execute pbpaste: {e}"))?;
+        let output = run_clean_command_output(path, &[]).await?;
         let text = String::from_utf8_lossy(&output.stdout).to_string();
         let ownership_marker = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -188,25 +183,7 @@ impl DesktopNativeDriver for MacOsDesktopDriver {
         if !path.is_file() {
             return Err("pbcopy unavailable".into());
         }
-        let mut child = build_clean_command(path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("failed to spawn pbcopy: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(text.as_bytes())
-                .await
-                .map_err(|e| format!("failed writing pbcopy stdin: {e}"))?;
-        }
-        let status = child
-            .wait()
-            .await
-            .map_err(|e| format!("failed waiting on pbcopy: {e}"))?;
-        if !status.success() {
-            return Err("pbcopy exited with failure".into());
-        }
+        run_clean_command_with_stdin(path, &[], text.as_bytes(), CLIPBOARD_CMD_TIMEOUT).await?;
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.last_marker = marker.map(|m| (text.to_string(), m.to_string()));
         Ok(())
@@ -317,17 +294,11 @@ impl DesktopNativeDriver for MacOsDesktopDriver {
         if !path.is_file() {
             return Err("screencapture unavailable".into());
         }
-        let status = build_clean_command(path)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map_err(|e| format!("failed to run screencapture: {e}"))?;
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = run_clean_command_output(path, &arg_refs).await?;
         let bytes = tokio::fs::read(&tmp).await;
         let _ = tokio::fs::remove_file(&tmp).await;
-        if !status.success() {
+        if !output.status.success() {
             return Err("screencapture failed".into());
         }
         let bytes = bytes.map_err(|e| format!("failed reading capture output: {e}"))?;

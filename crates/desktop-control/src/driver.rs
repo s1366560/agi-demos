@@ -403,7 +403,8 @@ pub fn spawn_allowlisted_app(validated: &ValidatedAppLaunch) -> Result<u32, Stri
     Ok(pid)
 }
 
-/// Builds a `tokio::process::Command` with `env_clear()` and only [`ALLOWED_LAUNCH_ENV_VARS`].
+/// Builds a `tokio::process::Command` with `env_clear()`, `kill_on_drop(true)`,
+/// and only [`ALLOWED_LAUNCH_ENV_VARS`].
 pub fn build_clean_command(program: &Path) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(program);
     cmd.env_clear();
@@ -412,6 +413,7 @@ pub fn build_clean_command(program: &Path) -> tokio::process::Command {
             cmd.env(key, val);
         }
     }
+    cmd.kill_on_drop(true);
     cmd
 }
 

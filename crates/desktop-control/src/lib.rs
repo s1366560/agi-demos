@@ -23,6 +23,8 @@ pub mod driver_x11;
 #[cfg(target_os = "linux")]
 pub mod linux_detect;
 pub mod port;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(crate) mod process_guard;
 
 pub use arbiter::DesktopHardwareArbiter;
 pub use bridge_client::{

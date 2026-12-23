@@ -177,21 +177,23 @@ impl DesktopHardwareArbiter {
         P: FnOnce(T, u64) -> U,
     {
         let (_guard, mut epoch_rx, start_epoch) = self.lock_physical_input_with_epoch().await?;
-        let op_fut = op(start_epoch);
-        tokio::pin!(op_fut);
-        let outcome = loop {
-            tokio::select! {
-                biased;
-                changed = epoch_rx.changed() => {
-                    if changed.is_err() || *epoch_rx.borrow_and_update() != start_epoch {
-                        break Err("aborted_by_epoch_bump".into());
+        let outcome = {
+            let op_fut = op(start_epoch);
+            tokio::pin!(op_fut);
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = epoch_rx.changed() => {
+                        if changed.is_err() || *epoch_rx.borrow_and_update() != start_epoch {
+                            break Err("aborted_by_epoch_bump".into());
+                        }
                     }
-                }
-                res = &mut op_fut => {
-                    if *epoch_rx.borrow_and_update() != start_epoch {
-                        break Err("aborted_by_epoch_bump".into());
+                    res = &mut op_fut => {
+                        if *epoch_rx.borrow_and_update() != start_epoch {
+                            break Err("aborted_by_epoch_bump".into());
+                        }
+                        break res;
                     }
-                    break res;
                 }
             }
         };

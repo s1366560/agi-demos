@@ -221,3 +221,136 @@ async fn x11_port_delegates_display_and_non_numeric_window_capture_and_blocks_lo
     assert!(disp_resp.ok);
     assert_eq!(disp_resp.data["display_id"], "HDMI-1");
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_native_helper_is_killed_and_reaped_before_arbiter_releases_lock() {
+    use std::path::Path;
+    use std::process::{Command as StdCommand, Stdio};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+
+    let sleep_bin = ["/bin/sleep", "/usr/bin/sleep"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file())
+        .expect("unix sleep binary required for cancellation test");
+
+    struct PidCleanupGuard(Arc<AtomicU32>);
+    impl Drop for PidCleanupGuard {
+        fn drop(&mut self) {
+            let pid = self.0.load(Ordering::SeqCst);
+            if pid > 0 {
+                let _ = StdCommand::new("/bin/kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+
+    fn pid_is_alive(pid: u32) -> bool {
+        let status = StdCommand::new("/bin/ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .expect("invoke ps");
+        if !status.status.success() {
+            return false;
+        }
+        let stat = String::from_utf8_lossy(&status.stdout).trim().to_string();
+        !stat.is_empty()
+    }
+
+    let arbiter = Arc::new(DesktopHardwareArbiter::new());
+    let (pid_tx, pid_rx) = oneshot::channel::<u32>();
+    let recorded_pid = Arc::new(AtomicU32::new(0));
+    let _cleanup = PidCleanupGuard(Arc::clone(&recorded_pid));
+    let alive_during_release = Arc::new(AtomicBool::new(true));
+
+    let arb_task = Arc::clone(&arbiter);
+    let pid_store = Arc::clone(&recorded_pid);
+    let alive_flag = Arc::clone(&alive_during_release);
+    let sleep_path = Path::new(sleep_bin).to_path_buf();
+
+    let handle = tokio::spawn(async move {
+        let pid_store_rel = Arc::clone(&pid_store);
+        arb_task
+            .run_with_epoch_guard(
+                move |_epoch| async move {
+                    let child = crate::driver::build_clean_command(&sleep_path)
+                        .arg("30")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .map_err(|e| format!("spawn sleep failed: {e}"))?;
+                    let pid = child.id().expect("child pid");
+                    pid_store.store(pid, Ordering::SeqCst);
+                    let _ = pid_tx.send(pid);
+                    let mut guard = crate::process_guard::KillAndReapChild::new(child);
+                    let _ = guard
+                        .child_mut()
+                        .expect("child present")
+                        .wait()
+                        .await
+                        .map_err(|e| format!("wait sleep failed: {e}"))?;
+                    guard.disarm();
+                    Ok(())
+                },
+                move || async move {
+                    let pid = pid_store_rel.load(Ordering::SeqCst);
+                    // Verify the child is already killed and reaped strictly before
+                    // release_modifiers runs and before the arbiter releases its lock.
+                    alive_flag.store(pid_is_alive(pid), Ordering::SeqCst);
+                },
+            )
+            .await
+    });
+
+    let pid = tokio::time::timeout(Duration::from_secs(5), pid_rx)
+        .await
+        .expect("sleep helper should spawn")
+        .expect("pid channel ok");
+    assert!(pid_is_alive(pid), "helper should be running before cancel");
+
+    arbiter.bump_epoch();
+
+    let result = tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("cancelled arbiter op should return promptly")
+        .expect("task join ok");
+    assert!(result.is_err(), "epoch bump must cancel in-flight helper");
+    assert!(
+        !alive_during_release.load(Ordering::SeqCst),
+        "native input helper (pid {pid}) must be terminated before release_modifiers/unlock"
+    );
+    assert!(
+        !pid_is_alive(pid),
+        "native input helper (pid {pid}) must not remain running or zombie after cancel"
+    );
+
+    // Also verify run_clean_command_output itself aborts promptly on epoch bump.
+    let arb2 = Arc::clone(&arbiter);
+    let sleep_path2 = Path::new(sleep_bin).to_path_buf();
+    let h2 = tokio::spawn(async move {
+        arb2.run_with_epoch_guard(
+            move |_epoch| async move {
+                crate::process_guard::run_clean_command_output(&sleep_path2, &["30"])
+                    .await
+                    .map(|_| ())
+            },
+            || async {},
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    arbiter.bump_epoch();
+    let res2 = tokio::time::timeout(Duration::from_secs(5), h2)
+        .await
+        .expect("cancelled run_clean_command_output must return promptly")
+        .expect("task join ok");
+    assert!(res2.is_err());
+}
