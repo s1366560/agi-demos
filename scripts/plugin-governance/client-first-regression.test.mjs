@@ -433,4 +433,84 @@ test('C6/C7 regression: shared multi-plugin changesets defer atomically and defe
   applyReleasePlanTransaction({ repoRoot: dualTrackWs.root, plan: dualPlan, dryRun: false });
   const dualVerified = verifyReleasePlan({ repoRoot: dualTrackWs.root, liveBaseline: dualBaseline });
   assert.equal(dualVerified.valid, true, JSON.stringify(dualVerified.issues));
+
+  // Published deferred plugin whose workspace version was manually bumped (strictNoManualVersionBump=false)
+  // MUST have its version metadata reconciled back to the retained published version so an
+  // independently publishing sibling passes verifyReleasePlan cleanly.
+  const driftWs = createSyntheticWorkspace(t, { includeCurated: false });
+  const driftInv0 = loadWorkspaceInventory(driftWs.root);
+  const driftBaseline = driftWs.buildBaseline({
+    'agistack.bot': {
+      latest_stable_version: '0.3.6',
+      exported_versions: ['0.3.6'],
+      contract_fingerprint: driftInv0.byId.get('agistack.bot').contractFingerprint,
+    },
+  });
+  const bumpBotFiles = [
+    'plugins/agistack.bot/agistack-plugin.toml',
+    'plugins/agistack.bot/backend/Cargo.toml',
+    'plugins/agistack.bot/ui/package.json',
+  ];
+  for (const rel of bumpBotFiles) {
+    const abs = path.join(driftWs.root, rel);
+    if (!fs.existsSync(abs)) continue;
+    fs.writeFileSync(abs, fs.readFileSync(abs, 'utf8').replaceAll('0.3.6', '0.3.7'), 'utf8');
+  }
+  const driftLockPath = path.join(driftWs.root, 'Cargo.lock');
+  if (fs.existsSync(driftLockPath)) {
+    fs.writeFileSync(
+      driftLockPath,
+      fs.readFileSync(driftLockPath, 'utf8').replace(
+        /(\[\[package\]\]\s*\nname = "agistack-bot"\s*\nversion = ")0\.3\.6(")/,
+        '$10.3.7$2',
+      ),
+      'utf8',
+    );
+  }
+  const driftBotManifest = path.join(driftWs.root, 'plugins/agistack.bot/agistack-plugin.toml');
+  fs.writeFileSync(
+    driftBotManifest,
+    fs.readFileSync(driftBotManifest, 'utf8').replace(
+      'host_api = "^0.2.0"',
+      'host_api = "^0.2.0"\nrequired_capabilities = ["desktop:gpu-accel"]',
+    ),
+    'utf8',
+  );
+  fs.appendFileSync(path.join(driftWs.root, 'plugins/agistack.agent-runtime/backend/src/lib.rs'), '\n// sibling ok\n');
+  driftWs.writeChangeset('cs-bot-cap.json', {
+    schema_version: 1,
+    id: 'cs-bot-cap',
+    summary: 'Bot needs unavailable GPU capability',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'patch' }],
+  });
+  driftWs.writeChangeset('cs-agent-ok.json', {
+    schema_version: 1,
+    id: 'cs-agent-ok',
+    summary: 'Compatible sibling patch',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+  const driftInv1 = loadWorkspaceInventory(driftWs.root);
+  const driftGraph1 = resolvePluginGraph(driftWs.root, driftInv1);
+  const driftCs1 = loadChangesets(driftWs.root);
+  const driftDet1 = detectChanges({ inventory: driftInv1, graph: driftGraph1, baseline: driftBaseline, changesets: driftCs1 });
+  const driftPlan = buildReleasePlan({
+    inventory: driftInv1,
+    graph: driftGraph1,
+    baseline: driftBaseline,
+    changesets: driftCs1,
+    detections: driftDet1,
+    mode: 'plan',
+    enforceContractAudit: true,
+    strictNoManualVersionBump: false,
+    clientReleases: [oldClient.release],
+    trustedClientKeys: oldClient.trustedKeys,
+  });
+  assert.equal(driftPlan.status, 'READY', JSON.stringify(driftPlan.blockers));
+  const driftBotItem = driftPlan.items.find((i) => i.plugin_id === 'agistack.bot');
+  assert.equal(driftBotItem.action, 'deferred_waiting_for_client');
+  assert.equal(driftBotItem.to_version, '0.3.6');
+  applyReleasePlanTransaction({ repoRoot: driftWs.root, plan: driftPlan, dryRun: false });
+  const driftVerified = verifyReleasePlan({ repoRoot: driftWs.root, liveBaseline: driftBaseline });
+  assert.equal(driftVerified.valid, true, JSON.stringify(driftVerified.issues));
+  assert.equal(loadWorkspaceInventory(driftWs.root).byId.get('agistack.bot').version, '0.3.6');
 });

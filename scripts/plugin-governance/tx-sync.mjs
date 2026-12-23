@@ -150,7 +150,10 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
   };
 
   for (const item of plan.items) {
-    if (item.action !== 'publish' && item.action !== 'reuse') continue;
+    const isReconcilableDeferred = item.action === 'deferred_waiting_for_client'
+      && item.from_version !== null
+      && item.to_version !== null;
+    if (item.action !== 'publish' && item.action !== 'reuse' && !isReconcilableDeferred) continue;
     const plugin = activeInventory.byId.get(item.plugin_id);
     if (!plugin) throw new Error(`Plan references unknown workspace plugin '${item.plugin_id}'`);
 
