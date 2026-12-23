@@ -111,6 +111,19 @@ export function orchestrateReleasePr({
   const root = path.resolve(repoRoot);
   const gitAvailable = isGitRepo(root);
   const baseSha = gitAvailable ? runGit(root, ['rev-parse', baseBranch]) : '00000000';
+  if (gitAvailable) {
+    const headSha = runGit(root, ['rev-parse', 'HEAD']);
+    if (headSha !== baseSha) {
+      throw new Error(
+        `HEAD (${headSha.slice(0, 8)}) does not match baseBranch '${baseBranch}' (${baseSha.slice(0, 8)}); checkout '${baseBranch}' before orchestrating Release PRs`,
+      );
+    }
+    if (!dryRun && runGit(root, ['status', '--porcelain']).length > 0) {
+      throw new Error(
+        'Cannot create Release PR from a dirty git worktree; commit or stash uncommitted changes first',
+      );
+    }
+  }
   const shortSha = baseSha.slice(0, 8);
 
   const inventory = loadWorkspaceInventory(root);
@@ -196,13 +209,6 @@ export function orchestrateReleasePr({
 
   if (!gitAvailable) {
     throw new Error(`Cannot create non-dry-run Release PR outside a git repository (${root})`);
-  }
-
-  const dirtyStatus = runGit(root, ['status', '--porcelain']);
-  if (dirtyStatus.length > 0) {
-    throw new Error(
-      'Cannot create Release PR from a dirty git worktree; commit or stash uncommitted changes first',
-    );
   }
 
   const startBranch = runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']);

@@ -112,6 +112,17 @@ export function runPublishStateMachine({
     ...extra,
   });
 
+  const handleAdapterError = (err, pluginId, fallbackCode) => {
+    errorMessage = err instanceof Error ? err.message : String(err);
+    if (err?.retryable || err?.cancelled) {
+      transition(PUBLISH_STATE.FAILED_RETRYABLE);
+    } else {
+      blockers.push({ code: err?.code ?? fallbackCode, plugin_id: pluginId, message: errorMessage });
+      transition(PUBLISH_STATE.FAILED_BLOCKED);
+    }
+    return makeReceipt();
+  };
+
   // 1) PREFLIGHT
   transition(PUBLISH_STATE.PREFLIGHT);
   if (!adapter.hasSigningCredentials()) {
@@ -180,7 +191,12 @@ export function runPublishStateMachine({
   // 3) VERIFY_ALL — All-or-Nothing barrier BEFORE any external publishRelease write
   transition(PUBLISH_STATE.VERIFY_ALL);
   for (const entry of builtEntries) {
-    const sigCheck = adapter.verifySignedArtifact(entry.built, trustedKeyIds);
+    let sigCheck;
+    try {
+      sigCheck = adapter.verifySignedArtifact(entry.built, trustedKeyIds);
+    } catch (err) {
+      return handleAdapterError(err, entry.item.plugin_id, 'BLOCK_VERIFY_FAILED');
+    }
     if (!sigCheck.ok) {
       blockers.push({
         code: sigCheck.code ?? 'BLOCK_SIGNER_MISMATCH',
@@ -190,7 +206,12 @@ export function runPublishStateMachine({
       continue;
     }
 
-    const existing = adapter.getExistingRelease(entry.built.tag);
+    let existing;
+    try {
+      existing = adapter.getExistingRelease(entry.built.tag);
+    } catch (err) {
+      return handleAdapterError(err, entry.item.plugin_id, 'BLOCK_VERIFY_FAILED');
+    }
     if (existing) {
       const check = verifyExistingReleaseForIdempotentReuse(existing, entry.built, trustedKeyIds);
       if (check.ok) {
@@ -207,7 +228,12 @@ export function runPublishStateMachine({
 
   for (const item of reuseItems) {
     const livePkg = liveBaseline?.packages?.[item.plugin_id] ?? null;
-    const reuseCheck = adapter.verifyReusedRelease(item, livePkg, trustedKeyIds);
+    let reuseCheck;
+    try {
+      reuseCheck = adapter.verifyReusedRelease(item, livePkg, trustedKeyIds);
+    } catch (err) {
+      return handleAdapterError(err, item.plugin_id, 'BLOCK_VERIFY_FAILED');
+    }
     if (!reuseCheck.ok) {
       blockers.push({
         code: reuseCheck.code ?? 'BLOCK_CORRUPTED_BASELINE',
@@ -256,7 +282,12 @@ export function runPublishStateMachine({
     while (!done) {
       if (attempt > 0) {
         // Idempotent read-back before retrying in case previous write committed remotely before losing receipt
-        const readBack = adapter.getExistingRelease(built.tag);
+        let readBack;
+        try {
+          readBack = adapter.getExistingRelease(built.tag);
+        } catch (err) {
+          return handleAdapterError(err, built.plugin_id, 'BLOCK_VERIFY_FAILED');
+        }
         if (readBack) {
           const check = verifyExistingReleaseForIdempotentReuse(readBack, built, trustedKeyIds);
           if (check.ok) {

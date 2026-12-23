@@ -323,3 +323,49 @@ test('publish state machine dryRun validates newly simulated releases in generat
   const idxAgent = dryMarket.stats.lastIndex.packages.find((p) => p.id === 'agistack.agent-runtime');
   assert.ok(idxAgent.versions.some((v) => v.version === '0.3.14'));
 });
+
+test('orchestrateReleasePr refuses mismatched HEAD checkout before planning or closing waiting Release PRs', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6' });
+  const baseline = fx.buildBaseline();
+  initGitWithBareRemote(t, fx.root);
+  const prClient = createInMemoryPrClient();
+
+  // Save an older branch before landing a bot release on main
+  git(fx.root, ['branch', 'feat/older-branch', 'main']);
+
+  fx.write('plugins/agistack.bot/backend/src/lib.rs', 'pub fn run_bot() -> u32 { 77 }\n');
+  fx.writeChangeset('bot-waiting.json', {
+    schema_version: 1,
+    id: 'bot-waiting',
+    summary: 'Waiting bot release',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'patch' }],
+  });
+  git(fx.root, ['add', '-A']);
+  git(fx.root, ['commit', '-m', 'feat(bot): waiting change']);
+  git(fx.root, ['push', 'origin', 'main']);
+
+  const pr1 = orchestrateReleasePr({
+    repoRoot: fx.root,
+    baseBranch: 'main',
+    remote: 'origin',
+    liveBaseline: baseline,
+    prClient,
+  });
+  assert.equal(pr1.action, 'CREATED_PR');
+  assert.equal(pr1.pr.number, 1);
+
+  // Switch to older feature branch while passing baseBranch: 'main' -> MUST reject and keep PR #1 open
+  git(fx.root, ['checkout', 'feat/older-branch']);
+  assert.throws(
+    () => orchestrateReleasePr({
+      repoRoot: fx.root,
+      baseBranch: 'main',
+      remote: 'origin',
+      liveBaseline: baseline,
+      prClient,
+    }),
+    /HEAD|baseBranch|mismatch/i,
+  );
+  assert.equal(prClient.getPr(1).state, 'open');
+  assert.equal(prClient.listOpenReleasePrs().length, 1);
+});

@@ -297,3 +297,61 @@ test('ordinary refreshes (unrelated main commits, dry-run/scheduled reruns) neve
   assert.equal(verified.status, 'VALID');
   assert.equal(verified.plan_sha256, formalPr.plan.plan_sha256);
 });
+
+test('adapter read failures during VERIFY_ALL or lost-receipt read-back return structured FAILED_RETRYABLE receipts without uncaught throws', (t) => {
+  // 1) Retryable timeout during VERIFY_ALL getExistingRelease -> FAILED_RETRYABLE receipt, zero publishes
+  const fx1 = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6', lspVersion: '0.3.6' });
+  const base1 = fx1.buildBaseline();
+  initRepo(t, fx1.root);
+  const market1 = createMockMarketAdapter({ initialBaseline: base1 });
+  prepareThreePluginRelease(t, fx1, market1, createInMemoryPrClient());
+
+  const timeoutVerifyAdapter = {
+    ...market1,
+    getExistingRelease() {
+      const err = new Error('GitHub API read timeout during VERIFY_ALL');
+      err.retryable = true;
+      throw err;
+    },
+  };
+  const verifyTimeoutReceipt = runPublishStateMachine({ repoRoot: fx1.root, adapter: timeoutVerifyAdapter });
+  assert.equal(verifyTimeoutReceipt.state, PUBLISH_STATE.FAILED_RETRYABLE);
+  assert.match(verifyTimeoutReceipt.error, /timeout/i);
+  assert.equal(market1.stats.publishes.length, 0);
+
+  // 2) Retryable timeout during lost-receipt read-back after agent-runtime succeeded -> FAILED_RETRYABLE receipt preserving published=[agent-runtime]
+  const fx2 = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6', lspVersion: '0.3.6' });
+  const base2 = fx2.buildBaseline();
+  initRepo(t, fx2.root);
+  const market2 = createMockMarketAdapter({
+    initialBaseline: base2,
+    loseReceiptForPluginId: 'agistack.bot',
+  });
+  prepareThreePluginRelease(t, fx2, market2, createInMemoryPrClient());
+
+  let getCalls = 0;
+  const timeoutReadbackAdapter = {
+    ...market2,
+    getExistingRelease(tag) {
+      getCalls += 1;
+      // First 3 calls are during VERIFY_ALL (3 publish items); 4th call is retry read-back for agistack.bot
+      if (getCalls > 3 && tag === formatReleaseTag('agistack.bot', '0.3.7')) {
+        const err = new Error('GitHub API read timeout during lost-receipt read-back');
+        err.retryable = true;
+        throw err;
+      }
+      return market2.getExistingRelease(tag);
+    },
+  };
+  const readbackTimeoutReceipt = runPublishStateMachine({
+    repoRoot: fx2.root,
+    adapter: timeoutReadbackAdapter,
+    maxTransientRetries: 1,
+  });
+  assert.equal(readbackTimeoutReceipt.state, PUBLISH_STATE.FAILED_RETRYABLE);
+  assert.match(readbackTimeoutReceipt.error, /read-back/i);
+  assert.equal(readbackTimeoutReceipt.published.length, 1);
+  assert.equal(readbackTimeoutReceipt.published[0].plugin_id, 'agistack.agent-runtime');
+  assert.equal(market2.stats.indexGenerations, 0);
+  assert.equal(market2.stats.pagesDeploys, 0);
+});
