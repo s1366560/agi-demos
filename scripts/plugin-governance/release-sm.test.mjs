@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -215,4 +215,37 @@ test('runPublishStateMachine enforces all-or-nothing VERIFY_ALL barrier, selecti
 
   // Sanity check trusted key ID reference
   assert.equal(market.trustedKeyId, TRUSTED_KEY_ID);
+});
+
+test('orchestrateReleasePr rejects dirty worktrees before mutating git state so caller edits are never discarded', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13' });
+  const baseline = fx.buildBaseline();
+  fx.write('README.md', '# Original\n');
+  initGitWithBareRemote(t, fx.root);
+
+  // Land a releasable change on main
+  fx.write('plugins/agistack.agent-runtime/backend/src/lib.rs', 'pub fn run_agent() -> u32 { 88 }\n');
+  fx.writeChangeset('dirty-test.json', {
+    schema_version: 1,
+    id: 'dirty-test',
+    summary: 'Patch agent',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+  git(fx.root, ['add', '-A']);
+  git(fx.root, ['commit', '-m', 'feat: releasable change']);
+
+  // Leave an unrelated uncommitted edit in README.md
+  fx.write('README.md', '# Caller uncommitted draft\n');
+
+  assert.throws(
+    () => orchestrateReleasePr({
+      repoRoot: fx.root,
+      baseBranch: 'main',
+      remote: 'origin',
+      liveBaseline: baseline,
+      prClient: createInMemoryPrClient(),
+    }),
+    /dirty|uncommitted/i,
+  );
+  assert.equal(readFileSync(path.join(fx.root, 'README.md'), 'utf8'), '# Caller uncommitted draft\n');
 });

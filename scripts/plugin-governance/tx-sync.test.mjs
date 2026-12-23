@@ -270,3 +270,27 @@ test('applyReleasePlanTransaction rejects stale plans if consumed changesets wer
   );
   assert.equal(existsSync(path.join(fx.root, 'market/release-plan.json')), false);
 });
+
+test('explicit curated plugin bump passes verifyReleasePlan immediately after applyReleasePlanTransaction', (t) => {
+  const fx = createSyntheticWorkspace(t);
+  fx.write('crates/ptc-wasm/src/lib.rs', 'pub fn engine() -> u32 { 1 }\n');
+  const baseline = fx.buildBaseline();
+
+  // Change curated runtime input and submit explicit curated patch changeset -> 2.0.1 -> 2.0.2
+  fx.write('crates/ptc-wasm/src/lib.rs', 'pub fn engine() -> u32 { 2 }\n');
+  fx.writeChangeset('curated-bump.json', {
+    schema_version: 1,
+    id: 'curated-bump',
+    summary: 'Bump curated json-tools for ptc-wasm update',
+    changes: [{ plugin_id: 'agistack-plugin-json-tools', bump: 'patch' }],
+  });
+
+  const { inventory, plan } = planWorkspace(fx.root, baseline);
+  assert.equal(plan.status, 'READY');
+  assert.equal(plan.items.find((i) => i.plugin_id === 'agistack-plugin-json-tools').to_version, '2.0.2');
+
+  applyReleasePlanTransaction({ repoRoot: fx.root, plan, inventory });
+  const verified = verifyReleasePlan({ repoRoot: fx.root, liveBaseline: baseline });
+  assert.equal(verified.valid, true, `Expected curated transaction to verify cleanly, got: ${JSON.stringify(verified.issues)}`);
+  assert.equal(verified.status, 'VALID');
+});

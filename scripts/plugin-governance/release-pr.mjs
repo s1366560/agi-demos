@@ -171,6 +171,13 @@ export function orchestrateReleasePr({
     throw new Error(`Cannot create non-dry-run Release PR outside a git repository (${root})`);
   }
 
+  const dirtyStatus = runGit(root, ['status', '--porcelain']);
+  if (dirtyStatus.length > 0) {
+    throw new Error(
+      'Cannot create Release PR from a dirty git worktree; commit or stash uncommitted changes first',
+    );
+  }
+
   const startBranch = runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
   const startRef = startBranch === 'HEAD' ? runGit(root, ['rev-parse', 'HEAD']) : startBranch;
   let createdLocalBranch = false;
