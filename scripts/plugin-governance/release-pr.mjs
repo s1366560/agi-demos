@@ -79,7 +79,6 @@ export function orchestrateReleasePr({
   payloadProbe = null,
   prClient,
   dryRun = false,
-  dependencyRangeUpdates = null,
   forceVerifyUnchanged = false,
 }) {
   const root = path.resolve(repoRoot);
@@ -155,7 +154,6 @@ export function orchestrateReleasePr({
       repoRoot: root,
       plan,
       inventory,
-      dependencyRangeUpdates,
       dryRun: true,
     });
     return {
@@ -174,6 +172,7 @@ export function orchestrateReleasePr({
   }
 
   const startBranch = runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  const startRef = startBranch === 'HEAD' ? runGit(root, ['rev-parse', 'HEAD']) : startBranch;
   let createdLocalBranch = false;
   let pushed = false;
 
@@ -186,7 +185,6 @@ export function orchestrateReleasePr({
       repoRoot: root,
       plan,
       inventory,
-      dependencyRangeUpdates,
       dryRun: false,
     });
 
@@ -240,7 +238,7 @@ export function orchestrateReleasePr({
   } catch (err) {
     if (createdLocalBranch && !pushed) {
       try {
-        runGit(root, ['checkout', '--force', startBranch]);
+        runGit(root, ['checkout', '--force', startRef]);
         runGit(root, ['branch', '-D', branchName]);
       } catch { /* best-effort local cleanup of unpushed failed branch */ }
     }
@@ -248,7 +246,7 @@ export function orchestrateReleasePr({
   } finally {
     try {
       const current = runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD']);
-      if (current !== startBranch) runGit(root, ['checkout', startBranch]);
+      if (current !== startBranch) runGit(root, ['checkout', startRef]);
     } catch { /* ignore if already restored */ }
   }
 }

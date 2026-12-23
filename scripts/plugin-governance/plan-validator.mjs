@@ -153,12 +153,21 @@ export function verifyReleasePlan({
   }
 
   // 3) Recompute inventory, graph, Cargo.lock versions, and check plugin set parity
+  if (!liveBaseline || typeof liveBaseline !== 'object' || !liveBaseline.packages || typeof liveBaseline.packages !== 'object') {
+    return {
+      valid: false,
+      status: 'BLOCKED',
+      plan_id: plan.plan_id,
+      plan_sha256: plan.plan_sha256,
+      issues: [{ code: 'BLOCK_MISSING_BASELINE', plugin_id: '*', message: 'Live published baseline is missing or invalid' }],
+    };
+  }
   const inventory = loadWorkspaceInventory(root);
   const graph = resolvePluginGraph(root, inventory);
   const cargoLockVersions = loadLocalCargoLockVersions(root);
   const trustedKeyIds = new Set(inventory.trustedPublisherKeyIds ?? []);
   const planItemsById = new Map(plan.items.map((item) => [item.plugin_id, item]));
-  const livePackages = liveBaseline?.packages ?? {};
+  const livePackages = liveBaseline.packages;
 
   if (trustedKeyIds.size === 0) {
     issues.push({
@@ -196,7 +205,10 @@ export function verifyReleasePlan({
     for (const err of plugin.versionParityErrors) {
       issues.push({ code: 'BLOCK_VERSION_PARITY_SKEW', plugin_id: plugin.id, message: err });
     }
-    if (plugin.version !== item.to_version) {
+    const versionMatches = plugin.origin === 'curated'
+      ? (plugin.exportedVersions ?? [plugin.version]).includes(item.to_version)
+      : plugin.version === item.to_version;
+    if (!versionMatches) {
       issues.push({
         code: 'BLOCK_VERSION_PARITY_SKEW',
         plugin_id: plugin.id,
@@ -249,7 +261,11 @@ export function verifyReleasePlan({
         continue;
       }
       if (!validateBaselineEntry(plugin.id, livePkg, trustedKeyIds, issues)) continue;
-      const liveFloor = maxSemver([livePkg.latest_stable_version, livePkg.latest_prerelease_version]);
+      const liveFloor = maxSemver([
+        livePkg.latest_stable_version,
+        livePkg.latest_prerelease_version,
+        ...(Array.isArray(livePkg.exported_versions) ? livePkg.exported_versions : []),
+      ]);
       if (liveFloor !== item.to_version) {
         issues.push({
           code: 'PUBLISHED_VERSION_DRIFT_REPLAN_REQUIRED',
@@ -269,9 +285,19 @@ export function verifyReleasePlan({
         });
       }
     } else if (item.action === 'publish') {
-      if (livePkg) {
+      if (!livePkg && item.bump_source !== 'initial' && item.from_version) {
+        issues.push({
+          code: 'PUBLISHED_VERSION_DRIFT_REPLAN_REQUIRED',
+          plugin_id: plugin.id,
+          message: `Expected live baseline entry for ${plugin.id}@${item.from_version} is missing`,
+        });
+      } else if (livePkg) {
         if (!validateBaselineEntry(plugin.id, livePkg, trustedKeyIds, issues)) continue;
-        const liveFloor = maxSemver([livePkg.latest_stable_version, livePkg.latest_prerelease_version]);
+        const liveFloor = maxSemver([
+        livePkg.latest_stable_version,
+        livePkg.latest_prerelease_version,
+        ...(Array.isArray(livePkg.exported_versions) ? livePkg.exported_versions : []),
+      ]);
         if (item.bump_source === 'initial' && liveFloor !== null) {
           const sameResume = allowAlreadyPublishedSameVersion && liveFloor === item.to_version;
           if (!sameResume) {

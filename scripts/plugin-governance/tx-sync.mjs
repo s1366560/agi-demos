@@ -57,36 +57,6 @@ function replacePackageJsonVersion(content, nextVersion, relPath) {
   return content.replace(re, `$1"${nextVersion}"`);
 }
 
-function updateDependencyRangeInManifest(content, targetId, nextRange, relPath) {
-  const lines = content.split(/\r?\n/);
-  let inDep = false;
-  let matchedBlock = false;
-  let updated = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (trimmed.startsWith('[')) {
-      inDep = trimmed === '[[dependencies]]';
-      matchedBlock = false;
-      continue;
-    }
-    if (!inDep) continue;
-    const targetMatch = /^(?:target|id)\s*=\s*"([^"]*)"/.exec(trimmed);
-    if (targetMatch) {
-      matchedBlock = targetMatch[1] === targetId;
-      continue;
-    }
-    if (matchedBlock && /^version_range\s*=\s*"[^"]*"/.test(trimmed)) {
-      lines[i] = lines[i].replace(/^(\s*version_range\s*=\s*)"[^"]*"/, `$1"${nextRange}"`);
-      updated = true;
-      break;
-    }
-  }
-  if (!updated) {
-    throw new Error(`Could not update version_range for dependency '${targetId}' in ${relPath}`);
-  }
-  return lines.join('\n');
-}
-
 function updateCargoLockVersions(content, updatesByPkgName) {
   if (updatesByPkgName.size === 0) return content;
   const parts = content.split(/(?=^\[\[package\]\]\s*$)/m);
@@ -122,7 +92,7 @@ function updateCuratedCatalogVersion(content, pluginId, nextVersion, relPath) {
   return content.replace(re, `$1${nextVersion}$3`);
 }
 
-function stageTransaction({ repoRoot, plan, inventory, planPath, dependencyRangeUpdates }) {
+function stageTransaction({ repoRoot, plan, inventory, planPath }) {
   const writes = new Map();
   const deletes = new Set();
   const cargoLockUpdates = new Map();
@@ -165,25 +135,10 @@ function stageTransaction({ repoRoot, plan, inventory, planPath, dependencyRange
     }
   }
 
-  // Optional consumer dependency version_range sync inside the same transaction
-  const effectiveRanges = new Map();
-  for (const upd of dependencyRangeUpdates ?? []) {
-    const plugin = inventory.byId.get(upd.plugin_id);
-    if (!plugin || plugin.origin !== 'official') {
-      throw new Error(`Invalid dependencyRangeUpdates plugin '${upd.plugin_id}'`);
-    }
-    const manifestRel = `${plugin.dir}/agistack-plugin.toml`;
-    writes.set(
-      manifestRel,
-      updateDependencyRangeInManifest(readCurrent(manifestRel), upd.target, upd.version_range, manifestRel),
-    );
-    effectiveRanges.set(`${upd.plugin_id}->${upd.target}`, upd.version_range);
-  }
-
   // Re-verify every cross-plugin dependency range against planned target versions before writing
   for (const plugin of inventory.officialPlugins) {
     for (const dep of plugin.dependencies) {
-      const range = effectiveRanges.get(`${plugin.id}->${dep.target}`) ?? dep.version_range;
+      const range = dep.version_range;
       if (!range) continue;
       const targetVer = plannedVersions.get(dep.target);
       if (targetVer && !satisfiesRange(targetVer, range)) {
@@ -228,7 +183,6 @@ export function applyReleasePlanTransaction({
   plan,
   inventory,
   planPath = 'market/release-plan.json',
-  dependencyRangeUpdates = null,
   dryRun = false,
   fsOps = null,
 }) {
@@ -246,7 +200,6 @@ export function applyReleasePlanTransaction({
     plan,
     inventory,
     planPath,
-    dependencyRangeUpdates,
   });
   const plannedWrites = [...writes.keys()].sort();
   const plannedDeletes = [...deletes].sort();

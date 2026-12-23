@@ -175,3 +175,45 @@ test('CLI plan and precheck never compare working tree against itself when --bas
   assert.equal(autoPlan.items.find((i) => i.plugin_id === 'agistack.bot').to_version, '0.3.7');
   assert.equal(autoPlan.items.find((i) => i.plugin_id === 'agistack.agent-runtime').verdict, 'REUSE_PUBLISHED');
 });
+
+test('CLI apply-plan, verify-plan, and publish-dry-run run full offline Stage 3 flow with zero real secrets', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6' });
+  const baselinePath = path.join(fx.root, 'market/release-state.json');
+  fx.write('market/release-state.json', JSON.stringify(fx.buildBaseline(), null, 2));
+
+  fx.write('plugins/agistack.agent-runtime/backend/src/lib.rs', 'pub fn run_agent() -> u32 { 101 }\n');
+  fx.writeChangeset('cli-stage3.json', {
+    schema_version: 1,
+    id: 'cli-stage3',
+    summary: 'Stage 3 CLI dry-run flow',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+
+  // 1) Generate plan
+  const planOut = runCli(['plan', '--root', fx.root, '--format', 'json']);
+  const planFile = path.join(fx.root, 'candidate-plan.json');
+  writeFileSync(planFile, planOut);
+
+  // 2) apply-plan defaults to dry-run (does not mutate manifests)
+  const dryApply = JSON.parse(runCli(['apply-plan', '--root', fx.root, '--plan', planFile]));
+  assert.equal(dryApply.dry_run, true);
+  assert.ok(dryApply.planned_writes.includes('market/release-plan.json'));
+
+  // 3) apply-plan --write executes atomic transaction inside synthetic fixture
+  const realApply = JSON.parse(runCli(['apply-plan', '--root', fx.root, '--plan', planFile, '--write']));
+  assert.equal(realApply.dry_run, false);
+
+  // 4) verify-plan passes post-transaction against baseline without re-bumping
+  const verified = JSON.parse(runCli(['verify-plan', '--root', fx.root, '--baseline', baselinePath]));
+  assert.equal(verified.valid, true);
+  assert.equal(verified.status, 'VALID');
+
+  // 5) publish-dry-run executes the full serial state machine offline without touching GitHub or signing keys
+  const receipt = JSON.parse(runCli(['publish-dry-run', '--root', fx.root, '--baseline', baselinePath]));
+  assert.equal(receipt.state, 'COMPLETED');
+  assert.equal(receipt.dry_run, true);
+  assert.equal(receipt.published.length, 1);
+  assert.equal(receipt.published[0].plugin_id, 'agistack.agent-runtime');
+  assert.equal(receipt.published[0].version, '0.3.14');
+  assert.ok(receipt.reused.some((r) => r.plugin_id === 'agistack.bot'));
+});
