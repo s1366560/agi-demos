@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 
 use crate::DispatchMode;
 
+mod execution;
+pub use execution::{PluginActivation, PluginExecution, PluginRuntimeSpec};
 mod extensions;
 mod notifications;
 pub use extensions::*;
@@ -23,6 +25,7 @@ pub use ui::*;
 
 pub const PLUGIN_SCHEMA_VERSION_V2: &str = "2.0";
 pub const PLUGIN_SCHEMA_VERSION_V2_1: &str = "2.1";
+pub const PLUGIN_SCHEMA_VERSION_V2_2: &str = "2.2";
 
 /// Packaging / execution format of a plugin.
 ///
@@ -156,36 +159,6 @@ impl PluginToolSpec {
 
 fn default_tool_schema() -> Value {
     json!({ "type": "object", "properties": {} })
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[cfg_attr(
-    test,
-    ts(
-        export,
-        export_to = "../../../packages/plugin-contracts/src/generated/"
-    )
-)]
-pub struct PluginRuntimeSpec {
-    pub kind: PluginRuntimeKind,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
-    pub parallel: bool,
-    #[serde(default)]
-    pub entry: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub bytecode_entry: Option<String>,
-    #[serde(default)]
-    pub tools: Vec<PluginToolSpec>,
-    #[serde(default)]
-    pub allowed_host_tools: Vec<String>,
-    #[serde(default)]
-    #[cfg_attr(test, ts(type = "Array<import('../json').Json>"))]
-    pub mcp_servers: Vec<Value>,
-    #[serde(default)]
-    pub limits: PluginRuntimeLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -583,6 +556,8 @@ impl PluginManifestV2 {
             listed_by_default: true,
             compatibility: PluginCompatibilitySpec::default(),
             runtime: PluginRuntimeSpec {
+                execution: None,
+                activation: None,
                 parallel: false,
                 bytecode_entry: None,
                 kind,
@@ -604,9 +579,9 @@ impl PluginManifestV2 {
         }
     }
 
-    /// A missing declaration keeps legacy delivery. Only a 2.1 declaration defaults to Emit.
+    /// A missing declaration keeps legacy delivery. Schema 2.1 and later default to Emit.
     pub fn publish_mode(&self, topic: &str) -> Option<DispatchMode> {
-        if self.schema_version != PLUGIN_SCHEMA_VERSION_V2_1 {
+        if !self.supports_portable_runtime() {
             return None;
         }
         self.events
@@ -619,7 +594,9 @@ impl PluginManifestV2 {
     /// Select the standalone SDK target without changing identity, declarations or grants.
     pub fn into_wasm_module(mut self) -> Self {
         if self.runtime.kind == PluginRuntimeKind::NativeModule {
-            self.schema_version = PLUGIN_SCHEMA_VERSION_V2_1.into();
+            if self.schema_version == PLUGIN_SCHEMA_VERSION_V2 {
+                self.schema_version = PLUGIN_SCHEMA_VERSION_V2_1.into();
+            }
             self.runtime.kind = PluginRuntimeKind::WasmModule;
             self.runtime.entry = Some("backend/plugin.wasm".into());
         }
@@ -627,17 +604,16 @@ impl PluginManifestV2 {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(
-            self.schema_version.as_str(),
-            PLUGIN_SCHEMA_VERSION_V2 | PLUGIN_SCHEMA_VERSION_V2_1
-        ) {
+        let portable = self.supports_portable_runtime();
+        if self.schema_version != PLUGIN_SCHEMA_VERSION_V2 && !portable {
             return Err(format!(
-                "unsupported schema_version '{}', expected 2.0 or 2.1",
+                "unsupported schema_version '{}', expected 2.0, 2.1 or 2.2",
                 self.schema_version
             ));
         }
+        self.validate_execution()?;
         if let Some(path) = &self.runtime.bytecode_entry {
-            if self.schema_version != PLUGIN_SCHEMA_VERSION_V2_1
+            if !portable
                 || self.runtime.kind != PluginRuntimeKind::WasmJs
                 || self
                     .runtime
@@ -648,26 +624,26 @@ impl PluginManifestV2 {
                 || !path.ends_with(".qjsc")
             {
                 return Err(
-                    "bytecode_entry requires Schema 2.1 wasm_js source and a relative .qjsc file"
+                    "bytecode_entry requires Schema 2.1+ wasm_js source and a relative .qjsc file"
                         .into(),
                 );
             }
         }
         if self.runtime.kind == PluginRuntimeKind::WasmModule {
             let path = self.runtime.entry.as_deref().unwrap_or_default();
-            if self.schema_version != PLUGIN_SCHEMA_VERSION_V2_1
+            if !portable
                 || !path.ends_with(".wasm")
                 || path.contains(['\\', ':', '\0'])
                 || path.split('/').any(|part| matches!(part, "" | "." | ".."))
             {
-                return Err("wasm_module requires Schema 2.1 and a relative .wasm entry".into());
+                return Err("wasm_module requires Schema 2.1+ and a relative .wasm entry".into());
             }
         }
-        if self.runtime.parallel && self.schema_version != PLUGIN_SCHEMA_VERSION_V2_1 {
-            return Err("runtime.parallel requires Schema 2.1".into());
+        if self.runtime.parallel && !portable {
+            return Err("runtime.parallel requires Schema 2.1+".into());
         }
-        if self.multi_instance && self.schema_version != PLUGIN_SCHEMA_VERSION_V2_1 {
-            return Err("multi_instance requires Schema 2.1".into());
+        if self.multi_instance && !portable {
+            return Err("multi_instance requires Schema 2.1+".into());
         }
         if !is_valid_plugin_id(&self.id) {
             return Err(format!("invalid plugin id '{}'", self.id));
@@ -693,15 +669,13 @@ impl PluginManifestV2 {
             }
         }
         if let Some(bytes) = self.runtime.limits.max_memory_bytes {
-            if self.schema_version != PLUGIN_SCHEMA_VERSION_V2_1
-                || !(1_048_576..=268_435_456).contains(&bytes)
-            {
+            if !portable || !(1_048_576..=268_435_456).contains(&bytes) {
                 return Err(
-                    "max_memory_bytes requires schema 2.1 and a value from 1 to 256 MiB".into(),
+                    "max_memory_bytes requires schema 2.1+ and a value from 1 to 256 MiB".into(),
                 );
             }
         }
-        if self.schema_version == PLUGIN_SCHEMA_VERSION_V2_1 {
+        if portable {
             let mut topics = BTreeSet::new();
             for spec in &self.events.publishes {
                 if spec.topic.trim().is_empty() || !topics.insert(&spec.topic) {
@@ -739,8 +713,7 @@ impl PluginManifestV2 {
                 ));
             }
         }
-        self.ui
-            .validate_slots(&self.id, self.schema_version == PLUGIN_SCHEMA_VERSION_V2_1)?;
+        self.ui.validate_slots(&self.id, portable)?;
         let mut seen_views = BTreeMap::new();
         for view in &self.ui.views {
             if view.id.trim().is_empty() {

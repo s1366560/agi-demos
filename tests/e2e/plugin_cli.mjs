@@ -47,7 +47,7 @@ test('external templates reproduce, sign and serve working guest routes', async 
   const key = (await readFile(path.join(cwd, 'publisher.pub'), 'utf8')).trim();
   const trust = path.join(host.dataDir, 'profiles/cloud/trusted_publishers.json');
   await writeFile(trust, JSON.stringify([key]), { flag: 'wx' });
-  for (const template of ['declarative', 'ui-only', 'mcp-bundle', 'ts-fullstack', 'rust-wasm']) {
+  for (const template of ['declarative', 'ui-only', 'mcp-bundle', 'ts-fullstack', 'rust-wasm', 'rust-process']) {
     await t.test(template, async () => {
       const id = `demo.${template}`;
       await cli('init', id, '--template', template);
@@ -64,15 +64,30 @@ test('external templates reproduce, sign and serve working guest routes', async 
       assert.ok(bytes.equals((await archive('second')).bytes), 'non-deterministic archive');
       await cli('sign', file, '--key', 'publisher.key');
       assert.match(await cli('verify', file, '--trusted-keys', trust), / trusted publisher=/);
-      if (!['ts-fullstack', 'rust-wasm'].includes(template)) return;
+      if (!['ts-fullstack', 'rust-wasm', 'rust-process'].includes(template)) return;
       const inspect = await host.json('POST', '/api/v1/plugins/inspect', { auth, json: { spec: file } });
       assert.equal(inspect.trusted, true);
       assert.match(inspect.signer_key_id, /^[0-9a-f]{32}$/);
       const task = await installLocalPluginAndWait(host, file, { auth });
       assert.equal(task.status, 'done', task.error);
-      const expected = template === 'rust-wasm' ? 'Hello from Rust' : 'Hello from QuickJS';
-      const hello = async () => (await host.json('GET', `/api/v1/p/${id}/hello`, { auth })).message;
+      const expected = template === 'ts-fullstack' ? 'Hello from QuickJS' : 'Hello from Rust';
+      const route = `/api/v1/p/${id}/hello`;
+      const hello = async () => (await host.json('GET', route, { auth })).message;
+      const execution = async () => (await host.json('GET', '/api/v1/plugins', { auth }))
+        .plugins.find(row => row.id === id).execution;
+      if (template === 'rust-process') {
+        assert.equal((await host.request('GET', route, { auth: 'none' })).status, 401);
+        const cold = await execution();
+        assert.equal(cold.state, 'dormant');
+        assert.equal(cold.start_count, 0);
+      }
       assert.equal(await hello(), expected);
+      if (template === 'rust-process') {
+        const warm = await execution();
+        assert.equal(warm.state, 'running');
+        assert.equal(warm.start_count, 1);
+        assert.equal(warm.last_start_reason, 'request');
+      }
       const damaged = await readFile(file);
       damaged[Math.floor(damaged.length / 2)] ^= 1;
       await writeFile(file, damaged);

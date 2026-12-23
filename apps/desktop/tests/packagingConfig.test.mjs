@@ -78,6 +78,7 @@ test('apps/desktop/electron-builder.yml validates against electron-builder schem
   assert.equal(config.appId, 'com.agistack.desktop');
   assert.equal(config.productName, 'AGI Stack');
   assert.equal(config.toolsets?.appimage, '1.0.3');
+  assert.equal(config.toolsets?.winCodeSign, '1.1.0');
 
   assert.ok(Array.isArray(config.publish) && config.publish.length > 0, 'publish must be a non-empty array');
   const pub = config.publish[0];
@@ -115,6 +116,7 @@ test('apps/desktop/electron-builder.yml validates against electron-builder schem
 
   assert.equal(config.win?.artifactName, 'AGI-Stack-Setup-${version}-${arch}.${ext}');
   assert.ok(hasTarget(config.win?.target, 'nsis'), 'win.target must include nsis');
+  assert.deepEqual(config.win?.signtoolOptions?.signingHashAlgorithms, ['sha256']);
 
   assert.equal(config.linux?.executableName, 'agi-stack');
   assert.equal(config.linux?.artifactName, 'AGI-Stack-${version}-linux-${arch}.${ext}');
@@ -126,6 +128,8 @@ test('apps/desktop/electron-builder.yml validates against electron-builder schem
   const binFilter = Array.isArray(binRes.filter) ? binRes.filter : [binRes.filter];
   assert.ok(binFilter.includes('agistack-host'), 'staged/bin filter must include agistack-host');
   assert.ok(binFilter.includes('agistack-host.exe'), 'staged/bin filter must include agistack-host.exe');
+  assert.ok(binFilter.includes('agistack-plugin-host'), 'staged/bin filter must include agistack-plugin-host');
+  assert.ok(binFilter.includes('agistack-plugin-host.exe'), 'staged/bin filter must include agistack-plugin-host.exe');
 
   assert.ok(
     config.extraResources.some((r) => r && r.from === 'staged/web-dist' && r.to === 'web-dist'),

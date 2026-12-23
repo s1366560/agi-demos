@@ -160,7 +160,7 @@ impl PluginManager {
                     let res = if use_native_only {
                         self.activate_native_plugin(&id, None).await
                     } else {
-                        self.activate_known_plugin(&id).await
+                        self.activate_registered(&id, None, true).await
                     };
                     match res {
                         Ok(()) => progress = true,

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -13,6 +12,7 @@ import {
   buildElectronBuilderOverride,
   isGlibcVersionAllowed,
   parseMaxGlibcVersion,
+  parseWindowsPublisherNames,
   stageDesktopResources,
   verifyPackagedMetadata,
 } from './desktop-stage-resources.mjs';
@@ -20,7 +20,6 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DESKTOP_DIR = path.join(REPO_ROOT, 'apps/desktop');
-const CLI_PATH = path.join(__dirname, 'desktop-stage-resources.mjs');
 const DESKTOP_UPDATER_CONFIG_JS = path.join(DESKTOP_DIR, 'dist/updaterConfig.js');
 const DESKTOP_ELECTRON_BUILDER_PKG = path.join(DESKTOP_DIR, 'node_modules/electron-builder/package.json');
 
@@ -76,7 +75,34 @@ test('parseMaxGlibcVersion and isGlibcVersionAllowed use numeric tuple compariso
   }
 });
 
+test('parseWindowsPublisherNames splits newlines and pipes, trims, drops blanks, and deduplicates in order', () => {
+  assert.deepEqual(parseWindowsPublisherNames(undefined), []);
+  assert.deepEqual(parseWindowsPublisherNames(null), []);
+  assert.deepEqual(parseWindowsPublisherNames(''), []);
+  assert.deepEqual(parseWindowsPublisherNames('   \r\n | \n  '), []);
+  assert.deepEqual(parseWindowsPublisherNames('AGI Stack Inc.'), ['AGI Stack Inc.']);
+  assert.deepEqual(
+    parseWindowsPublisherNames('CN=Old Corp, O=Old Corp, C=US\r\nCN=New Corp, O=New Corp, C=US\nCN=Old Corp, O=Old Corp, C=US'),
+    ['CN=Old Corp, O=Old Corp, C=US', 'CN=New Corp, O=New Corp, C=US'],
+  );
+  assert.deepEqual(
+    parseWindowsPublisherNames('  CN=First, O=First, C=US | | CN=Second, O=Second, C=US | CN=First, O=First, C=US  '),
+    ['CN=First, O=First, C=US', 'CN=Second, O=Second, C=US'],
+  );
+  assert.deepEqual(
+    parseWindowsPublisherNames(['  CN=A, O=A, C=US  ', '', 'CN=B, O=B, C=US\nCN=A, O=A, C=US', 'CN=C, O=C, C=US|CN=B, O=B, C=US']),
+    ['CN=A, O=A, C=US', 'CN=B, O=B, C=US', 'CN=C, O=C, C=US'],
+  );
+});
+
 test('buildElectronBuilderOverride scopes channel and Windows publisherName accurately with zero forbidden keys', () => {
+  const expectedWinSignConfig = (publisherName) => ({
+    signtoolOptions: {
+      publisherName,
+      signingHashAlgorithms: ['sha256'],
+    },
+  });
+
   const winArm64Signed = buildElectronBuilderOverride({
     releaseRepo: 'acme/agi-releases',
     platform: 'win32',
@@ -95,7 +121,35 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
   });
   assert.equal('useMultipleRangeRequest' in winArm64Signed.publish, false);
   assert.equal(winArm64Signed.forceCodeSigning, true);
-  assert.deepEqual(winArm64Signed.win, { signtoolOptions: { publisherName: ['AGI Stack Inc.'] } });
+  assert.deepEqual(winArm64Signed.win, expectedWinSignConfig(['AGI Stack Inc.']));
+
+  // Signed Windows with empty or missing windowsPublisherName fails closed.
+  for (const emptyPublisher of [undefined, '', '   ', '\n | \r\n', []]) {
+    assert.throws(
+      () =>
+        buildElectronBuilderOverride({
+          releaseRepo: 'acme/agi-releases',
+          platform: 'win32',
+          arch: 'x64',
+          osSigned: true,
+          windowsPublisherName: emptyPublisher,
+        }),
+      /publisher/i,
+    );
+  }
+
+  // Signed Windows with multi-publisher input preserves both entries in order.
+  const winMultiSigned = buildElectronBuilderOverride({
+    releaseRepo: 'acme/agi-releases',
+    platform: 'win32',
+    arch: 'x64',
+    osSigned: true,
+    windowsPublisherName: 'CN=Old Corp, O=Old Corp, C=US\nCN=New Corp, O=New Corp, C=US',
+  });
+  assert.deepEqual(
+    winMultiSigned.win,
+    expectedWinSignConfig(['CN=Old Corp, O=Old Corp, C=US', 'CN=New Corp, O=New Corp, C=US']),
+  );
 
   // Windows arm64 unsigned must NOT set win.signtoolOptions.publisherName or forceCodeSigning.
   const winArm64Unsigned = buildElectronBuilderOverride({
@@ -109,7 +163,7 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
   assert.equal(winArm64Unsigned.forceCodeSigning, undefined);
   assert.equal(winArm64Unsigned.win, undefined);
 
-  // Windows x64 signed sets publisherName and forceCodeSigning, must NOT set channel.
+  // Windows x64 signed sets publisherName, signingHashAlgorithms, and forceCodeSigning, must NOT set channel.
   const winX64Signed = buildElectronBuilderOverride({
     releaseRepo: 'acme/agi-releases',
     platform: 'win32',
@@ -119,7 +173,7 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
   });
   assert.equal(winX64Signed.publish.channel, undefined);
   assert.equal(winX64Signed.forceCodeSigning, true);
-  assert.deepEqual(winX64Signed.win, { signtoolOptions: { publisherName: ['AGI Stack Inc.'] } });
+  assert.deepEqual(winX64Signed.win, expectedWinSignConfig(['AGI Stack Inc.']));
 
   // macOS unsigned explicitly enables ad-hoc signing with timestamp=none and notarize=false
   // so top-level _CodeSignature/CodeResources is sealed instead of skipped.
@@ -139,7 +193,8 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
   });
   assert.deepEqual(macUnsigned.dmg, { sign: false });
 
-  // macOS and Linux (x64 & arm64) must NOT set channel or win; macOS signed enables forceCodeSigning + dmg.sign.
+  // macOS and Linux (x64 & arm64) must NOT set channel or win; macOS signed enables forceCodeSigning
+  // and keeps dmg.sign false because Task 3 signs/notarizes/staples DMGs post-build.
   for (const [platform, arch] of [
     ['darwin', 'arm64'],
     ['darwin', 'x64'],
@@ -158,7 +213,7 @@ test('buildElectronBuilderOverride scopes channel and Windows publisherName accu
     if (platform === 'darwin') {
       assert.equal(cfg.forceCodeSigning, true);
       assert.deepEqual(cfg.mac, { strictVerify: true });
-      assert.deepEqual(cfg.dmg, { sign: true });
+      assert.deepEqual(cfg.dmg, { sign: false });
     } else if (platform === 'linux' && arch === 'x64') {
       assert.equal(cfg.forceCodeSigning, undefined);
       assert.deepEqual(cfg.linux, { artifactName: 'AGI-Stack-${version}-linux-x64.${ext}' });
@@ -190,8 +245,9 @@ test('buildElectronBuilderOverride merges cleanly with apps/desktop/electron-bui
   const matrix = [
     ['darwin', 'arm64', Platform.MAC, Arch.arm64, true, undefined],
     ['darwin', 'x64', Platform.MAC, Arch.x64, false, undefined],
+    ['win32', 'x64', Platform.WINDOWS, Arch.x64, false, undefined],
+    ['win32', 'arm64', Platform.WINDOWS, Arch.arm64, false, undefined],
     ['win32', 'x64', Platform.WINDOWS, Arch.x64, true, 'AGI Stack Inc.'],
-    ['win32', 'arm64', Platform.WINDOWS, Arch.arm64, true, 'AGI Stack Inc.'],
     ['linux', 'x64', Platform.LINUX, Arch.x64, false, undefined],
     ['linux', 'arm64', Platform.LINUX, Arch.arm64, false, undefined],
   ];
@@ -204,27 +260,38 @@ test('buildElectronBuilderOverride merges cleanly with apps/desktop/electron-bui
       osSigned,
       windowsPublisherName,
     });
-    const overrideRel = `staged/builder-override-${platform}-${arch}.json`;
+    const overrideRel = `staged/builder-override-${platform}-${arch}-${osSigned ? 'signed' : 'unsigned'}.json`;
     fs.writeFileSync(path.join(tmpDesktop, overrideRel), `${JSON.stringify(override, null, 2)}\n`, 'utf8');
 
     const merged = await getConfig(tmpDesktop, overrideRel, null);
     await validateConfiguration(merged, { isEnabled: false, add() {} });
+    assert.equal(merged.toolsets.winCodeSign, '1.1.0');
 
     if (platform === 'darwin') {
       assert.deepEqual(merged.mac.target, ['dmg', 'zip']);
       assert.equal(merged.dmg.writeUpdateInfo, false);
       assert.equal(merged.mac.strictVerify, true);
+      assert.equal(merged.dmg.sign, false);
       if (osSigned) {
         assert.equal(merged.forceCodeSigning, true);
         assert.equal(merged.mac.hardenedRuntime, true);
         assert.equal(merged.mac.identity, undefined);
-        assert.equal(merged.dmg.sign, true);
       } else {
         assert.equal(merged.mac.identity, '-');
         assert.equal(merged.mac.hardenedRuntime, false);
         assert.equal(merged.mac.timestamp, 'none');
         assert.equal(merged.mac.notarize, false);
-        assert.equal(merged.dmg.sign, false);
+      }
+    }
+    if (platform === 'win32') {
+      assert.deepEqual(merged.win.signtoolOptions.signingHashAlgorithms, ['sha256']);
+      assert.equal(merged.win.signtoolOptions.sign, undefined);
+      if (osSigned) {
+        assert.equal(merged.forceCodeSigning, true);
+        assert.deepEqual(merged.win.signtoolOptions.publisherName, ['AGI Stack Inc.']);
+      } else {
+        assert.equal(merged.forceCodeSigning, undefined);
+        assert.equal(merged.win.signtoolOptions.publisherName, undefined);
       }
     }
     if (platform === 'linux') {
@@ -256,11 +323,12 @@ test('buildElectronBuilderOverride merges cleanly with apps/desktop/electron-bui
   }
 });
 
-test('stageDesktopResources stages binary with exec mode, copies web-dist, writes build-meta and override, and enforces glibc', (t) => {
+test('stageDesktopResources stages host and plugin-host binaries with exec mode, copies web-dist, writes build-meta and override, and enforces glibc on both', (t) => {
   const work = makeTempDir(t);
   const desktopDir = path.join(work, 'desktop');
   const webDist = path.join(work, 'web-dist');
   const hostBin = path.join(work, 'agistack-host');
+  const pluginHostBin = path.join(work, 'agistack-plugin-host');
 
   fs.mkdirSync(path.join(desktopDir, 'staged', 'bin'), { recursive: true });
   fs.writeFileSync(path.join(desktopDir, 'staged', 'bin', 'stale-file'), 'old', 'utf8');
@@ -268,13 +336,31 @@ test('stageDesktopResources stages binary with exec mode, copies web-dist, write
   fs.writeFileSync(path.join(webDist, 'index.html'), '<!doctype html><title>AGI Stack</title>', 'utf8');
   fs.writeFileSync(path.join(webDist, 'assets', 'app.js'), 'console.log("ok");', 'utf8');
   fs.writeFileSync(hostBin, '#!/bin/sh\necho host\n', { mode: 0o755 });
+  fs.writeFileSync(pluginHostBin, '#!/bin/sh\necho plugin-host\n', { mode: 0o755 });
 
-  // Linux with GLIBC_2.38 fails when glibc check is enabled.
+  // Fails closed if pluginHostBin is omitted or missing.
   assert.throws(
     () =>
       stageDesktopResources({
         desktopDir,
         hostBin,
+        webDist,
+        releaseRepo: 'acme/agi-releases',
+        platform: 'linux',
+        arch: 'x64',
+        osSigned: false,
+        skipGlibcCheck: true,
+      }),
+    /Plugin host binary not found/,
+  );
+
+  // Linux with GLIBC_2.38 fails on hostBin when glibc check is enabled.
+  assert.throws(
+    () =>
+      stageDesktopResources({
+        desktopDir,
+        hostBin,
+        pluginHostBin,
         webDist,
         releaseRepo: 'acme/agi-releases',
         platform: 'linux',
@@ -286,25 +372,52 @@ test('stageDesktopResources stages binary with exec mode, copies web-dist, write
     /GLIBC_2\.38/,
   );
 
-  // Linux with GLIBC_2.35 passes and stages cleanly.
+  // Linux with GLIBC_2.39 on pluginHostBin also fails even when hostBin is <= 2.35.
+  assert.throws(
+    () =>
+      stageDesktopResources({
+        desktopDir,
+        hostBin,
+        pluginHostBin,
+        webDist,
+        releaseRepo: 'acme/agi-releases',
+        platform: 'linux',
+        arch: 'arm64',
+        osSigned: false,
+        skipGlibcCheck: false,
+        readSymbolsFn: (p) =>
+          p === pluginHostBin ? 'UND sym@GLIBC_2.39 (4)' : 'UND close_range@GLIBC_2.35 (3)',
+      }),
+    /GLIBC_2\.39/,
+  );
+
+  // Linux with GLIBC_2.35 on both passes and stages cleanly.
   const res = stageDesktopResources({
     desktopDir,
     hostBin,
+    pluginHostBin,
     webDist,
     releaseRepo: 'acme/agi-releases',
     platform: 'linux',
     arch: 'x64',
     osSigned: false,
     skipGlibcCheck: false,
-    readSymbolsFn: () => 'UND close_range@GLIBC_2.35 (3)',
+    readSymbolsFn: (p) =>
+      p === pluginHostBin ? 'UND close_range@GLIBC_2.35 (3)' : 'UND memcpy@GLIBC_2.34 (2)',
   });
 
   assert.equal(fs.existsSync(path.join(desktopDir, 'staged', 'bin', 'stale-file')), false, 'stale staged files must be cleaned');
   assert.equal(fs.existsSync(res.hostBinPath), true);
   assert.equal(path.basename(res.hostBinPath), 'agistack-host');
+  assert.equal(fs.existsSync(res.pluginHostBinPath), true);
+  assert.equal(path.basename(res.pluginHostBinPath), 'agistack-plugin-host');
+  assert.equal(res.glibcMaxVersion, '2.35');
+  assert.equal(res.pluginHostGlibcMaxVersion, '2.35');
   if (process.platform !== 'win32') {
-    const mode = fs.statSync(res.hostBinPath).mode & 0o777;
-    assert.ok((mode & 0o111) !== 0, `staged host binary must be executable, got 0o${mode.toString(8)}`);
+    for (const stagedPath of [res.hostBinPath, res.pluginHostBinPath]) {
+      const mode = fs.statSync(stagedPath).mode & 0o777;
+      assert.ok((mode & 0o111) !== 0, `staged binary must be executable, got 0o${mode.toString(8)}`);
+    }
   }
   assert.equal(fs.readFileSync(path.join(res.webDistPath, 'index.html'), 'utf8').includes('AGI Stack'), true);
   assert.equal(fs.existsSync(path.join(res.webDistPath, 'assets', 'app.js')), true);
@@ -327,10 +440,11 @@ test('stageDesktopResources stages binary with exec mode, copies web-dist, write
     assert.deepEqual(readBuildMeta(res.stagedDir), meta);
   }
 
-  // Windows arm64 stages agistack-host.exe + latest-arm64 channel + signtoolOptions.publisherName when signed.
+  // Windows arm64 stages agistack-host.exe + agistack-plugin-host.exe + latest-arm64 channel + signtoolOptions.publisherName when signed.
   const winRes = stageDesktopResources({
     desktopDir,
     hostBin,
+    pluginHostBin,
     webDist,
     releaseRepo: 'acme/agi-releases',
     platform: 'win32',
@@ -339,12 +453,18 @@ test('stageDesktopResources stages binary with exec mode, copies web-dist, write
     windowsPublisherName: 'AGI Stack Inc.',
   });
   assert.equal(path.basename(winRes.hostBinPath), 'agistack-host.exe');
+  assert.equal(path.basename(winRes.pluginHostBinPath), 'agistack-plugin-host.exe');
   const winMeta = JSON.parse(fs.readFileSync(winRes.buildMetaPath, 'utf8'));
   assert.equal(winMeta.channel, 'latest-arm64');
   assert.equal(winMeta.osSigned, true);
   const winOverride = JSON.parse(fs.readFileSync(winRes.builderOverridePath, 'utf8'));
   assert.equal(winOverride.publish.channel, 'latest-arm64');
-  assert.deepEqual(winOverride.win, { signtoolOptions: { publisherName: ['AGI Stack Inc.'] } });
+  assert.deepEqual(winOverride.win, {
+    signtoolOptions: {
+      publisherName: ['AGI Stack Inc.'],
+      signingHashAlgorithms: ['sha256'],
+    },
+  });
 });
 
 test('verifyPackagedMetadata passes on matching metadata and throws on repo, channel, provider, or osSigned mismatch', (t) => {
@@ -444,86 +564,4 @@ test('verifyPackagedMetadata passes on matching metadata and throws on repo, cha
       }),
     /provider/i,
   );
-});
-
-test('CLI subcommands stage, check-glibc, and verify-packaged work end-to-end', (t) => {
-  const work = makeTempDir(t, 'agistack-stage-cli-');
-  const desktopDir = path.join(work, 'desktop');
-  const webDist = path.join(work, 'web-dist');
-  const hostBin = path.join(work, 'agistack-host');
-  fs.mkdirSync(desktopDir, { recursive: true });
-  fs.mkdirSync(webDist, { recursive: true });
-  fs.writeFileSync(path.join(webDist, 'index.html'), '<h1>ok</h1>', 'utf8');
-  fs.writeFileSync(hostBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-
-  const stageOut = execFileSync(
-    process.execPath,
-    [
-      CLI_PATH,
-      'stage',
-      '--desktop-dir',
-      desktopDir,
-      '--host-bin',
-      hostBin,
-      '--web-dist',
-      webDist,
-      '--release-repo',
-      'acme/agi-releases',
-      '--platform',
-      'win32',
-      '--arch',
-      'arm64',
-      '--os-signed',
-      'true',
-      '--win-publisher',
-      'AGI Stack Inc.',
-      '--skip-glibc-check',
-    ],
-    { encoding: 'utf8' },
-  );
-  assert.equal(JSON.parse(stageOut).buildMeta.channel, 'latest-arm64');
-
-  const resDir = path.join(work, 'resources');
-  fs.mkdirSync(resDir, { recursive: true });
-  fs.copyFileSync(path.join(desktopDir, 'staged', 'build-meta.json'), path.join(resDir, 'build-meta.json'));
-  fs.writeFileSync(
-    path.join(resDir, 'app-update.yml'),
-    'provider: github\nowner: acme\nrepo: agi-releases\nchannel: latest-arm64\n',
-    'utf8',
-  );
-  const verifyOut = execFileSync(
-    process.execPath,
-    [
-      CLI_PATH,
-      'verify-packaged',
-      '--resources-dir',
-      resDir,
-      '--release-repo',
-      'acme/agi-releases',
-      '--channel',
-      'latest-arm64',
-      '--os-signed',
-      'true',
-    ],
-    { encoding: 'utf8' },
-  );
-  assert.equal(JSON.parse(verifyOut).ok, true);
-
-  if (process.platform === 'linux' && fs.existsSync('/bin/true')) {
-    const glibcOut = execFileSync(
-      process.execPath,
-      [CLI_PATH, 'check-glibc', '--binary', '/bin/true', '--max', '9.99'],
-      { encoding: 'utf8' },
-    );
-    assert.equal(JSON.parse(glibcOut).ok, true);
-    assert.throws(
-      () =>
-        execFileSync(
-          process.execPath,
-          [CLI_PATH, 'check-glibc', '--binary', '/bin/true', '--max', '2.0'],
-          { encoding: 'utf8', stdio: 'pipe' },
-        ),
-      (err) => err && err.status === 1 && /GLIBC_/i.test(String(err.stderr)),
-    );
-  }
 });

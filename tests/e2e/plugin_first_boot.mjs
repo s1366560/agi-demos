@@ -82,6 +82,16 @@ test('first boot and starter packs with signed release archives', {timeout:Math.
         const files = slots.find(s=>s.plugin_id==='agistack.dev-workspace' && s.slot==='rightbar.tab.body' && s.id==='files');
         assert.ok(files?.module_url && files.tab.locations.includes('right'));
         assert.ok(slots.some(s=>s.plugin_id==='agistack.rightbar' && s.slot==='workspace.bottom' && s.module_url));
+        const panels = async () => (await host.json('GET',root)).plugins.find(p=>p.id==='agistack.rightbar').execution;
+        const cold = await panels();
+        assert.equal(cold.state,'dormant');
+        assert.equal(cold.start_count,0,'assembling slots must not launch the layout guest');
+        const layout = '/api/v1/p/agistack.rightbar/layout';
+        assert.equal(await host.json('GET',layout+'?width=512'),2);
+        assert.equal(await host.json('GET',layout+'?width=768'),3);
+        const warm = await panels();
+        assert.equal(warm.state,'running');
+        assert.equal(warm.start_count,1,'layout requests should share a worker');
         const del = await host.json('DELETE',root+'/agistack.dev-workspace');
         assert.equal((await host.pollPluginTask(del.id)).status,'done');
       } finally { await host.stop(); }

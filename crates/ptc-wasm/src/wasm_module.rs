@@ -1,13 +1,18 @@
 //! Compiled wasm32 guest adapter. The host supplies a trusted manifest and
 //! caller. Guest bytes can neither select a grant set nor invent a caller.
 mod instance;
+mod portable;
 mod session;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+mod worker;
+pub(crate) use portable::Program as PortableProgram;
+pub(crate) use worker::{configure_process_allocator, ProcessModule};
 
 use std::{sync::Arc, time::Duration};
 
 use agistack_plugin_abi as abi;
+use agistack_plugin_host_protocol::{MAX_IN_FLIGHT as MAX_CONCURRENT_GUEST_CALLS, MAX_WASM_BYTES};
 use agistack_runtime::scoped_api::guest::{bind_guest, GuestCallbacks, GuestEventKind};
 use agistack_runtime::{
     route_handler, EffectState, PluginHttpResponse, PluginManifestV2, PrincipalContext,
@@ -34,6 +39,8 @@ impl std::fmt::Display for GuestConflict {
 impl std::error::Error for GuestConflict {}
 
 const MIB: usize = 1024 * 1024;
+const MAX_MEMORY: usize = 256 * MIB;
+const MAX_TABLE_ELEMENTS: usize = 65_536;
 const IMPORT: &str = "__agistack_host_call";
 
 /// Administratively set ceilings. A manifest may only lower these budgets.
@@ -60,7 +67,6 @@ impl WasmModuleLimits {
     }
 }
 
-const MAX_CONCURRENT_GUEST_CALLS: usize = 16;
 const MAX_POOLED_GUESTS: usize = 8;
 
 /// Compile once off the request path. Mount through HostKernel::mount_plugin
@@ -77,23 +83,52 @@ pub struct WasmModuleHost {
 
 impl WasmModuleHost {
     pub fn compile(bytes: &[u8], expected: PluginManifestV2) -> Result<Self> {
+        let limits = Self::requested_limits(&expected);
+        Self::compile_with_limits(bytes, expected, limits)
+    }
+
+    pub(crate) fn compile_process(
+        bytes: &[u8],
+        expected: PluginManifestV2,
+        engine: &wasmtime::Engine,
+    ) -> Result<Self> {
+        if !expected.runtime.is_process() {
+            return Err(Error::msg("process module required"));
+        }
+        let limits = Self::requested_limits(&expected);
+        Self::compile_on(bytes, expected, limits, engine)
+    }
+
+    fn requested_limits(expected: &PluginManifestV2) -> WasmModuleLimits {
         // Default per-call budgets are 16 MiB / 100M fuel / 5s, while manifests may
         // explicitly request up to the host ceiling (256 MiB / 500M fuel / 30s).
         let spec = &expected.runtime.limits;
         let defaults = WasmModuleLimits::default();
-        let limits = WasmModuleLimits {
+        WasmModuleLimits {
             max_memory_bytes: spec.max_memory_bytes.unwrap_or(defaults.max_memory_bytes),
             max_fuel: spec.max_fuel.unwrap_or(defaults.max_fuel),
             max_wall_ms: spec.max_wall_ms.unwrap_or(defaults.max_wall_ms),
-        };
-        Self::compile_with_limits(bytes, expected, limits)
+        }
     }
 
     pub fn compile_with_limits(
         bytes: &[u8],
         expected: PluginManifestV2,
-        mut limits: WasmModuleLimits,
+        limits: WasmModuleLimits,
     ) -> Result<Self> {
+        Self::compile_on(
+            bytes,
+            expected,
+            limits,
+            shared_engine().map_err(Error::msg)?,
+        )
+    }
+
+    fn checked_limits(
+        bytes: &[u8],
+        expected: &PluginManifestV2,
+        mut limits: WasmModuleLimits,
+    ) -> Result<WasmModuleLimits> {
         expected.validate().map_err(Error::msg)?;
         if expected.runtime.kind != abi::PluginRuntimeKind::WasmModule {
             return Err(Error::msg("guest requires wasm_module manifest"));
@@ -102,20 +137,33 @@ impl WasmModuleHost {
         if let Some(fuel) = spec.max_fuel {
             limits.max_fuel = limits.max_fuel.min(fuel);
         }
+        if expected.runtime.is_process() {
+            limits.max_fuel = limits.max_fuel.min(500_000_000);
+        }
         if let Some(ms) = spec.max_wall_ms {
             limits.max_wall_ms = limits.max_wall_ms.min(ms);
         }
         if let Some(bytes) = spec.max_memory_bytes {
             limits.max_memory_bytes = limits.max_memory_bytes.min(bytes);
         }
-        if !(MIB..=256 * MIB).contains(&limits.max_memory_bytes)
+        if !(MIB..=MAX_MEMORY).contains(&limits.max_memory_bytes)
             || !(1..=30_000).contains(&limits.max_wall_ms)
             || limits.max_fuel == 0
-            || bytes.len() > 32 * MIB
+            || bytes.len() > MAX_WASM_BYTES
         {
             return Err(Error::msg("invalid wasm module budget or size"));
         }
-        let module = Module::from_binary(shared_engine().map_err(Error::msg)?, bytes)?;
+        Ok(limits)
+    }
+
+    fn compile_on(
+        bytes: &[u8],
+        expected: PluginManifestV2,
+        limits: WasmModuleLimits,
+        engine: &wasmtime::Engine,
+    ) -> Result<Self> {
+        let limits = Self::checked_limits(bytes, &expected, limits)?;
+        let module = Module::from_binary(engine, bytes)?;
         let service =
             agistack_runtime::scoped_api::service::service_name(&expected).map_err(Error::msg)?;
         if let Some(name) = service {

@@ -76,6 +76,7 @@ pub struct PluginManager {
     pub(crate) kernel: HostKernel,
     pub(crate) reviewed_archives: crate::market_download::ReviewedArchives,
     pub(crate) sidecars: crate::execution::PublishedSidecars,
+    pub(crate) process_diagnostics: crate::process_diagnostics::ProcessDiagnostics,
     pub(crate) ptc: Arc<dyn WasmJsExecutorPort>,
     pub(crate) native_factories: RwLock<BTreeMap<String, Arc<dyn PluginFactory>>>,
     pub(crate) default_enabled: RwLock<BTreeSet<String>>,
@@ -148,6 +149,7 @@ impl PluginManager {
             ledger_path,
             kernel,
             sidecars: Default::default(),
+            process_diagnostics: Default::default(),
             reviewed_archives: Default::default(),
             ptc,
             native_factories: RwLock::new(BTreeMap::new()),
@@ -328,6 +330,15 @@ impl PluginManager {
         plugin_id: &str,
         grants: Option<Vec<String>>,
     ) -> Result<(), String> {
+        self.activate_registered(plugin_id, grants, false).await
+    }
+
+    pub(crate) async fn activate_registered(
+        &self,
+        plugin_id: &str,
+        grants: Option<Vec<String>>,
+        restoring: bool,
+    ) -> Result<(), String> {
         // Disk package takes precedence over statically packaged factory (zero privilege!).
         if let Some(pkg) = self.disk_package_for(plugin_id) {
             let mut manifest = pkg.manifest.clone();
@@ -335,7 +346,8 @@ impl PluginManager {
             return self
                 .mount_zero_privilege(
                     &manifest,
-                    self.disk_implementation(&pkg, false).await?,
+                    self.prepare_disk_implementation(&pkg, false, restoring)
+                        .await?,
                     grants,
                 )
                 .await;
@@ -548,6 +560,11 @@ impl PluginManager {
 
             views.push(InstalledPluginView {
                 release: self.release_view(&id),
+                execution: if enabled && manifest.runtime.is_process() {
+                    self.process_diagnostics.snapshot(&id)
+                } else {
+                    None
+                },
                 plugin_id: self.instance_package(&id),
                 multi_instance: manifest.multi_instance,
                 id: id.clone(),
@@ -586,6 +603,10 @@ impl PluginManager {
             });
         }
         Ok((views, revision))
+    }
+
+    pub fn process_native_promotions(&self, plugin_id: &str) -> u64 {
+        self.process_diagnostics.native_promotions(plugin_id)
     }
 
     pub fn pending_restarts(&self) -> Vec<PendingRestartItem> {

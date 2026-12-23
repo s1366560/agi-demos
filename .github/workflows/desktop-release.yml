@@ -40,12 +40,14 @@ jobs:
   preflight:
     name: Preflight & Release Gates
     runs-on: ubuntu-latest
+    environment: desktop-release
     timeout-minutes: 15
     outputs:
       version: ${{ steps.gates.outputs.version }}
       channel: ${{ steps.gates.outputs.channel }}
       dry_run: ${{ steps.gates.outputs.dry_run }}
-      os_signed: ${{ steps.gates.outputs.os_signed }}
+      apple_signed: ${{ steps.gates.outputs.apple_signed }}
+      windows_signed: ${{ steps.gates.outputs.windows_signed }}
       release_repo: ${{ steps.gates.outputs.release_repo }}
     steps:
       - uses: actions/checkout@v7
@@ -87,11 +89,6 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          WIN_CSC_CERT_B64: ${{ secrets.WIN_CSC_CERT_B64 }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
           DESKTOP_RELEASE_REPO_TOKEN: ${{ secrets.DESKTOP_RELEASE_REPO_TOKEN }}
         run: |
           set -euo pipefail
@@ -110,66 +107,35 @@ jobs:
           fi
 
           # Compute presence booleans only; never echo or log secret values.
-          # Fail closed if only a partial Apple or Windows signing secret set is configured.
-          APPLE_API_NOTARIZE="false"
-          if [[ ( -n "${APPLE_API_KEY_B64:-}" || -n "${APPLE_API_KEY:-}" ) && -n "${APPLE_API_KEY_ID:-}" && -n "${APPLE_API_ISSUER:-}" ]]; then
-            APPLE_API_NOTARIZE="true"
-          fi
-          APPLE_ID_NOTARIZE="false"
-          if [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
-            APPLE_ID_NOTARIZE="true"
-          fi
-          HAS_APPLE_SIGNING="false"
-          if [[ -n "${APPLE_CERT_B64:-}" || -n "${APPLE_CERT_PASSWORD:-}" ]]; then
-            if [[ -z "${APPLE_CERT_B64:-}" || -z "${APPLE_CERT_PASSWORD:-}" ]]; then
-              echo "ERROR: Partial Apple signing secrets: both APPLE_CERT_B64 and APPLE_CERT_PASSWORD are required." >&2
-              exit 1
-            fi
-            if [[ "$APPLE_API_NOTARIZE" != "true" && "$APPLE_ID_NOTARIZE" != "true" ]]; then
-              echo "ERROR: Apple signing is configured without notarization credentials." >&2
-              exit 1
-            fi
-            HAS_APPLE_SIGNING="true"
-          fi
-
+          p() { local v="${1:-}"; [[ -n "${v//[[:space:]]/}" ]] && echo true || echo false; }
+          RAW_PEM=false; [[ "${APPLE_API_KEY:-}" == *"-----BEGIN"* ]] && RAW_PEM=true
+          CRED_JSON="$(node scripts/desktop-update-manifest.mjs check-signing-creds \
+            --apple-cert-present "$(p "${APPLE_CERT_B64:-}")" \
+            --apple-cert-password-present "$(p "${APPLE_CERT_PASSWORD:-}")" \
+            --apple-api-key-b64-present "$(p "${APPLE_API_KEY_B64:-}")" \
+            --apple-api-key-raw-present "$(p "${APPLE_API_KEY:-}")" \
+            --apple-api-key-raw-is-pem "$RAW_PEM" \
+            --apple-api-key-id-present "$(p "${APPLE_API_KEY_ID:-}")" \
+            --apple-api-issuer-present "$(p "${APPLE_API_ISSUER:-}")")"
+          echo "$CRED_JSON"
+          HAS_APPLE_SIGNING="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).hasAppleSigning))' "$CRED_JSON")"
           HAS_WINDOWS_SIGNING="false"
-          if [[ -n "${WIN_CSC_CERT_B64:-}" || -n "${WIN_CSC_KEY_PASSWORD:-}" ]]; then
-            if [[ -z "${WIN_CSC_CERT_B64:-}" || -z "${WIN_CSC_KEY_PASSWORD:-}" ]]; then
-              echo "ERROR: Partial Windows signing secrets: both WIN_CSC_CERT_B64 and WIN_CSC_KEY_PASSWORD are required." >&2
-              exit 1
-            fi
-            HAS_WINDOWS_SIGNING="true"
-          fi
-
-          HAS_RELEASE_TOKEN="false"
-          if [[ -n "${DESKTOP_RELEASE_REPO_TOKEN:-}" ]]; then
-            HAS_RELEASE_TOKEN="true"
-          fi
 
           GATE_JSON="$(node scripts/desktop-update-manifest.mjs check-release-gates \
-            --tag "$TAG_OR_VERSION" \
-            --package-json apps/desktop/package.json \
-            --trusted-keys apps/desktop/update-trusted-keys.json \
-            --release-repo "$RELEASE_REPO" \
-            --channel "$CHANNEL" \
-            --dry-run "$DRY_RUN" \
-            --has-apple-signing "$HAS_APPLE_SIGNING" \
-            --has-windows-signing "$HAS_WINDOWS_SIGNING" \
-            --require-os-signing "$REQUIRE_OS_SIGNING" \
-            --has-release-token "$HAS_RELEASE_TOKEN")"
-
+            --tag "$TAG_OR_VERSION" --package-json apps/desktop/package.json \
+            --trusted-keys apps/desktop/update-trusted-keys.json --release-repo "$RELEASE_REPO" \
+            --channel "$CHANNEL" --dry-run "$DRY_RUN" \
+            --has-apple-signing "$HAS_APPLE_SIGNING" --has-windows-signing "$HAS_WINDOWS_SIGNING" \
+            --require-os-signing "$REQUIRE_OS_SIGNING" --has-release-token "$(p "${DESKTOP_RELEASE_REPO_TOKEN:-}")")"
           echo "$GATE_JSON"
-          VERSION="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).version)' "$GATE_JSON")"
-          RESOLVED_CHANNEL="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).channel)' "$GATE_JSON")"
-          OS_SIGNED="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).osSigned))' "$GATE_JSON")"
-
-          {
-            echo "version=$VERSION"
-            echo "channel=$RESOLVED_CHANNEL"
-            echo "dry_run=$DRY_RUN"
-            echo "os_signed=$OS_SIGNED"
-            echo "release_repo=$RELEASE_REPO"
-          } >> "$GITHUB_OUTPUT"
+          node -e '
+            const fs=require("node:fs"), g=JSON.parse(process.argv[1]);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, [
+              `version=${g.version}`, `channel=${g.channel}`, `dry_run=${process.argv[2]}`,
+              `apple_signed=${g.appleSigned}`, `windows_signed=${g.windowsSigned}`,
+              `release_repo=${process.argv[3]}`,
+            ].join("\n")+"\n");
+          ' "$GATE_JSON" "$DRY_RUN" "$RELEASE_REPO"
 
   build-web:
     name: Build Web SPA Bundle
@@ -210,7 +176,8 @@ jobs:
   package:
     name: Package Desktop (${{ matrix.platform }}-${{ matrix.arch }})
     needs: [preflight, build-web]
-    timeout-minutes: 45
+    environment: desktop-release
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -276,7 +243,7 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
 
-      - name: Compile agistack-host for Linux inside Ubuntu 22.04 (GLIBC <= 2.35)
+      - name: Compile agistack-host and agistack-plugin-host for Linux inside Ubuntu 22.04 (GLIBC <= 2.35)
         if: matrix.platform == 'linux'
         shell: bash
         env:
@@ -307,13 +274,16 @@ jobs:
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1 --no-modify-path
               export PATH="/opt/cargo/bin:$PATH"
               rustup target add --toolchain 1.100.1 "$TARGET"
-              cargo build --locked --release -p agistack-host --target "$TARGET"
+              cargo build --locked --release -p agistack-host -p agistack-plugin-host --target "$TARGET"
             '
           node scripts/desktop-stage-resources.mjs check-glibc \
             --binary "target/$TARGET/release/agistack-host" \
             --max 2.35
+          node scripts/desktop-stage-resources.mjs check-glibc \
+            --binary "target/$TARGET/release/agistack-plugin-host" \
+            --max 2.35
 
-      - name: Compile agistack-host for macOS (deployment target 14.0)
+      - name: Compile agistack-host and agistack-plugin-host for macOS (deployment target 14.0)
         if: matrix.platform == 'darwin'
         shell: bash
         env:
@@ -321,7 +291,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
           set -euo pipefail
-          cargo build --locked --release -p agistack-host --target "$TARGET"
+          cargo build --locked --release -p agistack-host -p agistack-plugin-host --target "$TARGET"
 
       - name: Verify Windows ConPTY terminal and vault ACL semantics
         if: matrix.platform == 'win32'
@@ -334,7 +304,7 @@ jobs:
           cargo test --locked -p agistack-harness --target "$TARGET" terminal -- --nocapture
           cargo test --locked -p agistack-vault-auth --target "$TARGET" -- --nocapture
 
-      - name: Compile agistack-host for Windows (reproducible link)
+      - name: Compile agistack-host and agistack-plugin-host for Windows (reproducible link)
         if: matrix.platform == 'win32'
         shell: bash
         env:
@@ -342,7 +312,7 @@ jobs:
           RUSTFLAGS: "-C link-arg=/Brepro"
         run: |
           set -euo pipefail
-          cargo build --locked --release -p agistack-host --target "$TARGET"
+          cargo build --locked --release -p agistack-host -p agistack-plugin-host --target "$TARGET"
 
       - name: Download built Web SPA bundle
         uses: actions/download-artifact@v8
@@ -361,28 +331,24 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
           ARCH: ${{ matrix.arch }}
           RELEASE_REPO: ${{ needs.preflight.outputs.release_repo }}
-          OS_SIGNED: ${{ needs.preflight.outputs.os_signed }}
-          WIN_PUBLISHER_NAME: ${{ vars.DESKTOP_WINDOWS_PUBLISHER_NAME || '' }}
+          APPLE_SIGNED: ${{ needs.preflight.outputs.apple_signed }}
         run: |
           set -euo pipefail
           EXE_EXT=""
-          if [[ "$PLATFORM" == "win32" ]]; then
-            EXE_EXT=".exe"
+          if [[ "$PLATFORM" == "win32" ]]; then EXE_EXT=".exe"; fi
+          PLATFORM_OS_SIGNED="false"
+          if [[ "$PLATFORM" == "darwin" && "$APPLE_SIGNED" == "true" ]]; then
+            PLATFORM_OS_SIGNED="true"
           fi
-          stage_args=(
-            stage
-            --desktop-dir apps/desktop
-            --host-bin "target/$TARGET/release/agistack-host$EXE_EXT"
-            --web-dist apps/web/dist
-            --release-repo "$RELEASE_REPO"
-            --platform "$PLATFORM"
-            --arch "$ARCH"
-            --os-signed "$OS_SIGNED"
-          )
-          if [[ "$PLATFORM" == "win32" && "$OS_SIGNED" == "true" && -n "${WIN_PUBLISHER_NAME:-}" ]]; then
-            stage_args+=(--win-publisher "$WIN_PUBLISHER_NAME")
-          fi
-          node scripts/desktop-stage-resources.mjs "${stage_args[@]}"
+          node scripts/desktop-stage-resources.mjs stage \
+            --desktop-dir apps/desktop \
+            --host-bin "target/$TARGET/release/agistack-host$EXE_EXT" \
+            --plugin-host-bin "target/$TARGET/release/agistack-plugin-host$EXE_EXT" \
+            --web-dist apps/web/dist \
+            --release-repo "$RELEASE_REPO" \
+            --platform "$PLATFORM" \
+            --arch "$ARCH" \
+            --os-signed "$PLATFORM_OS_SIGNED"
 
       - name: Build and package Electron desktop app
         shell: bash
@@ -390,84 +356,63 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
           BUILDER_OS: ${{ matrix.builder_os }}
           ARCH: ${{ matrix.arch }}
-          OS_SIGNED: ${{ needs.preflight.outputs.os_signed }}
-          APPLE_CERT_B64: ${{ secrets.APPLE_CERT_B64 }}
-          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
-          APPLE_API_KEY_B64: ${{ secrets.APPLE_API_KEY_B64 }}
-          APPLE_API_KEY_RAW: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          WIN_CSC_CERT_B64: ${{ secrets.WIN_CSC_CERT_B64 }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          APPLE_SIGNED: ${{ needs.preflight.outputs.apple_signed }}
+          APPLE_CERT_B64: ${{ matrix.platform == 'darwin' && secrets.APPLE_CERT_B64 || '' }}
+          APPLE_CERT_PASSWORD: ${{ matrix.platform == 'darwin' && secrets.APPLE_CERT_PASSWORD || '' }}
+          APPLE_API_KEY_B64: ${{ matrix.platform == 'darwin' && secrets.APPLE_API_KEY_B64 || '' }}
+          APPLE_API_KEY_RAW: ${{ matrix.platform == 'darwin' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_ID: ${{ matrix.platform == 'darwin' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ matrix.platform == 'darwin' && secrets.APPLE_API_ISSUER || '' }}
         run: |
           set -euo pipefail
-          unset CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK APPLE_API_KEY
+          unset CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK WIN_CSC_KEY_PASSWORD APPLE_API_KEY
 
           write_b64_secret() {
-            node -e '
-              const fs = require("node:fs");
-              const path = require("node:path");
-              const out = path.join(process.env.RUNNER_TEMP, process.argv[2]);
-              const raw = (process.env[process.argv[1]] || "").replace(/\s+/g, "");
-              fs.writeFileSync(out, Buffer.from(raw, "base64"), { mode: 0o600 });
-              if (process.platform !== "win32") fs.chmodSync(out, 0o600);
-            ' "$1" "$2"
+            node -e 'const fs=require("node:fs"),p=require("node:path"),o=p.join(process.env.RUNNER_TEMP,process.argv[2]); fs.writeFileSync(o,Buffer.from((process.env[process.argv[1]]||"").replace(/\s+/g,""),"base64"),{mode:0o600}); fs.chmodSync(o,0o600);' "$1" "$2"
           }
 
-          if [[ "$OS_SIGNED" != "true" || "$PLATFORM" == "linux" ]]; then
-            export CSC_IDENTITY_AUTO_DISCOVERY=false
-            unset CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK WIN_CSC_KEY_PASSWORD
-            unset APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
-          elif [[ "$PLATFORM" == "darwin" ]]; then
-            unset WIN_CSC_LINK WIN_CSC_KEY_PASSWORD
+          if [[ "$PLATFORM" == "darwin" && "$APPLE_SIGNED" == "true" ]]; then
             write_b64_secret APPLE_CERT_B64 apple-cert.p12
             export CSC_LINK="$RUNNER_TEMP/apple-cert.p12"
             export CSC_KEY_PASSWORD="$APPLE_CERT_PASSWORD"
-            # Disambiguate notarization credentials because app-builder-lib checks APPLE_ID before APPLE_API_KEY.
-            if [[ ( -n "${APPLE_API_KEY_B64:-}" || -n "${APPLE_API_KEY_RAW:-}" ) && -n "${APPLE_API_KEY_ID:-}" && -n "${APPLE_API_ISSUER:-}" ]]; then
-              if [[ -n "${APPLE_API_KEY_B64:-}" ]]; then
-                write_b64_secret APPLE_API_KEY_B64 AuthKey.p8
-                export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
-              elif [[ "$APPLE_API_KEY_RAW" == *"-----BEGIN"* ]]; then
-                node -e '
-                  const fs = require("node:fs");
-                  const path = require("node:path");
-                  const out = path.join(process.env.RUNNER_TEMP, "AuthKey.p8");
-                  fs.writeFileSync(out, process.env.APPLE_API_KEY_RAW, { encoding: "utf8", mode: 0o600 });
-                  fs.chmodSync(out, 0o600);
-                '
-                export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
-              else
-                export APPLE_API_KEY="$APPLE_API_KEY_RAW"
-              fi
-              unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
-            elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
-              unset APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
+            if [[ -n "${APPLE_API_KEY_B64:-}" && -n "${APPLE_API_KEY_B64//[[:space:]]/}" ]]; then
+              write_b64_secret APPLE_API_KEY_B64 AuthKey.p8
+              export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
+            elif [[ "${APPLE_API_KEY_RAW:-}" == *"-----BEGIN"* ]]; then
+              node -e 'const fs=require("node:fs"),p=require("node:path"),o=p.join(process.env.RUNNER_TEMP,"AuthKey.p8"); fs.writeFileSync(o,process.env.APPLE_API_KEY_RAW,{encoding:"utf8",mode:0o600}); fs.chmodSync(o,0o600);'
+              export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
             else
-              echo "ERROR: Complete Apple notarization credentials are required when OS_SIGNED=true." >&2
+              echo "ERROR: APPLE_API_KEY_B64 or PEM-formatted APPLE_API_KEY is required when APPLE_SIGNED=true." >&2
               exit 1
             fi
-          elif [[ "$PLATFORM" == "win32" ]]; then
-            unset CSC_LINK CSC_KEY_PASSWORD
-            unset APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
-            # Decode PFX to a file path rather than passing raw base64 in WIN_CSC_LINK (avoids 8,192-char Windows env truncation).
-            write_b64_secret WIN_CSC_CERT_B64 win-cert.pfx
-            export WIN_CSC_LINK="$(cygpath -w "$RUNNER_TEMP/win-cert.pfx")"
-            export WIN_CSC_KEY_PASSWORD="$WIN_CSC_KEY_PASSWORD"
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+            unset CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK WIN_CSC_KEY_PASSWORD APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
           fi
 
           # Strip raw signing secret inputs before invoking child build and packaging processes.
-          unset APPLE_CERT_B64 APPLE_CERT_PASSWORD APPLE_API_KEY_B64 APPLE_API_KEY_RAW WIN_CSC_CERT_B64
-
+          unset APPLE_CERT_B64 APPLE_CERT_PASSWORD APPLE_API_KEY_B64 APPLE_API_KEY_RAW
           pnpm --filter @agistack/desktop build
           # Pass ONLY --config staged/builder-override.json (it extends ./electron-builder.yml and replaces array publish).
-          pnpm --filter @agistack/desktop exec electron-builder \
-            "--$BUILDER_OS" "--$ARCH" \
-            --config staged/builder-override.json \
-            --publish never
+          pnpm --filter @agistack/desktop exec electron-builder "--$BUILDER_OS" "--$ARCH" --config staged/builder-override.json --publish never
+
+      - name: Sign, notarize, and staple macOS DMG
+        if: matrix.platform == 'darwin' && needs.preflight.outputs.apple_signed == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          node scripts/desktop-mac-notarize-dmg.mjs \
+            --dmg "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.dmg" \
+            --p12 "$RUNNER_TEMP/apple-cert.p12" \
+            --api-key "$RUNNER_TEMP/AuthKey.p8" \
+            --api-key-id "$APPLE_API_KEY_ID" \
+            --api-issuer "$APPLE_API_ISSUER"
 
       - name: Verify packaged app-update.yml and build-meta.json
         shell: bash
@@ -475,14 +420,20 @@ jobs:
           RESOURCES_DIR: ${{ matrix.resources_dir }}
           RELEASE_REPO: ${{ needs.preflight.outputs.release_repo }}
           CHANNEL: ${{ matrix.channel }}
-          OS_SIGNED: ${{ needs.preflight.outputs.os_signed }}
+          APPLE_SIGNED: ${{ needs.preflight.outputs.apple_signed }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
+          PLATFORM_OS_SIGNED="false"
+          if [[ "$PLATFORM" == "darwin" && "$APPLE_SIGNED" == "true" ]]; then
+            PLATFORM_OS_SIGNED="true"
+          fi
           node scripts/desktop-stage-resources.mjs verify-packaged \
             --resources-dir "$RESOURCES_DIR" \
             --release-repo "$RELEASE_REPO" \
             --channel "$CHANNEL" \
-            --os-signed "$OS_SIGNED"
+            --os-signed "$PLATFORM_OS_SIGNED" \
+            --platform "$PLATFORM"
 
       - name: Verify OS artifact code signature and security policy
         shell: bash
@@ -491,39 +442,34 @@ jobs:
           ARCH: ${{ matrix.arch }}
           VERSION: ${{ needs.preflight.outputs.version }}
           RESOURCES_DIR: ${{ matrix.resources_dir }}
-          OS_SIGNED: ${{ needs.preflight.outputs.os_signed }}
-          WIN_PUBLISHER_NAME: ${{ vars.DESKTOP_WINDOWS_PUBLISHER_NAME || '' }}
+          APPLE_SIGNED: ${{ needs.preflight.outputs.apple_signed }}
         run: |
           set -euo pipefail
-          verify_args=(
-            verify
-            --platform "$PLATFORM"
-            --arch "$ARCH"
-            --os-signed "$OS_SIGNED"
-            --require-os-trust "$OS_SIGNED"
-            --summary-file "$GITHUB_STEP_SUMMARY"
-          )
+          PLATFORM_OS_SIGNED="false"
+          if [[ "$PLATFORM" == "darwin" && "$APPLE_SIGNED" == "true" ]]; then
+            PLATFORM_OS_SIGNED="true"
+          fi
+          verify_args=(verify --platform "$PLATFORM" --arch "$ARCH" --os-signed "$PLATFORM_OS_SIGNED" --require-os-trust "$PLATFORM_OS_SIGNED" --summary-file "$GITHUB_STEP_SUMMARY")
           if [[ "$PLATFORM" == "darwin" ]]; then
             APP_PATH="$(dirname "$(dirname "$RESOURCES_DIR")")"
+            verify_args+=(--app-path "$APP_PATH" --zip-path "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.zip" --dmg-path "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.dmg")
+          elif [[ "$PLATFORM" == "linux" ]]; then
             verify_args+=(
-              --app-path "$APP_PATH"
-              --zip-path "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.zip"
-              --dmg-path "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.dmg"
+              --appimage-path "apps/desktop/release/AGI-Stack-${VERSION}-linux-${ARCH}.AppImage"
+              --host-path "$RESOURCES_DIR/agistack-host"
+              --plugin-host-path "$RESOURCES_DIR/agistack-plugin-host"
             )
           elif [[ "$PLATFORM" == "win32" ]]; then
             APP_DIR="$(dirname "$RESOURCES_DIR")"
             verify_args+=(
               --exe-path "$APP_DIR/AGI Stack.exe"
               --host-path "$RESOURCES_DIR/agistack-host.exe"
+              --plugin-host-path "$RESOURCES_DIR/agistack-plugin-host.exe"
               --installer-path "apps/desktop/release/AGI-Stack-Setup-${VERSION}-${ARCH}.exe"
             )
-            if [[ "$OS_SIGNED" == "true" && -n "${WIN_PUBLISHER_NAME:-}" ]]; then
-              verify_args+=(--win-publisher "$WIN_PUBLISHER_NAME")
+            if [[ -f "$RESOURCES_DIR/elevate.exe" ]]; then
+              verify_args+=(--elevate-path "$RESOURCES_DIR/elevate.exe")
             fi
-          elif [[ "$PLATFORM" == "linux" ]]; then
-            verify_args+=(
-              --appimage-path "apps/desktop/release/AGI-Stack-${VERSION}-linux-${ARCH}.AppImage"
-            )
           fi
           node scripts/desktop-verify-os-signature.mjs "${verify_args[@]}"
 
@@ -536,29 +482,26 @@ jobs:
         run: |
           set -euo pipefail
           OUT_DIR="$RUNNER_TEMP/pkg-upload"
-          rm -rf "$OUT_DIR"
-          mkdir -p "$OUT_DIR"
-
+          rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR"
           if [[ "$PLATFORM" == "darwin" ]]; then
-            cp "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.zip" "$OUT_DIR/"
-            cp "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.zip.blockmap" "$OUT_DIR/"
-            cp "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.dmg" "$OUT_DIR/"
+            cp "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.zip" "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.zip.blockmap" "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.dmg" "$OUT_DIR/"
             cp "apps/desktop/release/latest-mac.yml" "$OUT_DIR/latest-mac-${ARCH}.yml"
-          elif [[ "$PLATFORM" == "win32" ]]; then
-            cp "apps/desktop/release/AGI-Stack-Setup-${VERSION}-${ARCH}.exe" "$OUT_DIR/"
-            cp "apps/desktop/release/AGI-Stack-Setup-${VERSION}-${ARCH}.exe.blockmap" "$OUT_DIR/"
-            if [[ "$ARCH" == "arm64" ]]; then
-              cp "apps/desktop/release/latest-arm64.yml" "$OUT_DIR/"
-            else
-              cp "apps/desktop/release/latest.yml" "$OUT_DIR/"
-            fi
           elif [[ "$PLATFORM" == "linux" ]]; then
             cp "apps/desktop/release/AGI-Stack-${VERSION}-linux-${ARCH}.AppImage" "$OUT_DIR/"
             if [[ "$ARCH" == "arm64" ]]; then
-              cp "apps/desktop/release/latest-linux-arm64.yml" "$OUT_DIR/"
+              LINUX_MANIFEST="latest-linux-arm64.yml"
             else
-              cp "apps/desktop/release/latest-linux.yml" "$OUT_DIR/"
+              LINUX_MANIFEST="latest-linux.yml"
             fi
+            cp "apps/desktop/release/$LINUX_MANIFEST" "$OUT_DIR/"
+          elif [[ "$PLATFORM" == "win32" ]]; then
+            cp "apps/desktop/release/AGI-Stack-Setup-${VERSION}-${ARCH}.exe" "apps/desktop/release/AGI-Stack-Setup-${VERSION}-${ARCH}.exe.blockmap" "$OUT_DIR/"
+            if [[ "$ARCH" == "arm64" ]]; then
+              WIN_MANIFEST="latest-arm64.yml"
+            else
+              WIN_MANIFEST="latest.yml"
+            fi
+            cp "apps/desktop/release/$WIN_MANIFEST" "$OUT_DIR/"
           fi
           ls -la "$OUT_DIR"
 
@@ -571,14 +514,15 @@ jobs:
           retention-days: 3
 
       - name: Clean up temporary signing credentials
-        if: always()
+        if: always() && matrix.platform == 'darwin'
         shell: bash
-        run: rm -f "$RUNNER_TEMP/apple-cert.p12" "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/win-cert.pfx"
+        run: rm -f "$RUNNER_TEMP/apple-cert.p12" "$RUNNER_TEMP/AuthKey.p8"
 
   publish:
     name: Sign, Verify & Publish Desktop Release
     needs: [preflight, package]
     runs-on: ubuntu-latest
+    environment: desktop-release
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -615,65 +559,31 @@ jobs:
 
           # Prepare Ed25519 signing key (ephemeral keypair allowed in dry_run when secret is absent).
           rm -f "$KEY_FILE"
-          if [[ -n "${DESKTOP_UPDATE_SIGNING_KEY_B64:-}" ]]; then
-            node -e '
-              const fs = require("node:fs");
-              const raw = process.env.DESKTOP_UPDATE_SIGNING_KEY_B64.replace(/\s+/g, "");
-              fs.writeFileSync(process.argv[1], Buffer.from(raw, "base64"), { mode: 0o600 });
-              fs.chmodSync(process.argv[1], 0o600);
-            ' "$KEY_FILE"
+          if [[ -n "${DESKTOP_UPDATE_SIGNING_KEY_B64:-}" && -n "${DESKTOP_UPDATE_SIGNING_KEY_B64//[[:space:]]/}" ]]; then
+            node -e 'const fs=require("node:fs"); fs.writeFileSync(process.argv[1],Buffer.from(process.env.DESKTOP_UPDATE_SIGNING_KEY_B64.replace(/\s+/g,""),"base64"),{mode:0o600}); fs.chmodSync(process.argv[1],0o600);' "$KEY_FILE"
             unset DESKTOP_UPDATE_SIGNING_KEY_B64
-            if [[ "$DRY_RUN" == "true" ]]; then
-              HAS_KEYS="$(node -e 'process.stdout.write(String(Object.keys(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))).length > 0))' "$TRUSTED_KEYS")"
-              if [[ "$HAS_KEYS" != "true" ]]; then
-                TRUSTED_KEYS="$RUNNER_TEMP/ephemeral-trusted-keys.json"
-                node --input-type=module -e '
-                  import fs from "node:fs";
-                  import { extractRawPublicKeyFromPkcs8, computeEd25519KeyId } from "./scripts/desktop-update-manifest.mjs";
-                  const pub = extractRawPublicKeyFromPkcs8(fs.readFileSync(process.argv[1]));
-                  const keyId = computeEd25519KeyId(pub);
-                  fs.writeFileSync(process.argv[2], JSON.stringify({ [keyId]: { public_key_ed25519: pub.toString("base64"), label: "Dry-Run Signing Key" } }, null, 2) + "\n");
-                ' "$KEY_FILE" "$TRUSTED_KEYS"
-              fi
+            if [[ "$DRY_RUN" == "true" && "$(node -e 'process.stdout.write(String(Object.keys(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"))).length>0))' "$TRUSTED_KEYS")" != "true" ]]; then
+              TRUSTED_KEYS="$RUNNER_TEMP/ephemeral-trusted-keys.json"
+              node --input-type=module -e 'import fs from "node:fs"; import {extractRawPublicKeyFromPkcs8,computeEd25519KeyId} from "./scripts/desktop-update-manifest.mjs"; const pub=extractRawPublicKeyFromPkcs8(fs.readFileSync(process.argv[1])),k=computeEd25519KeyId(pub); fs.writeFileSync(process.argv[2],JSON.stringify({[k]:{public_key_ed25519:pub.toString("base64"),label:"Dry-Run Signing Key"}},null,2)+"\n");' "$KEY_FILE" "$TRUSTED_KEYS"
             fi
           elif [[ "$DRY_RUN" == "true" ]]; then
             unset DESKTOP_UPDATE_SIGNING_KEY_B64
             TRUSTED_KEYS="$RUNNER_TEMP/ephemeral-trusted-keys.json"
-            node scripts/desktop-update-manifest.mjs keygen \
-              --out "$KEY_FILE" \
-              --label "Dry-Run Ephemeral Key" > "$TRUSTED_KEYS"
+            node scripts/desktop-update-manifest.mjs keygen --out "$KEY_FILE" --label "Dry-Run Ephemeral Key" > "$TRUSTED_KEYS"
           else
             echo "ERROR: DESKTOP_UPDATE_SIGNING_KEY_B64 is required for non-dry-run release." >&2
             exit 1
           fi
 
-          node scripts/desktop-update-manifest.mjs sign \
-            --dir "$STAGE_DIR" \
-            --key "$KEY_FILE"
+          node scripts/desktop-update-manifest.mjs sign --dir "$STAGE_DIR" --key "$KEY_FILE"
           rm -f "$KEY_FILE"
-
-          node scripts/desktop-update-manifest.mjs verify \
-            --dir "$STAGE_DIR" \
-            --trusted-keys "$TRUSTED_KEYS" \
-            --version "$VERSION" \
-            --require-all-arches
-
-          (
-            cd "$STAGE_DIR"
-            rm -f SHA256SUMS.txt
-            LC_ALL=C find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%P\0' \
-              | LC_ALL=C sort -z \
-              | xargs -0 -r sha256sum > SHA256SUMS.txt
-          )
+          node scripts/desktop-update-manifest.mjs verify --dir "$STAGE_DIR" --trusted-keys "$TRUSTED_KEYS" --version "$VERSION" --require-all-arches
+          (cd "$STAGE_DIR" && rm -f SHA256SUMS.txt && LC_ALL=C find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%P\0' | LC_ALL=C sort -z | xargs -0 -r sha256sum > SHA256SUMS.txt)
           test -s "$STAGE_DIR/SHA256SUMS.txt"
 
-          # Assert exact 23 staged release files (6 installers + 2 DMGs + 4 blockmaps + 5 manifests + 5 sigs + SHA256SUMS.txt)
-          # for both dry-run and real releases.
+          # Assert exact 23 staged release files (6 installers + 2 DMGs + 4 blockmaps + 5 manifests + 5 sigs + SHA256SUMS.txt).
           STAGED_COUNT="$(find "$STAGE_DIR" -maxdepth 1 -type f | wc -l | tr -d ' ')"
-          if [[ "$STAGED_COUNT" -ne 23 ]]; then
-            echo "ERROR: Expected exactly 23 staged release files, found $STAGED_COUNT." >&2
-            exit 1
-          fi
+          if [[ "$STAGED_COUNT" -ne 23 ]]; then echo "ERROR: Expected exactly 23 staged release files, found $STAGED_COUNT." >&2; exit 1; fi
 
       - name: Clean up temporary signing key
         if: always()
@@ -684,7 +594,8 @@ jobs:
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
           CHANNEL: ${{ needs.preflight.outputs.channel }}
-          OS_SIGNED: ${{ needs.preflight.outputs.os_signed }}
+          APPLE_SIGNED: ${{ needs.preflight.outputs.apple_signed }}
+          WINDOWS_SIGNED: ${{ needs.preflight.outputs.windows_signed }}
           RELEASE_REPO: ${{ needs.preflight.outputs.release_repo }}
         run: |
           set -euo pipefail
@@ -694,10 +605,11 @@ jobs:
           mkdir -p "$DRY_DIR"
           cp "$STAGE_DIR"/latest*.yml "$STAGE_DIR"/latest*.yml.sig "$STAGE_DIR/SHA256SUMS.txt" "$DRY_DIR/"
 
-          OS_POLICY_STATUS="blocked_unsigned (macOS ad-hoc / Windows unsigned; requires official Apple Developer ID + Notarization and Windows Authenticode credentials for normal Gatekeeper/SmartScreen launch)"
-          if [[ "$OS_SIGNED" == "true" ]]; then
-            OS_POLICY_STATUS="ready (macOS Developer ID + Notarized + spctl/stapler verified; Windows Authenticode verified)"
+          MAC_STATUS="blocked_unsigned (macOS ad-hoc bundle seal only; requires Apple Developer ID + App Store Connect API Key notarization for Gatekeeper and auto-update)"
+          if [[ "$APPLE_SIGNED" == "true" ]]; then
+            MAC_STATUS="ready (macOS Developer ID signed, .app and .dmg notarized/stapled, spctl verified; differential auto-update enabled)"
           fi
+          WIN_STATUS="unsigned (Windows installers ship unsigned; first-run SmartScreen prompt expected; differential auto-update verified via Ed25519 + SHA-512)"
           cat <<EOF >> "$GITHUB_STEP_SUMMARY"
           ## Desktop Release Dry-Run Summary
 
@@ -706,9 +618,9 @@ jobs:
           | Version | \`$VERSION\` |
           | Channel | \`$CHANNEL\` |
           | Target Repo | \`$RELEASE_REPO\` (not published) |
-          | Update Manifest Trust | Ed25519 detached \`.sig\` + SHA-512 + \`SHA256SUMS.txt\` verified (metadata integrity only) |
-          | OS Signed | \`$OS_SIGNED\` |
-          | Normal OS Security Policy | $OS_POLICY_STATUS |
+          | Update Manifest Trust | Ed25519 detached \`.sig\` + SHA-512 + \`SHA256SUMS.txt\` verified |
+          | Apple OS Signed | \`$APPLE_SIGNED\` ($MAC_STATUS) |
+          | Windows OS Signed | \`$WINDOWS_SIGNED\` ($WIN_STATUS) |
           | Dry Run | \`true\` |
 
           ### Verified Release Files
@@ -735,7 +647,8 @@ jobs:
           GH_TOKEN: ${{ secrets.DESKTOP_RELEASE_REPO_TOKEN }}
           VERSION: ${{ needs.preflight.outputs.version }}
           CHANNEL: ${{ needs.preflight.outputs.channel }}
-          OS_SIGNED: ${{ needs.preflight.outputs.os_signed }}
+          APPLE_SIGNED: ${{ needs.preflight.outputs.apple_signed }}
+          WINDOWS_SIGNED: ${{ needs.preflight.outputs.windows_signed }}
           RELEASE_REPO: ${{ needs.preflight.outputs.release_repo }}
         run: |
           set -euo pipefail
@@ -758,11 +671,13 @@ jobs:
             gh release delete "$TAG" --repo "$RELEASE_REPO" --yes
           fi
 
-          OS_NOTES="OS code signing: os_signed=false (macOS ad-hoc bundle seal only, not Developer ID/notarized; Windows unsigned). Normal macOS Gatekeeper and Windows SmartScreen will block launch until official Apple and Windows signing credentials are configured."
-          if [[ "$OS_SIGNED" == "true" ]]; then
-            OS_NOTES="OS code signing: os_signed=true (macOS Developer ID signed, Apple notarized/stapled, spctl verified; Windows Authenticode verified)."
+          if [[ "$APPLE_SIGNED" == "true" ]]; then
+            MAC_NOTES="macOS: Developer ID signed, .app and .dmg notarized/stapled, spctl verified."
+          else
+            MAC_NOTES="macOS: ad-hoc bundle seal only (unsigned for Gatekeeper)."
           fi
-          RELEASE_NOTES="Automated desktop release $TAG (channel: $CHANNEL, os_signed: $OS_SIGNED). Update manifest trust: verify SHA256SUMS.txt and detached Ed25519 .sig manifests (separate from OS Gatekeeper/SmartScreen trust). $OS_NOTES"
+          WIN_NOTES="Windows: unsigned NSIS installers (first-run SmartScreen prompt expected; in-app differential updates verified by Ed25519 detached .sig and SHA-512)."
+          RELEASE_NOTES="Automated desktop release $TAG (channel: $CHANNEL, apple_signed: $APPLE_SIGNED, windows_signed: $WINDOWS_SIGNED). Update manifest trust: verify SHA256SUMS.txt and detached Ed25519 .sig manifests. $MAC_NOTES $WIN_NOTES"
           CREATE_ARGS=(release create "$TAG" --repo "$RELEASE_REPO" --draft --title "AGI Stack Desktop $TAG" --notes "$RELEASE_NOTES")
           if [[ "$CHANNEL" == "beta" ]]; then CREATE_ARGS+=(--prerelease); fi
           gh "${CREATE_ARGS[@]}"
@@ -787,6 +702,7 @@ jobs:
           | Repository | \`$RELEASE_REPO\` |
           | Channel | \`$CHANNEL\` |
           | Update Manifest Trust | Ed25519 detached \`.sig\` + SHA-512 + \`SHA256SUMS.txt\` verified |
-          | OS Signed | \`$OS_SIGNED\` |
+          | Apple OS Signed | \`$APPLE_SIGNED\` |
+          | Windows OS Signed | \`$WINDOWS_SIGNED\` |
           | Uploaded Assets | $REMOTE_COUNT |
           EOF

@@ -471,3 +471,172 @@ fn notification_policy_requires_an_optional_capability_and_read_only_pending_sou
     undeclared["permissions"] = json!({});
     validate(undeclared).unwrap();
 }
+
+#[test]
+fn process_slots_require_a_client_module_and_exact_declared_slot_grants() {
+    let mut wire = process_manifest();
+    wire["ui"] = json!({"slots": [
+        {"slot":"workspace.rightbar","id":"workbench","title":"Side","renderer":"client_module",
+         "entry":"ui/client.mjs","export_name":"Side"},
+        {"slot":"workspace.bottom","id":"workbench","title":"Bottom","renderer":"client_module",
+         "entry":"ui/client.mjs","export_name":"Bottom"}
+    ]});
+    wire["permissions"]["required"] = json!([
+        "route:register:/summary",
+        "ui:client_module",
+        "ui:slot:workspace.rightbar",
+        "ui:slot:workspace.bottom"
+    ]);
+    let manifest: PluginManifestV2 = serde_json::from_value(wire.clone()).unwrap();
+    manifest.validate().unwrap();
+
+    for field in ["entry", "renderer"] {
+        let mut bad = wire.clone();
+        bad["ui"]["slots"][0].as_object_mut().unwrap().remove(field);
+        assert!(serde_json::from_value::<PluginManifestV2>(bad)
+            .unwrap()
+            .validate()
+            .is_err());
+    }
+    for grant in ["ui:slot:*", "ui:slot:workspace.*", "ui:slot:header.actions"] {
+        let mut bad = manifest.clone();
+        bad.permissions.optional.push(grant.into());
+        assert!(bad.validate().is_err());
+    }
+    let mut bad = manifest.clone();
+    bad.ui.slots[0].action_event = Some("handler".into());
+    assert!(bad.validate().is_err());
+    for index in [1, 2] {
+        let mut bad = manifest.clone();
+        bad.permissions.required.remove(index);
+        assert!(bad.validate().is_err());
+    }
+}
+
+fn process_manifest() -> Value {
+    json!({
+        "schema_version": "2.2",
+        "id": "demo.reports", "name": "Reports", "version": "1.2.3",
+        "runtime": {
+            "kind": "wasm_module", "parallel": true, "entry": "backend/plugin.wasm",
+            "execution": "process", "activation": "on_request"
+        },
+        "routes": [{"method": "GET", "path": "/summary"}],
+        "permissions": {"required": ["route:register:/summary", "event:request:reports.read"]}
+    })
+}
+
+#[test]
+fn process_activation_is_a_paired_opt_in_and_does_not_change_legacy_wire_data() {
+    let manifest: PluginManifestV2 = serde_json::from_value(process_manifest()).unwrap();
+    manifest.validate().unwrap();
+    assert!(manifest.runtime.is_process());
+    let serialized = serde_json::to_value(&manifest).unwrap();
+    assert_eq!(serialized["runtime"]["execution"], "process");
+    assert_eq!(serialized["runtime"]["activation"], "on_request");
+    for version in ["2.0", "2.1", "2.2"] {
+        let mut legacy = PluginManifestV2::new("demo", "Demo", "1.0.0", PluginRuntimeKind::WasmJs);
+        legacy.schema_version = version.into();
+        legacy.validate().unwrap();
+        assert!(!legacy.runtime.is_process());
+        let wire = serde_json::to_value(legacy).unwrap();
+        assert!(wire["runtime"].get("execution").is_none());
+        assert!(wire["runtime"].get("activation").is_none());
+    }
+    for field in ["execution", "activation"] {
+        let mut wire = process_manifest();
+        wire["runtime"].as_object_mut().unwrap().remove(field);
+        let partial: PluginManifestV2 = serde_json::from_value(wire.clone()).unwrap();
+        assert!(partial.validate().is_err());
+        for invalid in [json!(null), json!("unknown")] {
+            wire["runtime"][field] = invalid;
+            assert!(serde_json::from_value::<PluginManifestV2>(wire.clone()).is_err());
+        }
+    }
+}
+
+#[test]
+fn process_runtime_only_accepts_independent_authenticated_unary_get_routes() {
+    for (path, value) in [
+        ("/schema_version", json!("2.1")),
+        ("/runtime/kind", json!("wasm_js")),
+        ("/runtime/parallel", json!(false)),
+        ("/routes", json!([])),
+        ("/routes/0/auth", json!("public")),
+        ("/routes/0/auth", json!("optional")),
+        ("/routes/0/method", json!("POST")),
+        ("/routes/0/response_mode", json!("sse_stream")),
+        ("/runtime/tools", json!([{"name":"read"}])),
+        ("/runtime/mcp_servers", json!([{}])),
+        ("/runtime/allowed_host_tools", json!(["read"])),
+        ("/events", json!({"subscribes":[{"topic":"start"}]})),
+        ("/events", json!({"handles":[{"topic":"query"}]})),
+        ("/events", json!({"publishes":[{"topic":"event"}]})),
+        ("/events", json!({"intercepts":[{"topic":"before"}]})),
+        ("/assets", json!({"skills_dir":"skills"})),
+        ("/settings", json!({"secret_fields":["token"]})),
+        (
+            "/settings",
+            json!({"schema":{"properties":{"token":{"writeOnly":true}}}}),
+        ),
+        (
+            "/projections",
+            json!([{"id":"demo","event_types":["update"]}]),
+        ),
+        ("/provides", json!(["tool:undeclared"])),
+        ("/permissions/required", json!([])),
+    ] {
+        let mut wire = process_manifest();
+        let (parent, field) = path.rsplit_once('/').unwrap();
+        wire.pointer_mut(parent).unwrap()[field] = value;
+        let manifest: PluginManifestV2 = serde_json::from_value(wire.clone()).unwrap();
+        assert!(manifest.validate().is_err(), "{wire}");
+    }
+    for key in ["required", "optional"] {
+        for grant in [
+            "event:request:host.service.demo",
+            "event:request:host.session.document",
+            "event:request:*",
+            "event:request:",
+            "storage:get",
+            "secret:read",
+            "route:register:*",
+            "route:register:/undeclared",
+            "ui:slot:header",
+        ] {
+            let mut wire = process_manifest();
+            wire["permissions"][key] = json!(["route:register:/summary", grant]);
+            let manifest: PluginManifestV2 = serde_json::from_value(wire).unwrap();
+            assert!(manifest.validate().is_err(), "{key} {grant}");
+        }
+    }
+}
+
+#[test]
+fn process_runtime_allows_optional_ui_notify_only_with_sandbox_notifications() {
+    let mut wire = process_manifest();
+    wire["ui"] = json!({
+        "isolation": "sandbox",
+        "notifications": { "types": ["notice"] }
+    });
+    wire["permissions"]["optional"] = json!(["ui:notify"]);
+    let manifest: PluginManifestV2 = serde_json::from_value(wire.clone()).unwrap();
+    manifest.validate().unwrap();
+
+    // Never allow ui:notify in required permissions.
+    let mut bad_required = wire.clone();
+    bad_required["permissions"]["required"] = json!(["route:register:/summary", "ui:notify"]);
+    bad_required["permissions"]["optional"] = json!([]);
+    assert!(serde_json::from_value::<PluginManifestV2>(bad_required)
+        .unwrap()
+        .validate()
+        .is_err());
+
+    // Never allow optional ui:notify without ui.notifications + ui.isolation = sandbox.
+    let mut bad_missing_ui = process_manifest();
+    bad_missing_ui["permissions"]["optional"] = json!(["ui:notify"]);
+    assert!(serde_json::from_value::<PluginManifestV2>(bad_missing_ui)
+        .unwrap()
+        .validate()
+        .is_err());
+}

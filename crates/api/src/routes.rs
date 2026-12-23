@@ -25,7 +25,7 @@ use crate::contracts_host::HealthResponse;
 use crate::dynamic_router::{dispatch_plugin_root, dispatch_plugin_subpath, dispatch_plugin_ws};
 use crate::routes_events_sse::stream_events;
 use crate::routes_host_admin::host_admin_routes;
-use crate::routes_plugins::{plugin_api_routes, PATCH_REVISION_HEADER};
+use crate::routes_plugins::{plugin_api_routes, plugin_asset_routes, PATCH_REVISION_HEADER};
 use crate::state::ApiState;
 use crate::ws::{mint_ws_ticket, ws_handler};
 
@@ -94,6 +94,7 @@ pub fn build_router(state: ApiState, static_web_dir: Option<std::path::PathBuf>)
         .route("/ready", get(crate::metrics::ready_handler))
         .merge(crate::client_assets::resource_routes())
         .merge(crate::client_leases::resource_routes())
+        .merge(plugin_asset_routes())
         .route("/api/v1/ws", get(ws_handler))
         .route("/api/v1/events/stream", get(stream_events))
         .route("/api/v1/ui/stream", get(stream_events))

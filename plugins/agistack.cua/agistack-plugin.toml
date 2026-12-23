@@ -1,7 +1,7 @@
 schema_version = "2.1"
 id = "agistack.cua"
 name = "Desktop Computer Use"
-version = "0.3.9"
+version = "0.3.10"
 description = "Inspect and control desktop applications with per-app consent. Actual input requires operating system permissions."
 category = "automation"
 keywords = ["cua", "computer-use", "desktop", "automation", "ptc"]

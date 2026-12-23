@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const HELP: &str = "Usage: agistack-host plugin <command>
-  init <dir> --template rust-wasm|ts-fullstack|ui-only|mcp-bundle|declarative
+  init <dir> --template rust-wasm|rust-process|ts-fullstack|ui-only|mcp-bundle|declarative
   check <dir> [--strict]
   preview <index.json|package.json> [--base-url <https://...>]
   dev <dir> [--host http://127.0.0.1:8000] [--once] [--accept-risk]
@@ -426,7 +426,9 @@ fn prepare_bytecode(stage: &Path, manifest: &PluginManifestV2) -> Result<(), Str
     let mut json: serde_json::Value =
         serde_json::from_str(&read("agistack-plugin.json")?).map_err(|e| e.to_string())?;
     json["runtime"]["bytecode_entry"] = name.into();
-    json["schema_version"] = "2.1".into();
+    if !manifest.supports_portable_runtime() {
+        json["schema_version"] = agistack_runtime::PLUGIN_SCHEMA_VERSION_V2_1.into();
+    }
     let backend = stage.join("backend");
     fs::create_dir_all(&backend).map_err(|e| e.to_string())?;
     if backend.is_symlink() {

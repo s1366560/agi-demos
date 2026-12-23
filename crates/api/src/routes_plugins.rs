@@ -8,7 +8,7 @@ use agistack_runtime::{
 };
 use axum::body::Body;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -102,7 +102,7 @@ pub fn plugin_api_routes() -> Router<ApiState> {
                 .patch(patch_plugin_config),
         )
         .route("/plugins/{id}/permissions", put(update_plugin_permissions))
-        .route("/plugins/{id}/assets/{*path}", get(serve_plugin_asset))
+        .route("/plugins/{id}/asset-ticket", post(mint_plugin_asset_ticket))
         .route("/plugins/{id}/update", post(market::update_plugin))
         .route("/plugins/{id}/release", get(market::release))
         .route(
@@ -110,6 +110,16 @@ pub fn plugin_api_routes() -> Router<ApiState> {
             get(market::rollback_review).post(market::rollback),
         )
         .route("/plugins/{id}", delete(uninstall_plugin))
+}
+
+/// Plugin static UI asset route mounted outside `auth_guard` so browser `<iframe src>`
+/// navigations can authenticate with a short-lived HttpOnly plugin-scoped cookie ticket
+/// while header-authenticated callers (Bearer / API key / IPC) continue to work unchanged.
+pub fn plugin_asset_routes() -> Router<ApiState> {
+    Router::new().route(
+        "/api/v1/plugins/{id}/assets/{*path}",
+        get(serve_plugin_asset),
+    )
 }
 
 fn require_perm(
@@ -452,6 +462,59 @@ struct PluginAssetQuery {
     rev: Option<String>,
 }
 
+async fn mint_plugin_asset_ticket(
+    State(state): State<ApiState>,
+    Extension(principal): Extension<PrincipalContext>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if principal.auth_method == "none" {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing or invalid credentials" })),
+        )
+            .into_response();
+    }
+    if !agistack_runtime::is_valid_plugin_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid plugin id" })),
+        )
+            .into_response();
+    }
+    let active = state
+        .kernel
+        .active_manifests()
+        .iter()
+        .any(|manifest| manifest.id == id);
+    if !active {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("plugin '{id}' is not active") })),
+        )
+            .into_response();
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if principal.auth_method == "jwt" {
+        match crate::client_tickets::issue_sandbox_asset(&state, &headers, &id) {
+            Ok(cookie) => {
+                response.headers_mut().insert(header::SET_COOKIE, cookie);
+            }
+            Err(status) => {
+                return (
+                    status,
+                    Json(json!({ "error": "missing or invalid credentials" })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    response
+}
+
 /// Serve self-contained static UI assets for a plugin.
 ///
 /// External `client_module` `.js`/`.mjs` entrypoints whose plugin is explicitly
@@ -461,14 +524,14 @@ struct PluginAssetQuery {
 /// CSP `sandbox allow-scripts`, `nosniff`, and `Cache-Control: no-store`.
 async fn serve_plugin_asset(
     State(state): State<ApiState>,
-    Extension(principal): Extension<PrincipalContext>,
+    headers: HeaderMap,
     Path((id, path)): Path<(String, String)>,
     Query(query): Query<PluginAssetQuery>,
 ) -> Response {
-    if principal.auth_method == "none" {
+    if let Err(status) = crate::client_tickets::resolve_sandbox_asset(&state, &headers, &id) {
         return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "unauthorized" })),
+            status,
+            Json(json!({ "error": "missing or invalid credentials" })),
         )
             .into_response();
     }

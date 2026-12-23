@@ -13,6 +13,7 @@ use crate::contracts_host::ClientBootGraphDto;
 use crate::state::ApiState;
 
 const COOKIE: &str = "agistack_modules";
+const SANDBOX_ASSET_SCOPE_PREFIX: &str = "sandbox_asset_";
 const TTL: u64 = 120;
 const MAX_TICKETS: usize = 2048;
 
@@ -160,6 +161,63 @@ pub(crate) fn issue_for(
     graph: &ClientBootGraphDto,
     lease: Option<&str>,
 ) -> Result<HeaderValue, StatusCode> {
+    let revisions_map: BTreeMap<String, String> = graph
+        .plugins
+        .iter()
+        .map(|p| (p.plugin_id.clone(), p.rev.clone()))
+        .collect();
+    issue_revisions(state, headers, revisions_map, lease)
+}
+
+fn sandbox_asset_scope(plugin_id: &str) -> Result<String, StatusCode> {
+    if !agistack_runtime::is_valid_plugin_id(plugin_id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(format!("{SANDBOX_ASSET_SCOPE_PREFIX}{plugin_id}"))
+}
+
+/// Mint a short-lived HttpOnly SameSite=Strict cookie ticket strictly scoped to
+/// static `sandbox_iframe` assets of a single active plugin.
+pub(crate) fn issue_sandbox_asset(
+    state: &ApiState,
+    headers: &HeaderMap,
+    plugin_id: &str,
+) -> Result<HeaderValue, StatusCode> {
+    let scope = sandbox_asset_scope(plugin_id)?;
+    let revisions_map = BTreeMap::from([(plugin_id.to_string(), "*".to_string())]);
+    issue_revisions(state, headers, revisions_map, Some(&scope))
+}
+
+/// Authorize a `GET /api/v1/plugins/{id}/assets/{*path}` request via standard
+/// auth headers (Bearer / API key / IPC / local no-auth) OR a valid plugin-scoped
+/// HttpOnly sandbox asset cookie minted for `plugin_id`.
+pub(crate) fn resolve_sandbox_asset(
+    state: &ApiState,
+    headers: &HeaderMap,
+    plugin_id: &str,
+) -> Result<(), StatusCode> {
+    if headers.contains_key(header::AUTHORIZATION)
+        || headers.contains_key("x-api-key")
+        || headers.contains_key("x-agistack-ipc-secret")
+        || !state.require_auth
+    {
+        AssetAccess::resolve(state, headers)?;
+        return Ok(());
+    }
+    let scope = sandbox_asset_scope(plugin_id).map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let (access, _) = AssetAccess::resolve_for(state, headers, Some(&scope))?;
+    if !access.permits(plugin_id, "*") {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(())
+}
+
+fn issue_revisions(
+    state: &ApiState,
+    headers: &HeaderMap,
+    revisions_map: BTreeMap<String, String>,
+    lease: Option<&str>,
+) -> Result<HeaderValue, StatusCode> {
     let session = bearer_session(state, headers)?;
     let current = now()?;
     let valid_until = (current + TTL).min(session.expires_at_secs);
@@ -169,11 +227,6 @@ pub(crate) fn issue_for(
     }
     let key = agistack_vault_auth::secrets::try_generate_urlsafe_token(32)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let revisions_map: BTreeMap<String, String> = graph
-        .plugins
-        .iter()
-        .map(|p| (p.plugin_id.clone(), p.rev.clone()))
-        .collect();
     let value = asset_cookie(headers, lease, &key, age)?;
     if let Some(backend) = &state.asset_tickets.backend {
         let ticket_hash = agistack_vault_auth::sha256_hex(key.as_bytes());

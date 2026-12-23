@@ -92,6 +92,8 @@ async fn executes_wasm_tool_route_and_event_with_live_config() {
     .unwrap();
 
     let spec = PluginRuntimeSpec {
+        execution: None,
+        activation: None,
         parallel: false,
         bytecode_entry: None,
         kind: PluginRuntimeKind::WasmJs,

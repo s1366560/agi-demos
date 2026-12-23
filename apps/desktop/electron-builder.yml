@@ -17,14 +17,18 @@ extraResources:
     filter:
       - agistack-host
       - agistack-host.exe
+      - agistack-plugin-host
+      - agistack-plugin-host.exe
   - from: staged/web-dist
     to: web-dist
   - from: staged/build-meta.json
     to: build-meta.json
 
 # AppImage toolset 1.0.3 uses the static-pie runtime (20251108) without libfuse2.
+# winCodeSign 1.1.0 bundles Windows SDK 10.0.26100.0 signtool.
 toolsets:
   appimage: "1.0.3"
+  winCodeSign: "1.1.0"
 
 # app-builder-lib@26.18.1 GithubOptions schema forbids useMultipleRangeRequest
 # (only GenericServerOptions accepts it); electron-updater@6.8.12 BaseGitHubProvider
@@ -55,6 +59,9 @@ dmg:
 win:
   icon: build/icons/icon.ico
   artifactName: AGI-Stack-Setup-${version}-${arch}.${ext}
+  signtoolOptions:
+    signingHashAlgorithms:
+      - sha256
   target:
     - nsis
 

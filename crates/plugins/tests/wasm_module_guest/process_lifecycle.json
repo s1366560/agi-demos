@@ -1,0 +1,9 @@
+[
+  {"step": "installed", "state": "dormant", "starts": 0},
+  {"step": "restarted_with_visible_contributions", "state": "dormant", "starts": 0},
+  {"step": "denied", "state": "dormant", "starts": 0},
+  {"step": "100_simultaneous_calls", "state": "running", "starts": 1},
+  {"step": "second_tenant", "state": "running", "starts": 2},
+  {"step": "re_enabled", "state": "dormant", "starts": 0},
+  {"step": "fresh_generation", "state": "running", "starts": 1}
+]

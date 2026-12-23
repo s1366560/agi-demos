@@ -341,6 +341,18 @@ export const hostApiClient = {
       method: 'DELETE',
     }),
 
+  mintPluginAssetTicket: (pluginId: string, signal?: AbortSignal): Promise<void> =>
+    requestJson<void>(
+      `${API_BASE}/plugins/${encodeURIComponent(pluginId)}/asset-ticket`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal,
+      },
+    ),
+
   listPluginTasks: (): Promise<PluginTaskDto[]> =>
     requestJson<PluginTaskDto[]>(`${API_BASE}/plugins/tasks`),
 

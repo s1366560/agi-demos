@@ -51,6 +51,7 @@ members = [
     "crates/bot-runtime",
     "crates/bot-bridge",
     "crates/plugin-abi",
+    "crates/plugin-host-protocol",
     "crates/skill-core",
     "crates/plugin-sdk",
     "crates/plugin-sdk-macros",
@@ -84,6 +85,7 @@ members = [
     "apps/cua-mcp",
     "apps/lsp-mcp",
     "apps/host",
+    "apps/plugin-host",
     "apps/guest-adapters",
     "apps/operator",
     "tests/snapshots",
@@ -114,13 +116,16 @@ tokio-util = "0.7"
 debug = 1
 incremental = false
 
-# A debug Cranelift can spend the entire guest deadline compiling a
-# replacement module on a two-core machine. Keep the actual runtime limits.
+# A debug Cranelift or Wasmi interpreter can spend the entire guest deadline on
+# a two-core machine. Keep the actual runtime limits.
 [profile.dev.package.cranelift-codegen]
 opt-level = 1
 
 [profile.dev.package.regalloc2]
 opt-level = 1
+
+[profile.dev.package.wasmi]
+opt-level = 2
 
 # The CLI packages its sibling programs in development too. Keep DWARF and
 # symbol tables out of signed MCP payloads without changing the archive limits.
@@ -142,3 +147,14 @@ strip = true
 # Required so catch_unwind isolates in-host plugin, event-subscriber, projection,
 # and subagent panics in release builds while in-process guest adapters remain hosted.
 panic = "unwind"
+
+# The on-demand worker's first calls run in a bytecode dispatch loop, and
+# background native promotion runs Cranelift on a single worker thread.
+[profile.release.package.wasmi]
+opt-level = 3
+
+[profile.release.package.cranelift-codegen]
+opt-level = 2
+
+[profile.release.package.regalloc2]
+opt-level = 2

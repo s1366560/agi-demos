@@ -74,7 +74,7 @@ export function resolveHostBinary(opts?: {
   }
 
   throw new Error(
-    `agistack-host binary not found. Build it with "cargo build -p agistack-host" or set AGISTACK_HOST_BIN.`,
+    `agistack-host binary not found. Run "cargo build -p agistack-host -p agistack-plugin-host" or set AGISTACK_HOST_BIN.`,
   );
 }
 
