@@ -37,11 +37,23 @@ impl SessionSandboxManager {
         sandbox_id: &str,
     ) -> SandboxProviderResult<()> {
         let lease = self.find_lease_by_sandbox_id(tenant_id, sandbox_id)?;
-        let provider = self.resolve_provider(Some(&lease.provider_id))?;
+        let key = (lease.tenant_id, lease.session_id);
+        let lock = self.session_lock(&key).await;
+        let _guard = lock.lock().await;
+        let current = self
+            .leases
+            .read()
+            .ok()
+            .and_then(|g| g.get(&key).cloned())
+            .filter(|cur| cur.sandbox_id == sandbox_id)
+            .ok_or_else(|| SandboxProviderError::NotFound(sandbox_id.to_string()))?;
+        let provider = self.resolve_provider(Some(&current.provider_id))?;
         provider.pause_sandbox(sandbox_id).await?;
         if let Ok(mut leases) = self.leases.write() {
-            if let Some(entry) = leases.get_mut(&(lease.tenant_id, lease.session_id)) {
-                entry.state = SandboxState::Paused;
+            if let Some(entry) = leases.get_mut(&key) {
+                if entry.sandbox_id == sandbox_id {
+                    entry.state = SandboxState::Paused;
+                }
             }
         }
         Ok(())
@@ -53,10 +65,20 @@ impl SessionSandboxManager {
         sandbox_id: &str,
     ) -> SandboxProviderResult<SessionSandboxLease> {
         let lease = self.find_lease_by_sandbox_id(tenant_id, sandbox_id)?;
-        let provider = self.resolve_provider(Some(&lease.provider_id))?;
+        let key = (lease.tenant_id, lease.session_id);
+        let lock = self.session_lock(&key).await;
+        let _guard = lock.lock().await;
+        let current = self
+            .leases
+            .read()
+            .ok()
+            .and_then(|g| g.get(&key).cloned())
+            .filter(|cur| cur.sandbox_id == sandbox_id)
+            .ok_or_else(|| SandboxProviderError::NotFound(sandbox_id.to_string()))?;
+        let provider = self.resolve_provider(Some(&current.provider_id))?;
         self.enforce_provider_durability(&provider)?;
         if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
-            let mounts = self.session_volume_mounts(&lease.tenant_id, &lease.session_id);
+            let mounts = self.session_volume_mounts(&current.tenant_id, &current.session_id);
             let live = provider
                 .get_sandbox(sandbox_id)
                 .await?
@@ -64,14 +86,14 @@ impl SessionSandboxManager {
             if mounts.is_empty() || !Self::instance_matches_durable_mounts(&live, &mounts) {
                 return Err(SandboxProviderError::DurabilityViolation(format!(
                     "paused sandbox '{sandbox_id}' mounts do not satisfy DurableVolume bindings for session ({}, {})",
-                    lease.tenant_id, lease.session_id
+                    current.tenant_id, current.session_id
                 )));
             }
         }
         let resumed = provider.resume_sandbox(sandbox_id).await?;
         let updated = SessionSandboxLease::from(&resumed);
         if let Ok(mut leases) = self.leases.write() {
-            leases.insert((lease.tenant_id, lease.session_id), updated.clone());
+            leases.insert(key, updated.clone());
         }
         Ok(updated)
     }
@@ -86,20 +108,34 @@ impl SessionSandboxManager {
         let lock = self.session_lock(&key).await;
         {
             let _guard = lock.lock().await;
-            let provider = self.resolve_provider(Some(&lease.provider_id))?;
-            provider.destroy_sandbox(sandbox_id).await?;
-            if let Ok(mut leases) = self.leases.write() {
-                if leases
-                    .get(&key)
-                    .is_some_and(|cur| cur.sandbox_id == sandbox_id)
-                {
-                    leases.remove(&key);
+            let current = self
+                .leases
+                .read()
+                .ok()
+                .and_then(|g| g.get(&key).cloned())
+                .filter(|cur| cur.sandbox_id == sandbox_id)
+                .ok_or_else(|| SandboxProviderError::NotFound(sandbox_id.to_string()))?;
+            if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+                // Verify remote absence BEFORE removing the lease or releasing writable-volume
+                // writer reservations (fail closed if the sandbox remains attached).
+                self.terminate_and_verify_durable_lease(&key, &current, &[])
+                    .await?;
+            } else {
+                let provider = self.resolve_provider(Some(&current.provider_id))?;
+                provider.destroy_sandbox(sandbox_id).await?;
+                if let Ok(mut leases) = self.leases.write() {
+                    if leases
+                        .get(&key)
+                        .is_some_and(|cur| cur.sandbox_id == sandbox_id)
+                    {
+                        leases.remove(&key);
+                    }
                 }
-            }
-            if !self.has_pending_durable_create(&key.0, &key.1)
-                && self.leases.read().is_ok_and(|g| !g.contains_key(&key))
-            {
-                self.release_unused_writable_volumes_for_session(&key, &[]);
+                if !self.has_pending_durable_create(&key.0, &key.1)
+                    && self.leases.read().is_ok_and(|g| !g.contains_key(&key))
+                {
+                    self.release_unused_writable_volumes_for_session(&key, &[]);
+                }
             }
         }
         drop(lock);
@@ -109,6 +145,69 @@ impl SessionSandboxManager {
 
     /// Destroy all active per-session sandboxes cleanly during plugin unload/shutdown.
     pub async fn destroy_all_sandboxes(&self) -> usize {
+        if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+            let candidates: Vec<SessionSandboxLease> = self
+                .leases
+                .read()
+                .map(|g| g.values().cloned().collect())
+                .unwrap_or_default();
+            let mut destroyed = 0;
+            for lease in candidates {
+                let key = (lease.tenant_id.clone(), lease.session_id.clone());
+                let lock = self.session_lock(&key).await;
+                let _guard = lock.lock().await;
+                let current = self
+                    .leases
+                    .read()
+                    .ok()
+                    .and_then(|g| g.get(&key).cloned())
+                    .filter(|cur| cur.sandbox_id == lease.sandbox_id);
+                let Some(current) = current else {
+                    continue;
+                };
+                match tokio::time::timeout(
+                    Duration::from_secs(5),
+                    self.terminate_and_verify_durable_lease(&key, &current, &[]),
+                )
+                .await
+                {
+                    Ok(Ok(())) => destroyed += 1,
+                    Ok(Err(err)) => {
+                        tracing::warn!(
+                            provider = %current.provider_id,
+                            sandbox_id = %current.sandbox_id,
+                            error = %err,
+                            "failed to verify durable sandbox termination on dispose; retaining lease and writer ownership"
+                        );
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            provider = %current.provider_id,
+                            sandbox_id = %current.sandbox_id,
+                            "timed out verifying durable sandbox termination on dispose; retaining lease and writer ownership"
+                        );
+                    }
+                }
+            }
+            let all_clean = self.leases.read().is_ok_and(|g| g.is_empty())
+                && self
+                    .pending_durable_creates
+                    .read()
+                    .is_ok_and(|g| g.is_empty());
+            if all_clean {
+                if let Ok(mut mounts) = self.session_volume_mounts.write() {
+                    mounts.clear();
+                }
+                if let Ok(mut owners) = self.writable_volume_owners.write() {
+                    owners.clear();
+                }
+                self.session_locks.lock().await.clear();
+            } else {
+                self.prune_orphan_session_locks().await;
+            }
+            return destroyed;
+        }
+
         let drained: Vec<SessionSandboxLease> = self
             .leases
             .write()
@@ -194,22 +293,52 @@ impl SessionSandboxManager {
 
         let mut reaped = 0;
         for lease in candidates {
-            let Ok(provider) = self.resolve_provider(Some(&lease.provider_id)) else {
+            let key = (lease.tenant_id.clone(), lease.session_id.clone());
+            let lock = self.session_lock(&key).await;
+            let _guard = lock.lock().await;
+            let current = self
+                .leases
+                .read()
+                .ok()
+                .and_then(|g| g.get(&key).cloned())
+                .filter(|cur| {
+                    cur.sandbox_id == lease.sandbox_id
+                        && cur.state == SandboxState::Running
+                        && cur.last_used_at_ms < cutoff
+                });
+            let Some(current) = current else {
                 continue;
             };
-            let key = (lease.tenant_id.clone(), lease.session_id.clone());
+            let Ok(provider) = self.resolve_provider(Some(&current.provider_id)) else {
+                continue;
+            };
             if provider.capabilities().supports_pause_resume {
-                if provider.pause_sandbox(&lease.sandbox_id).await.is_ok() {
+                if provider.pause_sandbox(&current.sandbox_id).await.is_ok() {
                     if let Ok(mut leases) = self.leases.write() {
                         if let Some(entry) = leases.get_mut(&key) {
-                            entry.state = SandboxState::Paused;
+                            if entry.sandbox_id == current.sandbox_id {
+                                entry.state = SandboxState::Paused;
+                            }
                         }
                     }
                     reaped += 1;
                 }
-            } else if provider.destroy_sandbox(&lease.sandbox_id).await.is_ok() {
+            } else if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+                if self
+                    .terminate_and_verify_durable_lease(&key, &current, &[])
+                    .await
+                    .is_ok()
+                {
+                    reaped += 1;
+                }
+            } else if provider.destroy_sandbox(&current.sandbox_id).await.is_ok() {
                 if let Ok(mut leases) = self.leases.write() {
-                    leases.remove(&key);
+                    if leases
+                        .get(&key)
+                        .is_some_and(|cur| cur.sandbox_id == current.sandbox_id)
+                    {
+                        leases.remove(&key);
+                    }
                 }
                 if !self.has_pending_durable_create(&key.0, &key.1) {
                     self.release_unused_writable_volumes_for_session(&key, &[]);

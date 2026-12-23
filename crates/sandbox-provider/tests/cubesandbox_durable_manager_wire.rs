@@ -2,6 +2,8 @@
 //! - WS-V2f: Ambiguous create tracking (`503`, post-201 `wait_envd_ready` failure) & reconciliation before retry
 //! - WS-V2g: Atomic writable-volume writer reservation across sequential & concurrent sessions while allowing RO viewers
 //! - WS-V2h: Retained confirmed-deletion evidence across transient follow-up `GET /sandboxes` failures
+//! - WS-V2i: Read-only viewer pending-create reconciliation restricted to its own intent (never touches active writer)
+//! - WS-V2j: Durable destroy (`destroy_sandbox_by_id` / `destroy_all_sandboxes`) verifies remote absence before releasing writer ownership
 
 mod common;
 
@@ -306,6 +308,270 @@ async fn ws_v2_h_reconcile_retains_confirmed_deletion_across_followup_list_503()
             .unwrap();
         assert!(!recovered.sandbox_id.is_empty());
         assert!(!mgr.has_pending_durable_create("t1", "s-retry"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ws_v2_i_ro_viewer_reconcile_never_terminates_active_writer_or_sibling_ro() {
+    with_global_policy_async(GlobalNetworkPolicyConfig::unrestricted(), || async {
+        let (api_url, port, state) = spawn_reconcile_server().await;
+        let cube = Arc::new(make_provider(api_url, port));
+        let vol_id = generate_scoped_volume_id("t1", "p-ro-safe").unwrap();
+        cube.create_volume(VolumeCreateSpec {
+            name: vol_id.clone(),
+            driver: Some("juicefs".into()),
+            private_data: None,
+        })
+        .await
+        .unwrap();
+
+        let mgr = SessionSandboxManager::new_durable(
+            SandboxProviderRegistry::new(),
+            Arc::clone(&cube) as Arc<dyn CloudSandboxProvider>,
+            SessionSandboxConfig::cloud_durable_cubesandbox(),
+        )
+        .unwrap();
+        let rw_mount = vec![VolumeMountSpec {
+            volume_id: vol_id.clone(),
+            mount_path: "/workspace".into(),
+            read_only: false,
+        }];
+        let ro_mount = vec![VolumeMountSpec {
+            volume_id: vol_id.clone(),
+            mount_path: "/workspace".into(),
+            read_only: true,
+        }];
+        mgr.bind_session_volume_mounts("t1", "s-writer", rw_mount.clone())
+            .unwrap();
+        mgr.bind_session_volume_mounts("t1", "s-writer-other", rw_mount)
+            .unwrap();
+        mgr.bind_session_volume_mounts("t1", "s-ro-sibling", ro_mount.clone())
+            .unwrap();
+        mgr.bind_session_volume_mounts("t1", "s-ro-viewer", ro_mount)
+            .unwrap();
+
+        let (_p, writer_lease) = mgr
+            .ensure_session_sandbox("t1", "s-writer", None, None)
+            .await
+            .unwrap();
+        let (_p, sibling_lease) = mgr
+            .ensure_session_sandbox("t1", "s-ro-sibling", None, None)
+            .await
+            .unwrap();
+
+        // Case A: Ambiguous 503 during read-only viewer create. Retrying MUST NOT touch
+        // the active writer or sibling RO viewer on the same volume!
+        state.lock().await.fail_create_503 = true;
+        assert!(matches!(
+            mgr.ensure_session_sandbox("t1", "s-ro-viewer", None, None)
+                .await,
+            Err(SandboxProviderError::Unavailable(_, _))
+        ));
+        assert!(mgr.has_pending_durable_create("t1", "s-ro-viewer"));
+        state.lock().await.fail_create_503 = false;
+
+        let deletes_before = state.lock().await.delete_calls;
+        let retry_res = mgr
+            .ensure_session_sandbox("t1", "s-ro-viewer", None, None)
+            .await;
+        assert!(matches!(
+            retry_res,
+            Err(SandboxProviderError::Conflict(ref m)) if m.contains("WORKSPACE_RECONCILING")
+        ));
+        {
+            let g = state.lock().await;
+            assert_eq!(
+                g.delete_calls, deletes_before,
+                "RO viewer reconcile with no matching orphan MUST NOT delete active writer"
+            );
+            assert!(
+                g.sandboxes.contains_key(&writer_lease.sandbox_id),
+                "healthy active writer MUST survive RO viewer reconciliation"
+            );
+            assert!(
+                g.sandboxes.contains_key(&sibling_lease.sandbox_id),
+                "healthy sibling RO viewer MUST survive RO viewer reconciliation"
+            );
+        }
+
+        let fenced = mgr
+            .reconcile_pending_durable_create("t1", "s-ro-viewer", true)
+            .await
+            .unwrap();
+        assert!(matches!(
+            fenced,
+            WorkspaceReconcileOutcome::Cleared {
+                ref destroyed_sandbox_ids,
+                reason: ReconcileClearReason::ProviderEnforcedFencing,
+            } if destroyed_sandbox_ids.is_empty()
+        ));
+        assert!(state
+            .lock()
+            .await
+            .sandboxes
+            .contains_key(&writer_lease.sandbox_id));
+
+        // Case B: Post-201 envd /health failure leaves ONLY the RO viewer's orphan on server.
+        // Retrying MUST clean up ONLY the RO viewer's own orphan and leave active writer +
+        // sibling RO viewer untouched!
+        state.lock().await.fail_health_503 = true;
+        assert!(matches!(
+            mgr.ensure_session_sandbox("t1", "s-ro-viewer", None, None)
+                .await,
+            Err(SandboxProviderError::Unavailable(_, _))
+        ));
+        state.lock().await.fail_health_503 = false;
+        assert_eq!(state.lock().await.sandboxes.len(), 3);
+        let ro_orphan_id = state
+            .lock()
+            .await
+            .sandboxes
+            .keys()
+            .find(|id| *id != &writer_lease.sandbox_id && *id != &sibling_lease.sandbox_id)
+            .cloned()
+            .unwrap();
+
+        let (_p, viewer_lease) = mgr
+            .ensure_session_sandbox("t1", "s-ro-viewer", None, None)
+            .await
+            .unwrap();
+        assert_ne!(viewer_lease.sandbox_id, ro_orphan_id);
+        {
+            let g = state.lock().await;
+            assert!(
+                !g.sandboxes.contains_key(&ro_orphan_id),
+                "RO viewer's own orphan MUST be deleted"
+            );
+            assert!(
+                g.sandboxes.contains_key(&writer_lease.sandbox_id),
+                "healthy active writer MUST remain intact after RO viewer orphan cleanup"
+            );
+            assert!(
+                g.sandboxes.contains_key(&sibling_lease.sandbox_id),
+                "healthy sibling RO viewer MUST remain intact after RO viewer orphan cleanup"
+            );
+        }
+
+        // Active writer's exclusive writer reservation MUST remain intact.
+        let competing = mgr
+            .ensure_session_sandbox("t1", "s-writer-other", None, None)
+            .await;
+        assert!(matches!(
+            competing,
+            Err(SandboxProviderError::Conflict(ref m)) if m.contains("WORKSPACE_LEASE_HELD")
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ws_v2_j_durable_destroy_retains_lease_and_writer_ownership_when_stuck() {
+    with_global_policy_async(GlobalNetworkPolicyConfig::unrestricted(), || async {
+        let (api_url, port, state) = spawn_reconcile_server().await;
+        let cube = Arc::new(make_provider(api_url, port));
+        let vol_id = generate_scoped_volume_id("t1", "p-stuck-destroy").unwrap();
+        cube.create_volume(VolumeCreateSpec {
+            name: vol_id.clone(),
+            driver: Some("juicefs".into()),
+            private_data: None,
+        })
+        .await
+        .unwrap();
+
+        let mgr = SessionSandboxManager::new_durable(
+            SandboxProviderRegistry::new(),
+            Arc::clone(&cube) as Arc<dyn CloudSandboxProvider>,
+            SessionSandboxConfig::cloud_durable_cubesandbox(),
+        )
+        .unwrap();
+        let rw_mount = vec![VolumeMountSpec {
+            volume_id: vol_id.clone(),
+            mount_path: "/workspace".into(),
+            read_only: false,
+        }];
+        mgr.bind_session_volume_mounts("t1", "s-writer-a", rw_mount.clone())
+            .unwrap();
+        mgr.bind_session_volume_mounts("t1", "s-writer-b", rw_mount)
+            .unwrap();
+
+        let (_p, lease_a) = mgr
+            .ensure_session_sandbox("t1", "s-writer-a", None, None)
+            .await
+            .unwrap();
+        let creates_after_a = state.lock().await.create_calls;
+
+        // Simulate provider acknowledging DELETE 204 while sandbox remains attached on GET /sandboxes.
+        state
+            .lock()
+            .await
+            .stuck_sandbox_ids
+            .insert(lease_a.sandbox_id.clone());
+
+        let destroy_err = mgr
+            .destroy_sandbox_by_id("t1", &lease_a.sandbox_id)
+            .await;
+        assert!(
+            matches!(destroy_err, Err(SandboxProviderError::Conflict(_))),
+            "destroy_sandbox_by_id MUST fail with Conflict when durable sandbox remains attached; got {destroy_err:?}"
+        );
+        assert!(
+            mgr.list_leases(Some("t1"))
+                .iter()
+                .any(|l| l.sandbox_id == lease_a.sandbox_id),
+            "stuck durable lease MUST be retained until absence is confirmed"
+        );
+        let b_blocked = mgr
+            .ensure_session_sandbox("t1", "s-writer-b", None, None)
+            .await;
+        assert!(
+            matches!(b_blocked, Err(SandboxProviderError::Conflict(ref m)) if m.contains("WORKSPACE_LEASE_HELD")),
+            "another writer MUST stay blocked while stuck sandbox is attached; got {:?}",
+            b_blocked.err()
+        );
+        assert_eq!(state.lock().await.create_calls, creates_after_a);
+
+        // Transient follow-up GET /sandboxes failure MUST also retain lease & writer ownership.
+        state.lock().await.fail_list_503 = true;
+        let list_err = mgr
+            .destroy_sandbox_by_id("t1", &lease_a.sandbox_id)
+            .await;
+        assert!(matches!(list_err, Err(SandboxProviderError::Unavailable(_, _))));
+        state.lock().await.fail_list_503 = false;
+        assert!(mgr
+            .list_leases(Some("t1"))
+            .iter()
+            .any(|l| l.sandbox_id == lease_a.sandbox_id));
+
+        // destroy_all_sandboxes under DurableVolume MUST NOT release stuck lease or writer reservation.
+        let destroyed_all = mgr.destroy_all_sandboxes().await;
+        assert_eq!(destroyed_all, 0);
+        assert!(mgr
+            .list_leases(Some("t1"))
+            .iter()
+            .any(|l| l.sandbox_id == lease_a.sandbox_id));
+        assert!(matches!(
+            mgr.ensure_session_sandbox("t1", "s-writer-b", None, None)
+                .await,
+            Err(SandboxProviderError::Conflict(ref m)) if m.contains("WORKSPACE_LEASE_HELD")
+        ));
+
+        // Once the sandbox actually detaches, destroy_sandbox_by_id succeeds and unlocks writer B.
+        state
+            .lock()
+            .await
+            .stuck_sandbox_ids
+            .remove(&lease_a.sandbox_id);
+        mgr.destroy_sandbox_by_id("t1", &lease_a.sandbox_id)
+            .await
+            .unwrap();
+        assert!(mgr.list_leases(Some("t1")).is_empty());
+
+        let (_p, lease_b) = mgr
+            .ensure_session_sandbox("t1", "s-writer-b", None, None)
+            .await
+            .unwrap();
+        assert_ne!(lease_b.sandbox_id, lease_a.sandbox_id);
     })
     .await;
 }

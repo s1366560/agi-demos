@@ -43,11 +43,11 @@ pub use session_manager::{
     DEFAULT_FALLBACK_COOLDOWN_MS,
 };
 pub use workspace_reconcile::{
-    apply_workspace_create_metadata, reconcile_workspace_attachments,
-    reconcile_workspace_attachments_stateful, PendingCreateIntent, ReconcileClearReason,
-    ReconcileProgress, WorkspaceReconcileOutcome, WorkspaceReconcileRequest, META_ACCESS_MODE,
-    META_CREATE_INTENT_ID, META_LEASE_EPOCH, META_PROJECT_ID, META_TENANT_ID, META_VOLUME_ID,
-    META_WORKSPACE_ID,
+    apply_workspace_create_metadata, reconcile_readonly_create_intent_stateful,
+    reconcile_workspace_attachments, reconcile_workspace_attachments_stateful, PendingCreateIntent,
+    ReadOnlyIntentReconcileRequest, ReconcileClearReason, ReconcileProgress,
+    WorkspaceReconcileOutcome, WorkspaceReconcileRequest, META_ACCESS_MODE, META_CREATE_INTENT_ID,
+    META_LEASE_EPOCH, META_PROJECT_ID, META_TENANT_ID, META_VOLUME_ID, META_WORKSPACE_ID,
 };
 
 #[cfg(test)]

@@ -19,7 +19,8 @@ use crate::session_fallback::{
 };
 use crate::session_manager::SessionSandboxManager;
 use crate::workspace_reconcile::{
-    apply_workspace_create_metadata, reconcile_workspace_attachments_stateful, PendingCreateIntent,
+    apply_workspace_create_metadata, reconcile_readonly_create_intent_stateful,
+    reconcile_workspace_attachments_stateful, PendingCreateIntent, ReadOnlyIntentReconcileRequest,
     ReconcileClearReason, ReconcileProgress, WorkspaceReconcileOutcome, WorkspaceReconcileRequest,
 };
 
@@ -29,6 +30,7 @@ const SESSION_MANAGER_PROJECT_SCOPE: &str = "_session";
 pub(crate) struct PendingDurableCreate {
     pub provider_id: String,
     pub primary_volume_id: String,
+    pub read_only: bool,
     pub intent: PendingCreateIntent,
     pub reconcile_progress: ReconcileProgress,
 }
@@ -167,8 +169,8 @@ impl SessionSandboxManager {
         }
     }
 
-    /// Terminate a superseded durable sandbox and verify it is absent on the provider BEFORE
-    /// mounting a replacement writer on the same persistent workspace (single-writer safety).
+    /// Terminate a durable sandbox and verify it is absent on the provider BEFORE removing its
+    /// lease or releasing writable-volume writer ownership (single-writer safety).
     pub(crate) async fn terminate_and_verify_durable_lease(
         &self,
         key: &(String, String),
@@ -179,7 +181,7 @@ impl SessionSandboxManager {
             SandboxProviderError::Unavailable(
                 old.provider_id.clone(),
                 format!(
-                    "cannot verify termination of superseded durable sandbox '{}' because provider '{}' is not registered",
+                    "cannot verify termination of durable sandbox '{}' because provider '{}' is not registered",
                     old.sandbox_id, old.provider_id
                 ),
             )
@@ -189,7 +191,7 @@ impl SessionSandboxManager {
             Ok(remote) => {
                 if remote.iter().any(|s| s.sandbox_id == old.sandbox_id) {
                     return Err(SandboxProviderError::Conflict(format!(
-                        "superseded durable sandbox '{}' still present on provider after DELETE; refusing to mount replacement writer",
+                        "durable sandbox '{}' still present on provider after DELETE; retaining lease and writer ownership",
                         old.sandbox_id
                     )));
                 }
@@ -197,7 +199,7 @@ impl SessionSandboxManager {
             Err(SandboxProviderError::Unsupported(_, _)) => {
                 if old_provider.get_sandbox(&old.sandbox_id).await?.is_some() {
                     return Err(SandboxProviderError::Conflict(format!(
-                        "superseded durable sandbox '{}' still present after DELETE; refusing to mount replacement writer",
+                        "durable sandbox '{}' still present after DELETE; retaining lease and writer ownership",
                         old.sandbox_id
                     )));
                 }
@@ -212,7 +214,9 @@ impl SessionSandboxManager {
                 leases.remove(key);
             }
         }
-        self.release_unused_writable_volumes_for_session(key, keep_writable_volumes);
+        if !keep_writable_volumes.is_empty() || !self.has_pending_durable_create(&key.0, &key.1) {
+            self.release_unused_writable_volumes_for_session(key, keep_writable_volumes);
+        }
         Ok(())
     }
 
@@ -413,20 +417,33 @@ impl SessionSandboxManager {
         } else {
             pending.intent.lease_epoch
         };
-        let req = WorkspaceReconcileRequest {
-            tenant_id: key.0.clone(),
-            project_id: SESSION_MANAGER_PROJECT_SCOPE.into(),
-            workspace_id: key.1.clone(),
-            volume_id: pending.primary_volume_id.clone(),
-            known_active_sandbox_id: None,
-            current_lease_epoch,
-            pending_intent: Some(pending.intent.clone()),
-            provider_enforced_fencing,
-            include_readonly_mounts: false,
-        };
         let mut progress = pending.reconcile_progress.clone();
-        let res =
-            reconcile_workspace_attachments_stateful(provider.as_ref(), &req, &mut progress).await;
+        let res = if pending.read_only {
+            let ro_req = ReadOnlyIntentReconcileRequest {
+                tenant_id: key.0.clone(),
+                project_id: SESSION_MANAGER_PROJECT_SCOPE.into(),
+                workspace_id: key.1.clone(),
+                volume_id: pending.primary_volume_id.clone(),
+                current_lease_epoch,
+                pending_intent: pending.intent.clone(),
+                provider_enforced_fencing,
+            };
+            reconcile_readonly_create_intent_stateful(provider.as_ref(), &ro_req, &mut progress)
+                .await
+        } else {
+            let req = WorkspaceReconcileRequest {
+                tenant_id: key.0.clone(),
+                project_id: SESSION_MANAGER_PROJECT_SCOPE.into(),
+                workspace_id: key.1.clone(),
+                volume_id: pending.primary_volume_id.clone(),
+                known_active_sandbox_id: None,
+                current_lease_epoch,
+                pending_intent: Some(pending.intent.clone()),
+                provider_enforced_fencing,
+                include_readonly_mounts: false,
+            };
+            reconcile_workspace_attachments_stateful(provider.as_ref(), &req, &mut progress).await
+        };
         match res {
             Ok(outcome @ WorkspaceReconcileOutcome::Cleared { .. }) => {
                 if let Ok(mut g) = self.pending_durable_creates.write() {
@@ -522,6 +539,7 @@ impl SessionSandboxManager {
         let pending = PendingDurableCreate {
             provider_id: provider.provider_id().to_string(),
             primary_volume_id: primary_vol_id,
+            read_only: primary_ro,
             intent: PendingCreateIntent {
                 intent_id: intent_id.clone(),
                 lease_epoch,

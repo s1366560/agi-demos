@@ -46,6 +46,20 @@ pub struct WorkspaceReconcileRequest {
     pub include_readonly_mounts: bool,
 }
 
+/// Input parameters for cleaning up a single read-only viewer's pending create intent
+/// without disturbing active writers or unrelated read-only viewers sharing the volume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadOnlyIntentReconcileRequest {
+    pub tenant_id: String,
+    pub project_id: String,
+    pub workspace_id: String,
+    pub volume_id: String,
+    pub current_lease_epoch: i64,
+    pub pending_intent: PendingCreateIntent,
+    /// Condition B: true only when a provider-side proxy/gateway enforces epoch fencing.
+    pub provider_enforced_fencing: bool,
+}
+
 /// Proven basis allowing a caller to clear `pending_create_intent_id` and proceed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -211,25 +225,74 @@ fn sandbox_should_terminate(sbx: &SandboxInstance, req: &WorkspaceReconcileReque
     false
 }
 
-/// Reconcile active/orphan/delayed sandbox attachments against Cube-native `GET /sandboxes`
-/// before permitting a new RW sandbox mount or volume deletion (RFC 0002 v1.2 section 5.1 step 4).
-pub async fn reconcile_workspace_attachments(
-    provider: &dyn CloudSandboxProvider,
-    req: &WorkspaceReconcileRequest,
-) -> SandboxProviderResult<WorkspaceReconcileOutcome> {
-    let mut progress = ReconcileProgress::default();
-    reconcile_workspace_attachments_stateful(provider, req, &mut progress).await
+fn sandbox_matches_readonly_pending_intent(
+    sbx: &SandboxInstance,
+    req: &ReadOnlyIntentReconcileRequest,
+) -> bool {
+    // Read-only viewer cleanup MUST NEVER terminate any writable sandbox.
+    if sbx.volume_mounts.iter().any(|m| !m.read_only) {
+        return false;
+    }
+    if sbx
+        .metadata
+        .get(META_ACCESS_MODE)
+        .is_some_and(|m| m == "read_write")
+    {
+        return false;
+    }
+    let scope_compatible = sbx
+        .metadata
+        .get(META_TENANT_ID)
+        .is_none_or(|t| t == &req.tenant_id)
+        && sbx
+            .metadata
+            .get(META_PROJECT_ID)
+            .is_none_or(|p| p == &req.project_id)
+        && sbx
+            .metadata
+            .get(META_WORKSPACE_ID)
+            .is_none_or(|w| w == &req.workspace_id)
+        && sbx
+            .metadata
+            .get(META_VOLUME_ID)
+            .is_none_or(|v| v == &req.volume_id);
+    if !scope_compatible {
+        return false;
+    }
+    if let Some(meta_intent) = sbx.metadata.get(META_CREATE_INTENT_ID) {
+        return meta_intent == &req.pending_intent.intent_id;
+    }
+    sbx.metadata
+        .get(META_LEASE_EPOCH)
+        .and_then(|v| v.parse::<i64>().ok())
+        == Some(req.pending_intent.lease_epoch)
+        && (sbx
+            .volume_mounts
+            .iter()
+            .any(|m| m.volume_id == req.volume_id && m.read_only)
+            || sbx.metadata.get(META_VOLUME_ID).map(String::as_str) == Some(req.volume_id.as_str()))
 }
 
-/// Stateful variant of [`reconcile_workspace_attachments`] that updates `progress` immediately
-/// after each confirmed `DELETE /sandboxes/{id}` so transient errors during the follow-up
-/// `GET /sandboxes` verification pass do not lose Condition A terminal-deletion evidence.
-pub async fn reconcile_workspace_attachments_stateful(
+struct ReconcileDecisionParams<'a> {
+    volume_id: &'a str,
+    known_active_sandbox_id: Option<&'a str>,
+    current_lease_epoch: i64,
+    pending_intent: Option<&'a PendingCreateIntent>,
+    provider_enforced_fencing: bool,
+}
+
+async fn reconcile_with_matchers<FIntent, FTerminate>(
     provider: &dyn CloudSandboxProvider,
-    req: &WorkspaceReconcileRequest,
+    params: ReconcileDecisionParams<'_>,
     progress: &mut ReconcileProgress,
-) -> SandboxProviderResult<WorkspaceReconcileOutcome> {
-    validate_volume_id(&req.volume_id)?;
+    matches_intent: FIntent,
+    should_terminate: FTerminate,
+) -> SandboxProviderResult<WorkspaceReconcileOutcome>
+where
+    FIntent: Fn(&SandboxInstance) -> bool,
+    FTerminate: Fn(&SandboxInstance) -> bool,
+{
+    validate_volume_id(params.volume_id)?;
 
     // Step 1: Query Cube-native `GET /sandboxes` (covers running, paused, and `unknown`).
     let remote = provider.list_remote_sandboxes().await?;
@@ -237,12 +300,10 @@ pub async fn reconcile_workspace_attachments_stateful(
     let mut intent_matched_ids: BTreeSet<String> = BTreeSet::new();
 
     for sbx in &remote {
-        if let Some(ref intent) = req.pending_intent {
-            if sandbox_matches_pending_intent(sbx, req, intent) {
-                intent_matched_ids.insert(sbx.sandbox_id.clone());
-            }
+        if matches_intent(sbx) {
+            intent_matched_ids.insert(sbx.sandbox_id.clone());
         }
-        if sandbox_should_terminate(sbx, req) {
+        if should_terminate(sbx) {
             to_destroy.insert(sbx.sandbox_id.clone());
         }
     }
@@ -250,7 +311,7 @@ pub async fn reconcile_workspace_attachments_stateful(
     // Always include non-empty `known_active_sandbox_id` in `to_destroy` even when omitted from
     // the initial `GET /sandboxes` list (e.g. list lag), so its deletion is recorded in
     // `destroyed_ids` and receives the same follow-up `GET /sandboxes` verification pass.
-    if let Some(ref known_id) = req.known_active_sandbox_id {
+    if let Some(known_id) = params.known_active_sandbox_id {
         let trimmed = known_id.trim();
         if !trimmed.is_empty() {
             to_destroy.insert(trimmed.to_string());
@@ -276,7 +337,7 @@ pub async fn reconcile_workspace_attachments_stateful(
         let after = provider.list_remote_sandboxes().await?;
         let remaining: Vec<String> = after
             .iter()
-            .filter(|sbx| sandbox_should_terminate(sbx, req))
+            .filter(|sbx| should_terminate(sbx))
             .map(|sbx| sbx.sandbox_id.clone())
             .collect();
         if !remaining.is_empty() {
@@ -292,7 +353,7 @@ pub async fn reconcile_workspace_attachments_stateful(
     }
 
     // Step 4: Evaluate strict RFC 0002 v1.2 clear conditions (Condition A or Condition B).
-    let Some(ref intent) = req.pending_intent else {
+    let Some(intent) = params.pending_intent else {
         return Ok(WorkspaceReconcileOutcome::Cleared {
             destroyed_sandbox_ids: progress.confirmed_deleted_sandbox_ids.clone(),
             reason: ReconcileClearReason::NoPendingIntentAndClean,
@@ -306,7 +367,7 @@ pub async fn reconcile_workspace_attachments_stateful(
         });
     }
 
-    if req.provider_enforced_fencing && intent.lease_epoch < req.current_lease_epoch {
+    if params.provider_enforced_fencing && intent.lease_epoch < params.current_lease_epoch {
         return Ok(WorkspaceReconcileOutcome::Cleared {
             destroyed_sandbox_ids: progress.confirmed_deleted_sandbox_ids.clone(),
             reason: ReconcileClearReason::ProviderEnforcedFencing,
@@ -316,10 +377,10 @@ pub async fn reconcile_workspace_attachments_stateful(
     // CRITICAL (delayed-create-after-empty-list): An empty `GET /sandboxes` list does NOT prove
     // an in-flight timed-out `POST /sandboxes` won't complete later unless provider-enforced
     // fencing is active AND `intent.lease_epoch < current_lease_epoch`.
-    let detail = if req.provider_enforced_fencing {
+    let detail = if params.provider_enforced_fencing {
         format!(
             "pending create intent '{}' epoch {} is not strictly older than current lease epoch {}; holding fail-closed reconciling until provider confirms termination",
-            intent.intent_id, intent.lease_epoch, req.current_lease_epoch
+            intent.intent_id, intent.lease_epoch, params.current_lease_epoch
         )
     } else {
         format!(
@@ -332,4 +393,65 @@ pub async fn reconcile_workspace_attachments_stateful(
         destroyed_sandbox_ids: progress.confirmed_deleted_sandbox_ids.clone(),
         remaining_sandbox_ids: Vec::new(),
     })
+}
+
+/// Reconcile active/orphan/delayed sandbox attachments against Cube-native `GET /sandboxes`
+/// before permitting a new RW sandbox mount or volume deletion (RFC 0002 v1.2 section 5.1 step 4).
+pub async fn reconcile_workspace_attachments(
+    provider: &dyn CloudSandboxProvider,
+    req: &WorkspaceReconcileRequest,
+) -> SandboxProviderResult<WorkspaceReconcileOutcome> {
+    let mut progress = ReconcileProgress::default();
+    reconcile_workspace_attachments_stateful(provider, req, &mut progress).await
+}
+
+/// Stateful variant of [`reconcile_workspace_attachments`] that updates `progress` immediately
+/// after each confirmed `DELETE /sandboxes/{id}` so transient errors during the follow-up
+/// `GET /sandboxes` verification pass do not lose Condition A terminal-deletion evidence.
+pub async fn reconcile_workspace_attachments_stateful(
+    provider: &dyn CloudSandboxProvider,
+    req: &WorkspaceReconcileRequest,
+    progress: &mut ReconcileProgress,
+) -> SandboxProviderResult<WorkspaceReconcileOutcome> {
+    reconcile_with_matchers(
+        provider,
+        ReconcileDecisionParams {
+            volume_id: &req.volume_id,
+            known_active_sandbox_id: req.known_active_sandbox_id.as_deref(),
+            current_lease_epoch: req.current_lease_epoch,
+            pending_intent: req.pending_intent.as_ref(),
+            provider_enforced_fencing: req.provider_enforced_fencing,
+        },
+        progress,
+        |sbx| {
+            req.pending_intent
+                .as_ref()
+                .is_some_and(|intent| sandbox_matches_pending_intent(sbx, req, intent))
+        },
+        |sbx| sandbox_should_terminate(sbx, req),
+    )
+    .await
+}
+
+/// Reconcile ONLY a single read-only viewer's own pending create intent without matching or
+/// terminating any active writer or unrelated read-only viewer sharing `req.volume_id`.
+pub async fn reconcile_readonly_create_intent_stateful(
+    provider: &dyn CloudSandboxProvider,
+    req: &ReadOnlyIntentReconcileRequest,
+    progress: &mut ReconcileProgress,
+) -> SandboxProviderResult<WorkspaceReconcileOutcome> {
+    reconcile_with_matchers(
+        provider,
+        ReconcileDecisionParams {
+            volume_id: &req.volume_id,
+            known_active_sandbox_id: None,
+            current_lease_epoch: req.current_lease_epoch,
+            pending_intent: Some(&req.pending_intent),
+            provider_enforced_fencing: req.provider_enforced_fencing,
+        },
+        progress,
+        |sbx| sandbox_matches_readonly_pending_intent(sbx, req),
+        |sbx| sandbox_matches_readonly_pending_intent(sbx, req),
+    )
+    .await
 }
