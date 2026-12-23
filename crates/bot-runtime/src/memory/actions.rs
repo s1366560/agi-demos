@@ -512,6 +512,7 @@ impl Account {
                 after: Some(text),
                 before_topic: old_topic,
                 after_topic: new_topic,
+                before_version: Some(prev_ver),
                 actor: &actor_ref,
             })?;
             if scope == BotMemoryScope::Bot {
@@ -584,6 +585,7 @@ impl Account {
             after: Some(text),
             before_topic: None,
             after_topic: saved_topic,
+            before_version: None,
             actor: &actor_ref,
         })?;
         Ok((
@@ -661,6 +663,7 @@ impl Account {
             after: None,
             before_topic: removed.topic,
             after_topic: None,
+            before_version: Some(removed.version),
             actor: &actor_ref,
         })?;
         // Personal Bot forget revokes other in-flight DM turns that consumed the deleted memory

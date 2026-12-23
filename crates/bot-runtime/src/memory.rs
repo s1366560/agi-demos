@@ -502,6 +502,7 @@ impl Account {
                 after: Some(entry.text.clone()),
                 before_topic: None,
                 after_topic: entry.topic.clone(),
+                before_version: None,
                 actor: "user",
             })?;
             return Ok(receipt(&entry));
@@ -525,6 +526,7 @@ impl Account {
             let old_topic = current.topic.clone();
             (current, was_saved, old_text, old_topic)
         };
+        let old_version = entry.version;
         entry.version = entry
             .version
             .checked_add(1)
@@ -607,17 +609,24 @@ impl Account {
             self.settle_preferences(&scope_id, &outcome);
         }
         if let Some(op) = journal_op {
-            let (before, after, before_topic, after_topic) = match op {
-                BotMemoryJournalOp::Add => {
-                    (None, Some(entry.text.clone()), None, entry.topic.clone())
-                }
+            let (before, after, before_topic, after_topic, before_version) = match op {
+                BotMemoryJournalOp::Add => (
+                    None,
+                    Some(entry.text.clone()),
+                    None,
+                    entry.topic.clone(),
+                    None,
+                ),
                 BotMemoryJournalOp::Edit => (
                     Some(old_text),
                     Some(entry.text.clone()),
                     old_topic,
                     entry.topic.clone(),
+                    Some(old_version),
                 ),
-                BotMemoryJournalOp::Delete => (Some(old_text), None, old_topic, None),
+                BotMemoryJournalOp::Delete => {
+                    (Some(old_text), None, old_topic, None, Some(old_version))
+                }
             };
             self.record_memory_journal(journal::MemoryJournalRecord {
                 scope,
@@ -628,6 +637,7 @@ impl Account {
                 after,
                 before_topic,
                 after_topic,
+                before_version,
                 actor: "user",
             })?;
         } else {

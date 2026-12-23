@@ -525,4 +525,31 @@ async fn memory_undo_restores_topic_on_edit_and_delete() {
         .expect("deleted memory restored");
     assert_eq!(restored_del.text, "Deploy via blue-green rollout");
     assert_eq!(restored_del.topic.as_deref(), Some("release"));
+    assert!(
+        restored_del.version > restored_clear.version,
+        "delete undo must restore a strictly greater monotonic version (got {} <= {})",
+        restored_del.version,
+        restored_clear.version
+    );
+
+    // 3) Stale clients holding v1 or pre-delete version must be rejected with version conflict.
+    for stale_ver in [added.version, restored_clear.version] {
+        let stale_err = rt
+            .control_memory(
+                &c,
+                BotMemoryControl {
+                    bot_id: bot_a.id.clone(),
+                    id: added.id.clone(),
+                    version: stale_ver,
+                    action: BotMemoryAction::Edit,
+                    text: Some("Stale client overwrite".into()),
+                    topic: None,
+                    scope: Some(BotMemoryScope::Team),
+                    scope_id: Some("team".into()),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(stale_err, "memory version conflict");
+    }
 }

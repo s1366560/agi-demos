@@ -26,6 +26,7 @@ pub(super) struct MemoryJournalRecord<'a> {
     pub after: Option<String>,
     pub before_topic: Option<String>,
     pub after_topic: Option<String>,
+    pub before_version: Option<u32>,
     pub actor: &'a str,
 }
 
@@ -41,6 +42,8 @@ pub(super) struct StoredMemoryJournalRow {
     pub(super) before_topic: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) after_topic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) before_version: Option<u32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(super) topic_tracked: bool,
 }
@@ -68,6 +71,7 @@ impl Account {
             entry: entry.clone(),
             before_topic: rec.before_topic,
             after_topic: rec.after_topic,
+            before_version: rec.before_version,
             topic_tracked: true,
         };
         let body = serde_json::to_string(&stored).map_err(|_| "storage unavailable".to_owned())?;
@@ -213,9 +217,14 @@ impl Account {
                     {
                         return Err("memory full".into());
                     }
+                    let restored_version = row
+                        .before_version
+                        .unwrap_or(1)
+                        .checked_add(1)
+                        .ok_or("memory version conflict")?;
                     book.entries.push(BotMemory {
                         id: entry.memory_id.clone(),
-                        version: 1,
+                        version: restored_version,
                         conversation_id: conv_id,
                         source: BotMemorySource::Setting,
                         state: BotMemoryStatus::Saved,
