@@ -195,6 +195,68 @@ function classifyChangedInput({
   };
 }
 
+function checkUnchangedInputProbe(plugin, node, basePkg, probe, trustedKeyIds, warnings) {
+  if (probe.status === 'corrupted') {
+    return {
+      plugin_id: plugin.id,
+      origin: plugin.origin,
+      verdict: VERDICT.BLOCK_CORRUPTED_BASELINE,
+      inputChanged: false,
+      reasons: [probe.reason || `Corrupted artifact detected for ${plugin.id}`],
+      verifiedVariants: probe.verifiedVariants ?? [],
+      missingVariants: [],
+      changedVariants: probe.changedVariants ?? [],
+      checksumsSha256: probe.checksumsSha256 ?? null,
+      warnings,
+    };
+  }
+  if (probe.status === 'signer_mismatch' || (probe.signerKeyId && (trustedKeyIds.size === 0 || !trustedKeyIds.has(probe.signerKeyId)))) {
+    return {
+      plugin_id: plugin.id,
+      origin: plugin.origin,
+      verdict: VERDICT.BLOCK_SIGNER_MISMATCH,
+      inputChanged: false,
+      reasons: [probe.reason || `Signer mismatch on unchanged package ${plugin.id}`],
+      verifiedVariants: probe.verifiedVariants ?? [],
+      missingVariants: [],
+      changedVariants: probe.changedVariants ?? [],
+      checksumsSha256: probe.checksumsSha256 ?? null,
+      warnings,
+    };
+  }
+  if (probe.status === 'immutability_violation') {
+    return {
+      plugin_id: plugin.id,
+      origin: plugin.origin,
+      verdict: VERDICT.BLOCK_IMMUTABILITY_VIOLATION,
+      inputChanged: false,
+      reasons: [probe.reason || `Published payload differs at immutable version ${plugin.id}@${plugin.version}`],
+      verifiedVariants: probe.verifiedVariants ?? [],
+      missingVariants: [],
+      changedVariants: probe.changedVariants ?? [],
+      checksumsSha256: probe.checksumsSha256 ?? null,
+      warnings,
+    };
+  }
+  if ((probe.changedVariants ?? []).length > 0 || (probe.checksumsSha256 && basePkg.checksums_sha256 && probe.checksumsSha256 !== basePkg.checksums_sha256)) {
+    return {
+      plugin_id: plugin.id,
+      origin: plugin.origin,
+      verdict: VERDICT.BLOCK_REBUILD_NOISE,
+      inputChanged: false,
+      reasons: [
+        `Inputs for ${plugin.id} are unchanged, yet forced rebuild produced a different payload; investigate build determinism instead of bumping version`,
+      ],
+      verifiedVariants: probe.verifiedVariants ?? [],
+      missingVariants: [],
+      changedVariants: probe.changedVariants ?? ['portable'],
+      checksumsSha256: probe.checksumsSha256 ?? null,
+      warnings,
+    };
+  }
+  return null;
+}
+
 export function detectChanges({
   inventory,
   graph,
@@ -285,67 +347,16 @@ export function detectChanges({
 
     if (!inputChanged && !hasActiveChangeset && !digestUnknownWithProbe) {
       if (forceVerifyUnchanged && payloadProbe) {
-        const probe = payloadProbe(plugin, node, basePkg);
-        if (probe.status === 'corrupted') {
-          results.set(plugin.id, {
-            plugin_id: plugin.id,
-            origin: plugin.origin,
-            verdict: VERDICT.BLOCK_CORRUPTED_BASELINE,
-            inputChanged: false,
-            reasons: [probe.reason || `Corrupted artifact detected for ${plugin.id}`],
-            verifiedVariants: probe.verifiedVariants ?? [],
-            missingVariants: [],
-            changedVariants: probe.changedVariants ?? [],
-            checksumsSha256: probe.checksumsSha256 ?? null,
-            warnings,
-          });
-          continue;
-        }
-        if (probe.status === 'signer_mismatch' || (probe.signerKeyId && (trustedKeyIds.size === 0 || !trustedKeyIds.has(probe.signerKeyId)))) {
-          results.set(plugin.id, {
-            plugin_id: plugin.id,
-            origin: plugin.origin,
-            verdict: VERDICT.BLOCK_SIGNER_MISMATCH,
-            inputChanged: false,
-            reasons: [probe.reason || `Signer mismatch on unchanged package ${plugin.id}`],
-            verifiedVariants: probe.verifiedVariants ?? [],
-            missingVariants: [],
-            changedVariants: probe.changedVariants ?? [],
-            checksumsSha256: probe.checksumsSha256 ?? null,
-            warnings,
-          });
-          continue;
-        }
-        if (probe.status === 'immutability_violation') {
-          results.set(plugin.id, {
-            plugin_id: plugin.id,
-            origin: plugin.origin,
-            verdict: VERDICT.BLOCK_IMMUTABILITY_VIOLATION,
-            inputChanged: false,
-            reasons: [probe.reason || `Published payload differs at immutable version ${plugin.id}@${plugin.version}`],
-            verifiedVariants: probe.verifiedVariants ?? [],
-            missingVariants: [],
-            changedVariants: probe.changedVariants ?? [],
-            checksumsSha256: probe.checksumsSha256 ?? null,
-            warnings,
-          });
-          continue;
-        }
-        if ((probe.changedVariants ?? []).length > 0 || (probe.checksumsSha256 && basePkg.checksums_sha256 && probe.checksumsSha256 !== basePkg.checksums_sha256)) {
-          results.set(plugin.id, {
-            plugin_id: plugin.id,
-            origin: plugin.origin,
-            verdict: VERDICT.BLOCK_REBUILD_NOISE,
-            inputChanged: false,
-            reasons: [
-              `Inputs for ${plugin.id} are unchanged, yet forced rebuild produced a different payload; investigate build determinism instead of bumping version`,
-            ],
-            verifiedVariants: probe.verifiedVariants ?? [],
-            missingVariants: [],
-            changedVariants: probe.changedVariants ?? ['portable'],
-            checksumsSha256: probe.checksumsSha256 ?? null,
-            warnings,
-          });
+        const probeBlock = checkUnchangedInputProbe(
+          plugin,
+          node,
+          basePkg,
+          payloadProbe(plugin, node, basePkg),
+          trustedKeyIds,
+          warnings,
+        );
+        if (probeBlock) {
+          results.set(plugin.id, probeBlock);
           continue;
         }
       }
@@ -356,6 +367,36 @@ export function detectChanges({
         verdict: VERDICT.REUSE_PUBLISHED,
         inputChanged: false,
         reasons: ['unchanged_inputs_reuse_published'],
+        verifiedVariants: [...node.targetVariants],
+        missingVariants: [],
+        changedVariants: [],
+        checksumsSha256: basePkg.checksums_sha256 ?? null,
+        warnings,
+      });
+      continue;
+    }
+
+    if (hasStoredDigest && !inputChanged && hasActiveChangeset && !hasGraduate) {
+      if (payloadProbe) {
+        const probeBlock = checkUnchangedInputProbe(
+          plugin,
+          node,
+          basePkg,
+          payloadProbe(plugin, node, basePkg),
+          trustedKeyIds,
+          warnings,
+        );
+        if (probeBlock) {
+          results.set(plugin.id, probeBlock);
+          continue;
+        }
+      }
+      results.set(plugin.id, {
+        plugin_id: plugin.id,
+        origin: plugin.origin,
+        verdict: VERDICT.BLOCK_EMPTY_BUMP,
+        inputChanged: false,
+        reasons: [`Changeset requests bump for ${plugin.id}, but stored packaged inputs are unchanged from published baseline`],
         verifiedVariants: [...node.targetVariants],
         missingVariants: [],
         changedVariants: [],
