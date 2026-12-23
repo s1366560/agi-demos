@@ -82,18 +82,30 @@ impl Drop for ActiveEpochGuard {
     }
 }
 
+/// Match process-wide trap handler configuration across every Wasmtime engine.
+/// On macOS, mixing Mach ports and POSIX signal handlers inside one process
+/// panics inside Wasmtime's global trap-handler validation.
+pub(crate) fn base_config() -> Config {
+    let mut config = Config::new();
+    if cfg!(target_os = "macos") {
+        config.macos_use_mach_ports(false);
+    }
+    config
+}
+
 /// A compiled guest can reuse the interrupt clock without loading QuickJS.
 pub(crate) fn shared_engine() -> Result<&'static Engine, String> {
     static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
-    let entry = ENGINE.get_or_init(|| engine_with_ticker(Config::new()));
+    let entry = ENGINE.get_or_init(|| engine_with_ticker(base_config()));
     entry.as_ref().map_err(Clone::clone)
 }
 
 // All engines share the same guard and wake signal. Each engine has its own
 // epoch counter, so each one needs a ticker, even in mixed-engine tests.
 fn engine_with_ticker(mut config: Config) -> Result<Engine, String> {
-    #[cfg(target_os = "macos")]
-    config.macos_use_mach_ports(false);
+    if cfg!(target_os = "macos") {
+        config.macos_use_mach_ports(false);
+    }
     if cfg!(debug_assertions) {
         config.cranelift_opt_level(wasmtime::OptLevel::None);
     }

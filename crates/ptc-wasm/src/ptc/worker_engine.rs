@@ -10,7 +10,7 @@ use wasmtime::{Cache, CacheConfig, Config, Engine};
 static WORKER: OnceLock<Result<Engine, String>> = OnceLock::new();
 
 fn worker_config(cache: Option<Cache>) -> Config {
-    let mut config = Config::new();
+    let mut config = super::base_config();
     // Keep optimized guest code for repeated calls. Workers never expose
     // backtraces, so there is no need to record debug maps.
     config
@@ -219,6 +219,12 @@ mod tests {
     fn non_unix_disables_disk_cache_fail_closed() {
         let dir = scratch();
         assert!(mount_cache(dir.path()).is_none());
+        assert!(Engine::new(&worker_config(None)).is_ok());
+    }
+
+    #[test]
+    fn worker_and_shared_engines_share_process_trap_handler_config() {
+        let _shared = crate::ptc::shared_engine().expect("shared engine");
         assert!(Engine::new(&worker_config(None)).is_ok());
     }
 

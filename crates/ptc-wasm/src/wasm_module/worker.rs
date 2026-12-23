@@ -288,7 +288,7 @@ mod tests {
     fn exhausted_pool_reclaims_a_clean_slot_after_a_trap() {
         // A separate engine lets us fill all the slots without affecting
         // concurrently running worker tests.
-        let mut config = Config::new();
+        let mut config = crate::ptc::base_config();
         configure_process_allocator(&mut config);
         let engine = Engine::new(&config).unwrap();
         let bytes = wat::parse_str(
