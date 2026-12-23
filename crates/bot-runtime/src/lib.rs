@@ -186,6 +186,8 @@ struct Account {
     team_memory: memory::MemoryBook,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     undone_memory_journal: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    memory_mutation_seq: BTreeMap<String, i64>,
     rooms: BTreeMap<String, BotRoom>,
     #[serde(default)]
     routines: BTreeMap<String, routines::Scheduled>,

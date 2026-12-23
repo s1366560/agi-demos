@@ -404,3 +404,248 @@ async fn memory_journal_undo_reverses_add_edit_delete_atomically_and_blocks_doub
         .unwrap();
     assert_eq!(confirmed.status, BotMemoryStatus::Saved);
 }
+
+#[tokio::test]
+async fn stale_memory_undo_rejects_superseded_edits_and_allows_reverse_order() {
+    let ports = Arc::new(MemoryTestPorts::default());
+    let rt = Runtime::new(
+        sqlite::open(std::path::Path::new(":memory:")).unwrap(),
+        ports,
+    );
+    let c = caller();
+    let bot_a = rt
+        .define(
+            &c.owner,
+            BotDefinition {
+                name: "UndoGuard".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // 1) A -> B -> C edit chain on the same memory entry.
+    let mem_a = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: bot_a.id.clone(),
+                action: BotMemoryAction::Add,
+                text: Some("Value A".into()),
+                scope: Some(BotMemoryScope::Team),
+                scope_id: Some("team".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mem_b = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: bot_a.id.clone(),
+                id: mem_a.id.clone(),
+                version: mem_a.version,
+                action: BotMemoryAction::Edit,
+                text: Some("Value B".into()),
+                scope: Some(BotMemoryScope::Team),
+                scope_id: Some("team".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let _mem_c = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: bot_a.id.clone(),
+                id: mem_b.id.clone(),
+                version: mem_b.version,
+                action: BotMemoryAction::Edit,
+                text: Some("Value C".into()),
+                scope: Some(BotMemoryScope::Team),
+                scope_id: Some("team".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let journal = rt
+        .memory_journal(&c.owner, BotMemoryScope::Team, "team", 0)
+        .await
+        .unwrap();
+    let j_bc = journal
+        .iter()
+        .find(|e| e.op == BotMemoryJournalOp::Edit && e.after.as_deref() == Some("Value C"))
+        .unwrap();
+    let j_ab = journal
+        .iter()
+        .find(|e| e.op == BotMemoryJournalOp::Edit && e.after.as_deref() == Some("Value B"))
+        .unwrap();
+    let j_add = journal
+        .iter()
+        .find(|e| e.op == BotMemoryJournalOp::Add && e.memory_id == mem_a.id)
+        .unwrap();
+
+    // Undoing A->B while live state is C MUST be rejected as stale, leaving C intact.
+    let err_ab = rt
+        .undo_memory(
+            &c,
+            BotMemoryUndoCommand {
+                entry_id: j_ab.id.clone(),
+                scope: Some(BotMemoryScope::Team),
+                scope_id: Some("team".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err_ab.starts_with("stale"),
+        "expected stale error, got: {err_ab}"
+    );
+
+    // Undoing Add(A) while live state is C MUST also be rejected as stale.
+    let err_add = rt
+        .undo_memory(
+            &c,
+            BotMemoryUndoCommand {
+                entry_id: j_add.id.clone(),
+                scope: Some(BotMemoryScope::Team),
+                scope_id: Some("team".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err_add.starts_with("stale"),
+        "expected stale error, got: {err_add}"
+    );
+    let live = rt
+        .memories_for_scope(&c.owner, BotMemoryScope::Team, "team")
+        .await
+        .unwrap();
+    assert_eq!(live[0].text, "Value C");
+
+    // Undoing in reverse order (B->C, then A->B, then Add A) MUST succeed step by step.
+    rt.undo_memory(
+        &c,
+        BotMemoryUndoCommand {
+            entry_id: j_bc.id.clone(),
+            scope: Some(BotMemoryScope::Team),
+            scope_id: Some("team".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let live = rt
+        .memories_for_scope(&c.owner, BotMemoryScope::Team, "team")
+        .await
+        .unwrap();
+    assert_eq!(live[0].text, "Value B");
+
+    rt.undo_memory(
+        &c,
+        BotMemoryUndoCommand {
+            entry_id: j_ab.id.clone(),
+            scope: Some(BotMemoryScope::Team),
+            scope_id: Some("team".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let live = rt
+        .memories_for_scope(&c.owner, BotMemoryScope::Team, "team")
+        .await
+        .unwrap();
+    assert_eq!(live[0].text, "Value A");
+
+    rt.undo_memory(
+        &c,
+        BotMemoryUndoCommand {
+            entry_id: j_add.id.clone(),
+            scope: Some(BotMemoryScope::Team),
+            scope_id: Some("team".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(rt
+        .memories_for_scope(&c.owner, BotMemoryScope::Team, "team")
+        .await
+        .unwrap()
+        .is_empty());
+
+    // 2) Text cycle X -> Y -> X: undoing Add(X) MUST still be rejected because newer
+    //    non-undone edits exist even though live text happens to equal X again.
+    let cyc_x = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: bot_a.id.clone(),
+                action: BotMemoryAction::Add,
+                text: Some("Cycle X".into()),
+                scope: Some(BotMemoryScope::Team),
+                scope_id: Some("team".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let cyc_y = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: bot_a.id.clone(),
+                id: cyc_x.id.clone(),
+                version: cyc_x.version,
+                action: BotMemoryAction::Edit,
+                text: Some("Cycle Y".into()),
+                scope: Some(BotMemoryScope::Team),
+                scope_id: Some("team".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let _cyc_x2 = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: bot_a.id.clone(),
+                id: cyc_y.id.clone(),
+                version: cyc_y.version,
+                action: BotMemoryAction::Edit,
+                text: Some("Cycle X".into()),
+                scope: Some(BotMemoryScope::Team),
+                scope_id: Some("team".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let cyc_journal = rt
+        .memory_journal(&c.owner, BotMemoryScope::Team, "team", 0)
+        .await
+        .unwrap();
+    let cyc_add = cyc_journal
+        .iter()
+        .find(|e| e.op == BotMemoryJournalOp::Add && e.memory_id == cyc_x.id)
+        .unwrap();
+    let err_cyc = rt
+        .undo_memory(
+            &c,
+            BotMemoryUndoCommand {
+                entry_id: cyc_add.id.clone(),
+                scope: Some(BotMemoryScope::Team),
+                scope_id: Some("team".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err_cyc.starts_with("stale"),
+        "expected stale error on cycle undo, got: {err_cyc}"
+    );
+}

@@ -152,6 +152,7 @@ impl Account {
             .jobs
             .iter()
             .filter(|(_, j)| j.runnable() && j.due <= t && (!reserved || j.interactive()))
+            .filter(|(_, j)| !self.room_stagnation_review_blocks(j, t))
             .filter(|(_, j)| scope.accepts(j, t))
             .filter(|(_, j)| j.eligible(t, starting, &gate))
             .min_by_key(|(_, j)| (!j.stopping(), !j.interactive(), j.due, j.task.created_at))
@@ -677,17 +678,28 @@ impl Runtime {
                 } else {
                     a.complete(&j, &result)?;
                 }
-                Ok((a.events.len() != before).then_some(a.seq))
+                let review_room = j
+                    .task
+                    .conversation_id
+                    .strip_prefix("room:")
+                    .filter(|rid| a.has_pending_stagnation_review(rid))
+                    .map(str::to_owned);
+                Ok(((a.events.len() != before).then_some(a.seq), review_room))
             })
             .await;
         match committed {
-            Ok(Some(revision)) => {
-                self.notify.notify_one();
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(200),
-                    self.ports.changed(&c, revision),
-                )
-                .await;
+            Ok((revision, review_room)) => {
+                if let Some(revision) = revision {
+                    self.notify.notify_one();
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(200),
+                        self.ports.changed(&c, revision),
+                    )
+                    .await;
+                }
+                if let Some(room_id) = review_room {
+                    self.judge_room_stagnation(&c, &room_id).await;
+                }
             }
             Err(error) if error != "stale lease" => {
                 tracing::warn!(code = "COMMIT_UNCONFIRMED", "Bot completion not committed")

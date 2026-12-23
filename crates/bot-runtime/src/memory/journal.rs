@@ -11,6 +11,12 @@ pub(super) fn journal_channel(scope: BotMemoryScope, scope_id: &str) -> String {
     }
 }
 
+fn mutation_key(scope: BotMemoryScope, scope_id: &str, memory_id: &str) -> String {
+    format!("{}:{memory_id}", journal_channel(scope, scope_id))
+}
+
+const STALE_UNDO_ERR: &str = "stale memory undo: entry changed by a newer update";
+
 pub(super) struct MemoryJournalRecord<'a> {
     pub scope: BotMemoryScope,
     pub scope_id: &'a str,
@@ -41,6 +47,8 @@ impl Account {
             undone: false,
         };
         let body = serde_json::to_string(&entry).map_err(|_| "storage unavailable".to_owned())?;
+        self.memory_mutation_seq
+            .insert(mutation_key(rec.scope, rec.scope_id, rec.memory_id), seq);
         self.additions.push(store::Entry {
             category: MEMORY_JOURNAL_CATEGORY,
             seq,
@@ -54,9 +62,19 @@ impl Account {
     pub(super) fn apply_undo_memory(
         &mut self,
         entry: &BotMemoryJournalEntry,
+        newer_entry_ids: &[String],
+        scanned_through: i64,
     ) -> Result<(BotMemoryJournalEntry, i64)> {
         if self.undone_memory_journal.contains(&entry.id) {
             return Err("memory journal entry already undone".into());
+        }
+        let mkey = mutation_key(entry.scope, &entry.scope_id, &entry.memory_id);
+        if self.memory_mutation_seq.get(&mkey).copied().unwrap_or(0) > scanned_through
+            || newer_entry_ids
+                .iter()
+                .any(|newer_id| !self.undone_memory_journal.contains(newer_id))
+        {
+            return Err(STALE_UNDO_ERR.into());
         }
         let (manual_len, is_private) = match entry.scope {
             BotMemoryScope::Bot => {
@@ -83,11 +101,17 @@ impl Account {
             let book = self.book_mut(entry.scope, &entry.scope_id);
             match entry.op {
                 BotMemoryJournalOp::Add => {
+                    let expected_after =
+                        entry.after.as_deref().ok_or("missing added memory text")?;
                     let pos = book
                         .entries
                         .iter()
                         .position(|e| e.id == entry.memory_id)
                         .ok_or("memory entry no longer exists")?;
+                    let live = &book.entries[pos];
+                    if live.state != BotMemoryStatus::Saved || live.text != expected_after {
+                        return Err(STALE_UNDO_ERR.into());
+                    }
                     book.entries.remove(pos);
                 }
                 BotMemoryJournalOp::Edit => {
@@ -96,12 +120,20 @@ impl Account {
                         .as_deref()
                         .filter(|s| !s.trim().is_empty())
                         .ok_or("missing previous memory text")?;
+                    let expected_after = entry
+                        .after
+                        .as_deref()
+                        .ok_or("missing updated memory text")?;
                     secret_filter::check_no_secret(before)?;
                     let pos = book
                         .entries
                         .iter()
                         .position(|e| e.id == entry.memory_id)
                         .ok_or("memory entry no longer exists")?;
+                    let live = &book.entries[pos];
+                    if live.state != BotMemoryStatus::Saved || live.text != expected_after {
+                        return Err(STALE_UNDO_ERR.into());
+                    }
                     let other_used: usize = book
                         .entries
                         .iter()
@@ -209,6 +241,52 @@ impl Runtime {
         Ok(out)
     }
 
+    async fn newer_journal_ids_for_memory(
+        &self,
+        owner: &Owner,
+        entry: &BotMemoryJournalEntry,
+        through: i64,
+    ) -> Result<Vec<String>> {
+        let channel = journal_channel(entry.scope, &entry.scope_id);
+        let mut newer_ids = Vec::new();
+        let mut after = entry.seq;
+        while after < through {
+            let rows = self
+                .store
+                .journal_rows(
+                    owner,
+                    agistack_runtime::journal::JournalQuery {
+                        category: MEMORY_JOURNAL_CATEGORY.into(),
+                        channel: channel.clone(),
+                        item: String::new(),
+                        after,
+                        through,
+                        reverse: false,
+                        limit: 128,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            if rows.is_empty() {
+                break;
+            }
+            let mut max_seq = after;
+            for row in &rows {
+                max_seq = max_seq.max(row.seq);
+                let parsed: BotMemoryJournalEntry = serde_json::from_str(&row.body)
+                    .map_err(|_| "corrupt journal record".to_owned())?;
+                if parsed.memory_id == entry.memory_id && parsed.seq > entry.seq {
+                    newer_ids.push(parsed.id);
+                }
+            }
+            if max_seq <= after || rows.len() < 128 {
+                break;
+            }
+            after = max_seq;
+        }
+        Ok(newer_ids)
+    }
+
     pub async fn undo_memory(
         &self,
         caller: &Caller,
@@ -218,7 +296,8 @@ impl Runtime {
         if entry_id.is_empty() {
             return Err("missing entry_id".into());
         }
-        self.store.read(&caller.owner).await?;
+        let account_before = self.store.read(&caller.owner).await?;
+        let scanned_through = account_before.seq;
         let raw = self
             .store
             .page(&caller.owner, MEMORY_JOURNAL_CATEGORY, "", entry_id, 0, 1)
@@ -238,9 +317,14 @@ impl Runtime {
                 return Err("memory journal scope mismatch".into());
             }
         }
+        let newer_entry_ids = self
+            .newer_journal_ids_for_memory(&caller.owner, &entry, scanned_through)
+            .await?;
         let (undone, rev) = self
             .store
-            .update(&caller.owner, |a| a.apply_undo_memory(&entry))
+            .update(&caller.owner, |a| {
+                a.apply_undo_memory(&entry, &newer_entry_ids, scanned_through)
+            })
             .await?;
         self.notify.notify_one();
         self.ports.changed(caller, rev).await;

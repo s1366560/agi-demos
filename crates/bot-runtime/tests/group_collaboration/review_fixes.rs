@@ -162,6 +162,9 @@ async fn stagnation_guard_triggers_on_repeated_noop_bash_tool_relays_without_dup
     let admin_delegations = Arc::new(AtomicUsize::new(0));
     let admin_delegations_cb = admin_delegations.clone();
     ports.set_handler(move |prompt, _| {
+        if prompt["mode"] == "room_stagnation_review" {
+            return pause_verdict("Repeated unchanged no-op bash relays.");
+        }
         let name = prompt["identity"]["name"].as_str().unwrap_or_default();
         let req = prompt["request"].as_str().unwrap_or_default();
         let has_tool_result = prompt
@@ -680,6 +683,9 @@ async fn tightening_room_policy_revokes_in_flight_non_unified_jobs_and_clearing_
     let room_id_cb = room.id.clone();
     let worker_id_cb = worker.id.clone();
     ports.set_handler(move |prompt, _| {
+        if prompt["mode"] == "room_stagnation_review" {
+            return Ok(json!({"tool": "bot_stagnation_verdict", "arguments": {"verdict": "pause_room", "reason": "Repeated unchanged relays."}}));
+        }
         let name = prompt["identity"]["name"].as_str().unwrap_or_default();
         let req = prompt["request"].as_str().unwrap_or_default();
         let has_reviews = prompt

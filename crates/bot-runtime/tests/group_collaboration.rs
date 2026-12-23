@@ -253,6 +253,13 @@ pub(crate) fn workspace_catalog() -> Vec<Value> {
     ]
 }
 
+pub(crate) fn pause_verdict(reason: &str) -> Result<Value> {
+    Ok(json!({
+        "tool": "bot_stagnation_verdict",
+        "arguments": {"verdict": "pause_room", "reason": reason}
+    }))
+}
+
 pub(crate) async fn new_bot(rt: &Runtime, c: &Caller, name: &str) -> BotDefinition {
     rt.define(
         &c.owner,

@@ -28,7 +28,20 @@ async fn stagnation_guard_pauses_room_after_three_no_progress_relays_and_resumes
     let worker_target = format!("bot:{}", worker.id);
     let admin_delegations = Arc::new(AtomicUsize::new(0));
     let admin_delegations_cb = admin_delegations.clone();
-    ports.set_handler(move |prompt, _| {
+    let verdict_calls = Arc::new(AtomicUsize::new(0));
+    let verdict_calls_cb = verdict_calls.clone();
+    ports.set_handler(move |prompt, tool| {
+        if prompt["mode"] == "room_stagnation_review" {
+            assert_eq!(tool["name"], "bot_stagnation_verdict");
+            verdict_calls_cb.fetch_add(1, Ordering::SeqCst);
+            return Ok(json!({
+                "tool": "bot_stagnation_verdict",
+                "arguments": {
+                    "verdict": "pause_room",
+                    "reason": "Three identical relays produced no workspace or analysis progress."
+                }
+            }));
+        }
         let name = prompt["identity"]["name"].as_str().unwrap_or_default();
         let req = prompt["request"].as_str().unwrap_or_default();
         if req == "Keep relaying" && name == "Admin" {
@@ -68,7 +81,7 @@ async fn stagnation_guard_pauses_room_after_three_no_progress_relays_and_resumes
     let runner = serve(&rt);
     let _req = rt.send(&c, msg(&conv, "Keep relaying")).await.unwrap();
 
-    // Wait for stagnation guard to pause the room after 3 identical/no-progress relays.
+    // Wait for stagnation guard to obtain an audited agent verdict and pause the room.
     wait_until(&rt, &c.owner, |s| {
         s.rooms
             .iter()
@@ -83,9 +96,25 @@ async fn stagnation_guard_pauses_room_after_three_no_progress_relays_and_resumes
         3,
         "Room must halt automatic relays after 3 stagnant Bot-to-Bot delegations"
     );
+    assert_eq!(
+        verdict_calls.load(Ordering::SeqCst),
+        1,
+        "Stagnation pause must be decided by an audited bot_stagnation_verdict call"
+    );
     let paused_room = snap.rooms.iter().find(|r| r.id == room.id).unwrap();
     assert_eq!(paused_room.idle_paused, Some(true));
-    assert!(paused_room.idle_pause_reason.is_some());
+    assert!(paused_room
+        .idle_pause_reason
+        .as_deref()
+        .is_some_and(|r| r.contains("Three identical relays")));
+    assert!(
+        snap.messages.iter().any(|e| {
+            e.conversation_id == conv
+                && e.kind == BotKind::Progress
+                && e.payload.text.contains("Stagnation verdict (pause_room)")
+        }),
+        "Audited stagnation verdict progress event must be recorded"
+    );
 
     // Inbox must surface RoomPaused under Fix.
     let inbox = snap.inbox.as_ref().expect("inbox");
@@ -507,5 +536,172 @@ async fn removing_room_member_cancels_its_room_tasks_without_affecting_its_priva
     );
 
     ports.hold_release.notify_waiters();
+    runner.abort();
+}
+
+#[tokio::test]
+async fn stagnation_agent_verdict_continue_keeps_room_and_concurrent_work_running() {
+    let ports = Arc::new(GroupPorts::default());
+    let rt = Runtime::new(
+        sqlite::open(std::path::Path::new(":memory:")).unwrap(),
+        ports.clone(),
+    );
+    let c = caller();
+    let admin = new_bot(&rt, &c, "Admin").await;
+    let worker = new_bot(&rt, &c, "Worker").await;
+    let helper = new_bot(&rt, &c, "Helper").await;
+    let room = rt
+        .save_room(
+            &c,
+            BotRoom {
+                name: "ContinueRoom".into(),
+                host_id: admin.id.clone(),
+                members: vec![admin.id.clone(), worker.id.clone(), helper.id.clone()],
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let conv = format!("room:{}", room.id);
+
+    // Hold Helper's concurrent active room job so we verify it is NOT cancelled.
+    ports.hold_request("@Helper long analysis");
+    let worker_target = format!("bot:{}", worker.id);
+    let delegations = Arc::new(AtomicUsize::new(0));
+    let delegations_cb = delegations.clone();
+    let saw_active_helper = Arc::new(AtomicUsize::new(0));
+    let saw_active_helper_cb = saw_active_helper.clone();
+    let helper_id = helper.id.clone();
+
+    ports.set_handler(move |prompt, tool| {
+        if prompt["mode"] == "room_stagnation_review" {
+            assert_eq!(tool["name"], "bot_stagnation_verdict");
+            if prompt["active_jobs"]
+                .as_array()
+                .is_some_and(|jobs| jobs.iter().any(|j| j["bot_id"] == helper_id))
+            {
+                saw_active_helper_cb.fetch_add(1, Ordering::SeqCst);
+            }
+            return Ok(json!({
+                "tool": "bot_stagnation_verdict",
+                "arguments": {
+                    "verdict": "continue",
+                    "reason": "Helper is actively running a separate analysis task in the room."
+                }
+            }));
+        }
+        let name = prompt["identity"]["name"].as_str().unwrap_or_default();
+        let req = prompt["request"].as_str().unwrap_or_default();
+        if name == "Admin" && req == "Coordinate checks" {
+            let n = delegations_cb.fetch_add(1, Ordering::SeqCst);
+            if n < 3 {
+                return Ok(json!({
+                    "arguments": {
+                        "action": "delegate",
+                        "text": "",
+                        "announce": false,
+                        "report_first": "off",
+                        "assignments": [
+                            {"target": worker_target, "objective": "Poll status"}
+                        ]
+                    }
+                }));
+            }
+            return Ok(json!({
+                "arguments": {
+                    "action": "answer",
+                    "text": "Continued and completed after verdict",
+                    "verified": true,
+                    "verification": "all polls finished"
+                }
+            }));
+        }
+        if name == "Worker" && req == "Poll status" {
+            return Ok(json!({
+                "arguments": {
+                    "action": "answer",
+                    "text": "waiting for upstream check",
+                    "verified": true,
+                    "verification": "checked"
+                }
+            }));
+        }
+        Ok(json!({
+            "arguments": {
+                "action": "answer",
+                "text": "helper analysis finished",
+                "verified": true,
+                "verification": "analyzed"
+            }
+        }))
+    });
+
+    let runner = serve(&rt);
+    let helper_req = rt
+        .send(&c, msg(&conv, "@Helper long analysis"))
+        .await
+        .unwrap();
+    wait_until(&rt, &c.owner, |s| {
+        s.tasks
+            .iter()
+            .any(|t| t.task_id == helper_req.task_id && t.state == BotState::Planning)
+    })
+    .await;
+
+    let admin_req = rt.send(&c, msg(&conv, "Coordinate checks")).await.unwrap();
+    let snap = wait_until(&rt, &c.owner, |s| {
+        s.tasks
+            .iter()
+            .any(|t| t.task_id == admin_req.task_id && t.state == BotState::Completed)
+    })
+    .await;
+
+    assert_eq!(
+        saw_active_helper.load(Ordering::SeqCst),
+        1,
+        "Stagnation review prompt must include concurrent active Helper job"
+    );
+    let room_after = snap.rooms.iter().find(|r| r.id == room.id).unwrap();
+    assert_ne!(
+        room_after.idle_paused,
+        Some(true),
+        "Room must stay active when agent verdict is continue"
+    );
+    assert!(
+        snap.messages.iter().any(|e| {
+            e.conversation_id == conv
+                && e.kind == BotKind::Progress
+                && e.payload.text.contains("Stagnation verdict (continue)")
+        }),
+        "Audited continue verdict must be recorded"
+    );
+    let helper_task = snap
+        .tasks
+        .iter()
+        .find(|t| t.task_id == helper_req.task_id)
+        .unwrap();
+    assert!(
+        !helper_task.state.terminal(),
+        "Concurrent Helper task must NOT be cancelled when agent verdict is continue; got {:?}",
+        helper_task.state
+    );
+
+    ports.hold_release.notify_waiters();
+    let snap_done = wait_until(&rt, &c.owner, |s| {
+        s.tasks
+            .iter()
+            .any(|t| t.task_id == helper_req.task_id && t.state == BotState::Completed)
+    })
+    .await;
+    assert_eq!(
+        snap_done
+            .tasks
+            .iter()
+            .find(|t| t.task_id == helper_req.task_id)
+            .unwrap()
+            .result,
+        "helper analysis finished"
+    );
     runner.abort();
 }
