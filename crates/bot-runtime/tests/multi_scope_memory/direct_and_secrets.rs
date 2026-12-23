@@ -553,3 +553,99 @@ async fn memory_undo_restores_topic_on_edit_and_delete() {
         assert_eq!(stale_err, "memory version conflict");
     }
 }
+
+#[tokio::test]
+async fn mid_turn_recalled_personal_memory_revokes_turn_on_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("recall_revoke.sqlite");
+    let ports = Arc::new(MemoryTestPorts::default());
+    let rt = Runtime::new(sqlite::open(&db).unwrap(), ports.clone());
+    let c = caller();
+
+    let helper = rt
+        .define(
+            &c.owner,
+            BotDefinition {
+                name: "Helper".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let dm_conv = format!("bot:{}", helper.id);
+    let server = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
+
+    // 1) Start a DM turn BEFORE the personal memory exists, pausing on step 1.
+    ports.hold_request("recall-late-memory");
+    let dm_task = rt
+        .send(&c, msg(&dm_conv, "recall-late-memory"))
+        .await
+        .unwrap();
+    ports.wait_hold_entered().await;
+
+    // 2) User adds a personal memory while the DM turn is already running.
+    let late_mem = rt
+        .control_memory(
+            &c,
+            BotMemoryControl {
+                bot_id: helper.id.clone(),
+                action: BotMemoryAction::Add,
+                text: Some("Secret launch date is Friday".into()),
+                topic: Some("launch".into()),
+                scope: Some(BotMemoryScope::Bot),
+                scope_id: Some(helper.id.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // 3) Step 1 recalls the late-added personal memory, then Step 2 (Review) is held in flight.
+    ports.push_llm(Ok(json!({
+        "arguments": {
+            "action": "memory_action",
+            "text": "",
+            "memory_action": {
+                "op": "recall",
+                "scope": "bot",
+                "scope_id": helper.id,
+                "topic": "launch"
+            }
+        }
+    })));
+    ports.hold_request("recall-late-memory");
+    ports.hold_release.notify_waiters();
+    ports.wait_hold_entered().await;
+
+    // 4) User deletes the recalled memory before Step 2 publishes -> DM turn must be cancelled.
+    rt.control_memory(
+        &c,
+        BotMemoryControl {
+            bot_id: helper.id.clone(),
+            id: late_mem.id,
+            version: late_mem.version,
+            action: BotMemoryAction::Delete,
+            scope: Some(BotMemoryScope::Bot),
+            scope_id: Some(helper.id.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    ports.push_llm(answer_ok(
+        "Should be cancelled after deleting recalled memory",
+    ));
+    ports.hold_release.notify_waiters();
+
+    let finished = wait_task_terminal(&rt, &c.owner, &dm_task.task_id).await;
+    assert_eq!(
+        finished.state,
+        BotState::Cancelled,
+        "DM turn that recalled a late-added personal memory must be revoked when that memory is deleted"
+    );
+
+    server.abort();
+}

@@ -410,7 +410,7 @@ impl Account {
                     false,
                 )?;
                 (
-                    self.ma_recall(scope, &scope_id, query.as_deref(), topic.as_deref())?,
+                    self.ma_recall(j, scope, &scope_id, query.as_deref(), topic.as_deref())?,
                     false,
                 )
             }
@@ -433,6 +433,23 @@ impl Account {
         self.announce_step(j, d);
         j.set(BotState::Reviewing, Phase::Review);
         Ok(())
+    }
+
+    fn pin_personal_memory_ref(
+        j: &mut Job,
+        scope: BotMemoryScope,
+        scope_id: &str,
+        id: &str,
+        ver: u32,
+    ) {
+        if scope == BotMemoryScope::Bot
+            && j.task.bot_id == scope_id
+            && j.task.conversation_id == bot(scope_id)
+        {
+            j.memory_pins
+                .get_or_insert_with(BTreeMap::new)
+                .insert(id.to_owned(), ver);
+        }
     }
 
     fn ma_remember(
@@ -522,11 +539,7 @@ impl Account {
                     prev_ver,
                     Some(&j.task.task_id),
                 );
-                if j.task.bot_id == scope_id && j.task.conversation_id == bot(scope_id) {
-                    if let Some(pins) = j.memory_pins.as_mut() {
-                        pins.insert(updated_id.clone(), updated_ver);
-                    }
-                }
+                Self::pin_personal_memory_ref(j, scope, scope_id, &updated_id, updated_ver);
             }
             return Ok((
                 json!({"id": updated_id, "version": updated_ver, "scope": scope, "scope_id": scope_id, "op": "edit"}),
@@ -544,6 +557,7 @@ impl Account {
             })
         };
         if let Some((eid, ever)) = existing_id {
+            Self::pin_personal_memory_ref(j, scope, scope_id, &eid, ever);
             return Ok((
                 json!({"id": eid, "version": ever, "scope": scope, "scope_id": scope_id, "already_saved": true}),
                 false,
@@ -588,6 +602,7 @@ impl Account {
             before_version: None,
             actor: &actor_ref,
         })?;
+        Self::pin_personal_memory_ref(j, scope, scope_id, &new_id, 1);
         Ok((
             json!({"id": new_id, "version": 1, "scope": scope, "scope_id": scope_id, "status": "saved"}),
             true,
@@ -689,6 +704,7 @@ impl Account {
 
     fn ma_recall(
         &self,
+        j: &mut Job,
         scope: BotMemoryScope,
         scope_id: &str,
         query: Option<&str>,
@@ -724,7 +740,11 @@ impl Account {
                         .is_some_and(|mt| mt.to_lowercase().contains(&q_lower))
             });
         }
-        let compact: Vec<Value> = rows.iter().take(50).map(compact_memory_json).collect();
+        let returned: Vec<&BotMemory> = rows.iter().take(50).collect();
+        for m in &returned {
+            Self::pin_personal_memory_ref(j, scope, scope_id, &m.id, m.version);
+        }
+        let compact: Vec<Value> = returned.into_iter().map(compact_memory_json).collect();
         Ok(json!({
             "scope": scope,
             "scope_id": scope_id,
