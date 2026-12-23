@@ -578,3 +578,181 @@ ipcRenderer.on('capture:audio-stop', (_event, raw: unknown) => {
     teardownActiveAudio(activeAudio);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Mono PCM16 speaker playback via Web Audio API (zero non-electron imports)
+// ---------------------------------------------------------------------------
+
+interface AudioPlayPayload {
+  readonly generation: number;
+  readonly sampleRateHz: number;
+  readonly channels: number;
+  readonly pcm16: Uint8Array;
+}
+
+interface AudioStopPlaybackPayload {
+  readonly generation?: number;
+}
+
+interface ActiveAudioPlayback {
+  readonly generation: number;
+  readonly context: AudioContext;
+  readonly sources: Set<AudioBufferSourceNode>;
+  nextStartTimeSec: number;
+}
+
+const MAX_PLAYBACK_QUEUE_SEC = 10;
+const PLAYBACK_JITTER_CUSHION_SEC = 0.015;
+const PLAYBACK_UNDERRUN_EPSILON_SEC = 0.005;
+
+let playbackMinGeneration = 0;
+let activePlayback: ActiveAudioPlayback | null = null;
+
+function isAudioPlayPayload(raw: unknown): raw is AudioPlayPayload {
+  if (!raw || typeof raw !== 'object') return false;
+  const p = raw as Record<string, unknown>;
+  const bytes = p.pcm16;
+  const validBytes = bytes instanceof Uint8Array && bytes.byteLength >= 2 && bytes.byteLength % 2 === 0;
+  return (
+    typeof p.generation === 'number' &&
+    Number.isFinite(p.generation) &&
+    typeof p.sampleRateHz === 'number' &&
+    Number.isFinite(p.sampleRateHz) &&
+    p.sampleRateHz >= 8_000 &&
+    p.sampleRateHz <= 48_000 &&
+    p.channels === 1 &&
+    validBytes
+  );
+}
+
+function teardownActivePlayback(target?: ActiveAudioPlayback | null): void {
+  const pb = target ?? activePlayback;
+  if (!pb) return;
+  if (activePlayback === pb) {
+    activePlayback = null;
+  }
+  for (const source of [...pb.sources]) {
+    pb.sources.delete(source);
+    source.onended = null;
+    try {
+      source.stop();
+    } catch {
+      // Ignore already-stopped source errors
+    }
+    try {
+      source.disconnect();
+    } catch {
+      // Ignore already-disconnected source errors
+    }
+  }
+  try {
+    void pb.context.close().catch(() => undefined);
+  } catch {
+    // Ignore close errors
+  }
+}
+
+function enqueuePcm16Playback(payload: AudioPlayPayload): void {
+  if (payload.generation < playbackMinGeneration) {
+    return;
+  }
+
+  if (activePlayback && activePlayback.generation !== payload.generation) {
+    teardownActivePlayback(activePlayback);
+  }
+
+  let pb = activePlayback;
+  if (!pb) {
+    let context: AudioContext;
+    try {
+      context = new AudioContext();
+    } catch (err) {
+      ipcRenderer.send('capture:audio-playback-error', {
+        generation: payload.generation,
+        message: err instanceof Error ? err.message : 'Failed to create playback AudioContext',
+      });
+      return;
+    }
+    pb = {
+      generation: payload.generation,
+      context,
+      sources: new Set(),
+      nextStartTimeSec: 0,
+    };
+    activePlayback = pb;
+  }
+
+  const nowSec = Number.isFinite(pb.context.currentTime) ? pb.context.currentTime : 0;
+  if (pb.nextStartTimeSec - nowSec >= MAX_PLAYBACK_QUEUE_SEC) {
+    return;
+  }
+
+  const sampleCount = Math.floor(payload.pcm16.byteLength / 2);
+  if (sampleCount === 0) return;
+
+  try {
+    const buffer = pb.context.createBuffer(1, sampleCount, Math.round(payload.sampleRateHz));
+    const channelData = buffer.getChannelData(0);
+    const view = new DataView(
+      payload.pcm16.buffer,
+      payload.pcm16.byteOffset,
+      sampleCount * 2,
+    );
+    for (let i = 0; i < sampleCount; i += 1) {
+      const sample = view.getInt16(i * 2, true) / 32_768;
+      channelData[i] = sample < -1 ? -1 : sample > 1 ? 1 : sample;
+    }
+
+    const source = pb.context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(pb.context.destination);
+
+    const startAtSec =
+      pb.nextStartTimeSec < nowSec + PLAYBACK_UNDERRUN_EPSILON_SEC
+        ? nowSec + PLAYBACK_JITTER_CUSHION_SEC
+        : pb.nextStartTimeSec;
+    pb.nextStartTimeSec = startAtSec + buffer.duration;
+
+    const ownerPlayback = pb;
+    pb.sources.add(source);
+    source.onended = () => {
+      ownerPlayback.sources.delete(source);
+      try {
+        source.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+      if (activePlayback === ownerPlayback && ownerPlayback.sources.size === 0) {
+        const drainedGen = ownerPlayback.generation;
+        teardownActivePlayback(ownerPlayback);
+        ipcRenderer.send('capture:audio-playback-drained', { generation: drainedGen });
+      }
+    };
+
+    if (pb.context.state === 'suspended') {
+      void pb.context.resume().catch(() => undefined);
+    }
+    source.start(startAtSec);
+  } catch (err) {
+    teardownActivePlayback(pb);
+    ipcRenderer.send('capture:audio-playback-error', {
+      generation: payload.generation,
+      message: err instanceof Error ? err.message : 'Failed to schedule PCM16 playback chunk',
+    });
+  }
+}
+
+ipcRenderer.on('capture:audio-play', (_event, raw: unknown) => {
+  if (!isAudioPlayPayload(raw)) return;
+  enqueuePcm16Playback(raw);
+});
+
+ipcRenderer.on('capture:audio-stop-playback', (_event, raw: unknown) => {
+  const payload = raw as AudioStopPlaybackPayload | null | undefined;
+  if (typeof payload?.generation === 'number' && Number.isFinite(payload.generation)) {
+    playbackMinGeneration = Math.max(playbackMinGeneration, payload.generation);
+  } else {
+    playbackMinGeneration += 1;
+  }
+  teardownActivePlayback();
+});

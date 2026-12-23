@@ -664,6 +664,7 @@ export async function startDesktopSurfaceRuntime(
           consent_active: approval.hasActivePrompt(),
           recording_active: captureWindow.isRecording(),
           audio_streaming: captureWindow.isAudioStreaming(),
+          audio_playing: captureWindow.isAudioPlaying(),
           ...trayAndHotkeys.queryState(),
         }),
         'consent.request': (params, ctx) =>

@@ -242,15 +242,21 @@ pub(crate) async fn run_voice_loop(
                         if in_flight_tool.is_none() {
                             ctx.state.voice().update_session_state(&ctx.session_id, "speaking");
                         }
-                        if !pcm_le.is_empty() && pcm_le.len() <= MAX_PLAYBACK_PCM_BYTES {
-                            let _ = ctx.state.host().desktop_audio_call(
-                                &ctx.principal,
-                                DesktopAudioRequest::PlayPcm {
-                                    sample_rate_hz,
-                                    channels: 1,
-                                    pcm_le_base64: BASE64_STANDARD.encode(&pcm_le),
-                                },
-                            ).await;
+                        let even_len = pcm_le.len() & !1;
+                        if even_len > 0 {
+                            for chunk in pcm_le[..even_len].chunks(MAX_PLAYBACK_PCM_BYTES) {
+                                if !ctx.is_valid() {
+                                    break;
+                                }
+                                let _ = ctx.state.host().desktop_audio_call(
+                                    &ctx.principal,
+                                    DesktopAudioRequest::PlayPcm {
+                                        sample_rate_hz,
+                                        channels: 1,
+                                        pcm_le_base64: BASE64_STANDARD.encode(chunk),
+                                    },
+                                ).await;
+                            }
                         }
                     }
                     Some(Ok(RealtimeServerEvent::Interrupted)) => {
@@ -315,6 +321,10 @@ pub(crate) async fn run_voice_loop(
                         });
                     }
                     Some(Ok(RealtimeServerEvent::GoAway { reason })) => {
+                        let _ = ctx.state.host().desktop_audio_call(
+                            &ctx.principal,
+                            DesktopAudioRequest::StopPlayback,
+                        ).await;
                         if let Some(ref handle) = resumption_handle {
                             if go_away_reconnects < MAX_GO_AWAY_RECONNECTS && ctx.is_valid() {
                                 go_away_reconnects += 1;
@@ -372,10 +382,15 @@ pub(crate) async fn run_voice_loop(
     }
 
     // Abort any in-flight tool child task FIRST so Host's ConsentCancelGuard dismisses
-    // any open Approval Window before closing the audio stream and upstream WebSocket.
+    // any open Approval Window before stopping playback and closing audio/WS handles.
     if let Some(tool) = in_flight_tool.take() {
         tool.abort_handle.abort();
     }
+    let _ = ctx
+        .state
+        .host()
+        .desktop_audio_call(&ctx.principal, DesktopAudioRequest::StopPlayback)
+        .await;
     let _ = audio_stream.close().await;
     let _ = session.close().await;
     ctx.escape_guard.release().await;

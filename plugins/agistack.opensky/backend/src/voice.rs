@@ -503,10 +503,19 @@ impl LiveVoiceController {
         let _ = cmd_tx.try_send(VoiceLoopCommand::Stop);
         // `watch::Receiver::wait_for` returns immediately if the loop already completed,
         // eliminating lost-wakeup hangs; also clear active state if the loop panicked and dropped `done_tx`.
-        let finished =
-            tokio::time::timeout(VOICE_STOP_JOIN_TIMEOUT, done_rx.wait_for(|&done| done)).await;
-        if !matches!(finished, Ok(Ok(_))) {
+        let clean_finish = matches!(
+            tokio::time::timeout(VOICE_STOP_JOIN_TIMEOUT, done_rx.wait_for(|&done| done)).await,
+            Ok(Ok(_))
+        );
+        if !clean_finish {
             abort_handle.abort();
+            let _ = state
+                .host()
+                .desktop_audio_call(
+                    &PrincipalContext::local_desktop(),
+                    agistack_runtime::DesktopAudioRequest::StopPlayback,
+                )
+                .await;
             let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
             if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
                 *guard = None;

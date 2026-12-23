@@ -21,11 +21,19 @@ export const CAPTURE_DEFAULT_AUDIO_FRAME_MS = 20;
 export const CAPTURE_MIN_AUDIO_FRAME_MS = 10;
 export const CAPTURE_MAX_AUDIO_FRAME_MS = 100;
 export const CAPTURE_MAX_AUDIO_FRAME_BYTES = 64 * 1024;
+export const CAPTURE_MIN_PLAYBACK_SAMPLE_RATE_HZ = 8_000;
+export const CAPTURE_MAX_PLAYBACK_SAMPLE_RATE_HZ = 48_000;
+export const CAPTURE_MAX_PLAYBACK_FRAME_BYTES = 128 * 1024;
+export const CAPTURE_MAX_PLAYBACK_BASE64_LEN =
+  Math.ceil(CAPTURE_MAX_PLAYBACK_FRAME_BYTES / 3) * 4 + 16;
+export const CAPTURE_MAX_PLAYBACK_QUEUE_MS = 10_000;
 export const CAPTURE_RPC_METHODS = Object.freeze([
   'capture.record_start',
   'capture.record_stop',
   'capture.audio_start',
   'capture.audio_stop',
+  'capture.audio_play',
+  'capture.audio_stop_playback',
 ] as const);
 
 export const RECORDING_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -241,6 +249,28 @@ export interface AudioStopResult {
   readonly session_id: string | null;
 }
 
+export interface AudioPlayParams {
+  readonly sample_rate_hz?: unknown;
+  readonly channels?: unknown;
+  readonly pcm_base64?: unknown;
+}
+
+export interface AudioPlayResult {
+  readonly ok: true;
+  readonly accepted: boolean;
+  readonly dropped?: 'queue_full';
+  readonly sample_rate_hz: number;
+  readonly channels: 1;
+  readonly byte_length: number;
+  readonly duration_ms: number;
+  readonly queued_ms: number;
+}
+
+export interface AudioStopPlaybackResult {
+  readonly ok: true;
+  readonly stopped: boolean;
+}
+
 export type CaptureBridgeEmitter = (method: string, params: Record<string, unknown>) => void;
 
 /** Callback contract for 20ms mono PCM16 AudioWorklet frames. */
@@ -286,6 +316,46 @@ export function normalizeCaptureAudioSampleRate(rawRate: unknown): number {
     }
   }
   throw new Error('Unsupported audio sample_rate_hz (expected 16000 or 24000)');
+}
+
+export function normalizeCapturePlaybackSampleRate(rawRate: unknown): number {
+  if (typeof rawRate === 'number' && Number.isFinite(rawRate)) {
+    const rounded = Math.round(rawRate);
+    if (
+      rounded >= CAPTURE_MIN_PLAYBACK_SAMPLE_RATE_HZ &&
+      rounded <= CAPTURE_MAX_PLAYBACK_SAMPLE_RATE_HZ
+    ) {
+      return rounded;
+    }
+  }
+  throw new Error('Unsupported audio playback sample_rate_hz (expected 8000..=48000)');
+}
+
+const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+export function decodeStrictPcm16Base64(rawBase64: unknown): Uint8Array {
+  if (typeof rawBase64 !== 'string') {
+    throw new Error('Invalid pcm_base64 payload (expected base64 string)');
+  }
+  const clean = rawBase64.trim();
+  if (clean.length === 0) {
+    throw new Error('Empty pcm_base64 payload');
+  }
+  if (clean.length > CAPTURE_MAX_PLAYBACK_BASE64_LEN) {
+    throw new Error('Audio playback PCM16 chunk exceeds 128 KiB limit');
+  }
+  if (clean.length % 4 !== 0 || !STRICT_BASE64_RE.test(clean)) {
+    throw new Error('Invalid base64 encoding in pcm_base64');
+  }
+  const decoded = Buffer.from(clean, 'base64');
+  if (
+    decoded.byteLength === 0 ||
+    decoded.byteLength % 2 !== 0 ||
+    decoded.byteLength > CAPTURE_MAX_PLAYBACK_FRAME_BYTES
+  ) {
+    throw new Error('Invalid PCM16 playback byte length (must be non-empty even bytes <= 128 KiB)');
+  }
+  return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
 }
 
 export function clampCaptureAudioFrameMs(rawFrameMs: unknown): number {

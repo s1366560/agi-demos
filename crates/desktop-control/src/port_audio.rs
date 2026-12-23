@@ -66,6 +66,7 @@ pub(crate) fn compute_pcm16_rms(pcm_le: &[u8]) -> f32 {
 pub(crate) struct AudioStreamHub {
     streams: StdMutex<HashMap<String, ActiveAudioEntry>>,
     soft_muted_plugins: StdMutex<HashMap<String, bool>>,
+    pub(crate) playback_owner: StdMutex<Option<DesktopLeaseScope>>,
     pump_task: StdMutex<Option<JoinHandle<()>>>,
 }
 
@@ -93,6 +94,7 @@ impl AudioStreamHub {
         Self {
             streams: StdMutex::new(HashMap::new()),
             soft_muted_plugins: StdMutex::new(HashMap::new()),
+            playback_owner: StdMutex::new(None),
             pump_task: StdMutex::new(None),
         }
     }
@@ -284,18 +286,18 @@ impl AudioStreamHub {
         delivered
     }
 
-    /// Processes an inbound bridge notification and returns any `(session_id, scope)`
-    /// entries whose Electron microphone capture must be stopped immediately.
+    /// Processes an inbound bridge notification and returns any active mic capture
+    /// sessions and playback owner that must be stopped immediately on Electron.
     pub(crate) fn handle_bridge_notification(
         &self,
         consent: &ConsentTokenRegistry,
         notif: &SurfaceBridgeNotification,
-    ) -> Vec<(String, DesktopLeaseScope)> {
+    ) -> (Vec<(String, DesktopLeaseScope)>, Option<DesktopLeaseScope>) {
         match notif.method.as_str() {
             "capture.audio_frame" => {
                 // Fast-path drop BEFORE base64 decoding while any Approval Window is open.
                 if consent.audio_muted() {
-                    return Vec::new();
+                    return (Vec::new(), None);
                 }
                 // Fail-closed: require an explicit non-empty session_id; never broadcast to all streams.
                 let Some(session_id) = notif
@@ -305,7 +307,7 @@ impl AudioStreamHub {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 else {
-                    return Vec::new();
+                    return (Vec::new(), None);
                 };
                 let Some(sample_rate_hz) = notif
                     .params
@@ -313,17 +315,17 @@ impl AudioStreamHub {
                     .and_then(Value::as_u64)
                     .and_then(|v| u32::try_from(v).ok())
                 else {
-                    return Vec::new();
+                    return (Vec::new(), None);
                 };
                 let Some(pcm_b64) = notif.params.get("pcm_base64").and_then(Value::as_str) else {
-                    return Vec::new();
+                    return (Vec::new(), None);
                 };
                 let clean = pcm_b64.trim();
                 if clean.is_empty() || clean.len() > MAX_AUDIO_BASE64_LEN {
-                    return Vec::new();
+                    return (Vec::new(), None);
                 }
                 let Ok(pcm_le) = BASE64_STANDARD.decode(clean) else {
-                    return Vec::new();
+                    return (Vec::new(), None);
                 };
                 let _ = self.dispatch_inbound_pcm_frame(
                     consent,
@@ -331,13 +333,17 @@ impl AudioStreamHub {
                     sample_rate_hz,
                     pcm_le,
                 );
-                Vec::new()
+                (Vec::new(), None)
             }
             "capture.audio_stopped" => {
                 if let Some(sid) = notif.params.get("session_id").and_then(Value::as_str) {
                     self.remove(sid);
                 }
-                Vec::new()
+                (Vec::new(), None)
+            }
+            "capture.audio_playback_drained" => {
+                let _ = self.take_any_playback_owner();
+                (Vec::new(), None)
             }
             "epoch.bump" => {
                 let reason = notif.params.get("reason").and_then(Value::as_str);
@@ -345,12 +351,16 @@ impl AudioStreamHub {
                     reason,
                     Some("escape_hotkey" | "tray_stop" | "host_disconnect")
                 ) {
-                    let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
-                    return guard.drain().map(|(id, entry)| (id, entry.scope)).collect();
+                    let sessions = {
+                        let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.drain().map(|(id, entry)| (id, entry.scope)).collect()
+                    };
+                    let playback = self.take_any_playback_owner();
+                    return (sessions, playback);
                 }
-                Vec::new()
+                (Vec::new(), None)
             }
-            _ => Vec::new(),
+            _ => (Vec::new(), None),
         }
     }
 
@@ -371,8 +381,9 @@ impl AudioStreamHub {
             loop {
                 match rx.recv().await {
                     Ok(notif) => {
-                        let to_stop = hub.handle_bridge_notification(&consent, &notif);
-                        if !to_stop.is_empty() && bridge.is_connected() {
+                        let (to_stop, stop_playback) =
+                            hub.handle_bridge_notification(&consent, &notif);
+                        if bridge.is_connected() {
                             for (session_id, scope) in to_stop {
                                 let b = Arc::clone(&bridge);
                                 tokio::spawn(async move {
@@ -383,6 +394,20 @@ impl AudioStreamHub {
                                             json!({ "session_id": session_id }),
                                         )
                                         .await;
+                                });
+                            }
+                            if let Some(scope) = stop_playback {
+                                let b = Arc::clone(&bridge);
+                                tokio::spawn(async move {
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(2),
+                                        b.request(
+                                            "capture.audio_stop_playback",
+                                            Some(&scope),
+                                            json!({}),
+                                        ),
+                                    )
+                                    .await;
                                 });
                             }
                         }
@@ -497,6 +522,7 @@ impl DesktopControlPort {
                 "consent_muted": self.consent.audio_muted(),
                 "soft_muted": soft_muted,
                 "active_streams": self.audio.active_count(),
+                "playback_active": self.audio.is_playback_active(),
             }))),
             DesktopAudioRequest::SetMuted { muted } => {
                 self.audio.set_plugin_soft_muted(&scope.plugin_id, muted);
@@ -513,7 +539,14 @@ impl DesktopControlPort {
                     "channels": 1,
                     "sample_rates_hz": [16_000, 24_000],
                 }],
+                "output": [{
+                    "id": "default",
+                    "name": "System Default Speaker",
+                    "channels": 1,
+                    "sample_rates_hz": [8_000, 16_000, 24_000, 48_000],
+                }],
                 "active_streams": self.audio.active_count(),
+                "playback_active": self.audio.is_playback_active(),
                 "bridge_connected": self.bridge.is_connected(),
             }))),
             DesktopAudioRequest::PlayPcm {
@@ -521,23 +554,10 @@ impl DesktopControlPort {
                 channels,
                 pcm_le_base64,
             } => {
-                if channels != 1 || !(8_000..=48_000).contains(&sample_rate_hz) {
-                    return Ok(DesktopAudioResponse::err(
-                        "invalid_audio_playback_format: expected mono PCM16 at 8000..=48000 Hz",
-                    ));
-                }
-                if pcm_le_base64.trim().len() > MAX_AUDIO_BASE64_LEN * 4 {
-                    return Ok(DesktopAudioResponse::err("audio_playback_frame_too_large"));
-                }
-                Ok(DesktopAudioResponse::ok(json!({
-                    "accepted": true,
-                    "sample_rate_hz": sample_rate_hz,
-                    "channels": channels,
-                })))
+                self.execute_play_pcm(scope, sample_rate_hz, channels, pcm_le_base64)
+                    .await
             }
-            DesktopAudioRequest::StopPlayback => Ok(DesktopAudioResponse::ok(json!({
-                "stopped": true,
-            }))),
+            DesktopAudioRequest::StopPlayback => self.execute_stop_playback(scope).await,
         }
     }
 

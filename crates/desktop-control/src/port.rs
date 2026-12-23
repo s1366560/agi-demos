@@ -26,6 +26,8 @@ use crate::driver::{
 
 #[path = "port_audio.rs"]
 mod audio;
+#[path = "port_audio_playback.rs"]
+mod audio_playback;
 #[path = "port_browser.rs"]
 mod browser;
 #[path = "port_events.rs"]
@@ -324,6 +326,8 @@ impl ScopedDesktopPort for DesktopControlPort {
         }
 
         let audio_mute = self.consent.acquire_audio_mute();
+        self.stop_playback_on_bridge(self.audio.take_any_playback_owner())
+            .await;
         let mut epoch_rx = self.arbiter.subscribe_epoch();
         let epoch_before = *epoch_rx.borrow_and_update();
 
@@ -675,6 +679,8 @@ impl ScopedDesktopPort for DesktopControlPort {
         self.recordings.clear_generation(plugin_id, generation);
         let stopped_audio = self.audio.clear_generation(plugin_id, generation);
         self.stop_audio_sessions_on_bridge(stopped_audio).await;
+        let stopped_playback = self.audio.clear_playback_generation(plugin_id, generation);
+        self.stop_playback_on_bridge(stopped_playback).await;
         let _ = self.driver.release_all_modifiers().await;
         if self.bridge.is_connected() {
             if let Err(err) = self
@@ -699,6 +705,8 @@ impl ScopedDesktopPort for DesktopControlPort {
         self.recordings.clear_plugin(plugin_id);
         let stopped_audio = self.audio.clear_plugin(plugin_id);
         self.stop_audio_sessions_on_bridge(stopped_audio).await;
+        let stopped_playback = self.audio.clear_playback_plugin(plugin_id);
+        self.stop_playback_on_bridge(stopped_playback).await;
         let _ = self.driver.release_all_modifiers().await;
         if self.bridge.is_connected() {
             if let Err(err) = self
@@ -732,6 +740,10 @@ mod recording_tests;
 #[cfg(test)]
 #[path = "port_audio_tests.rs"]
 mod audio_tests;
+
+#[cfg(test)]
+#[path = "port_audio_playback_tests.rs"]
+mod audio_playback_tests;
 
 #[cfg(test)]
 #[path = "port_final_fix_tests.rs"]

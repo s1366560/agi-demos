@@ -1,19 +1,26 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { IpcSenderEventLike } from './securityGuards';
-import type { SurfaceBridgeServer, SurfaceLeaseTag } from './surfaceBridge';
+import type { SurfaceLeaseTag } from './surfaceBridge';
+import { CaptureAudioPlaybackManager } from './captureAudioPlayback';
 import { CaptureAudioStreamManager } from './captureAudioStream';
+import {
+  attachCaptureWindowToBridge,
+  createElectronCaptureWindowController as createElectronCaptureWindowControllerImpl,
+} from './captureWindowFactory';
 import { createHardenedCaptureSessionAndWindow } from './captureWindowSession';
 import {
   CAPTURE_ALLOWED_MIME_TYPE, CAPTURE_MAX_DURATION_MS, CAPTURE_MAX_ENCODED_BYTES, CAPTURE_WINDOW_URL,
   clampCaptureDurationMs, clampCaptureFps, RECORDING_ID_RE,
-  type AudioStartParams, type AudioStartResult, type AudioStopParams, type AudioStopResult,
-  type CaptureAudioFrameListener, type CaptureBridgeEmitter, type CaptureDesktopSourceLike,
-  type CaptureSessionLike, type CaptureWindowControllerDeps, type CaptureWindowLike,
+  type AudioPlayParams, type AudioPlayResult, type AudioStartParams, type AudioStartResult,
+  type AudioStopParams, type AudioStopPlaybackResult, type AudioStopResult,
+  type CaptureAudioFrameListener, type CaptureBridgeEmitter, type CaptureSessionLike,
+  type CaptureWindowControllerDeps, type CaptureWindowLike,
   type RecordStartParams, type RecordStartResult, type RecordStopResult,
 } from './captureWindowPolicy';
 
 export * from './captureWindowPolicy';
+export { attachCaptureWindowToBridge };
 
 const DEFAULT_STOP_FLUSH_TIMEOUT_MS = 5_000;
 const DEFAULT_SAFETY_GRACE_MS = 1_500;
@@ -75,6 +82,7 @@ export class CaptureWindowController {
   private readonly failedRecordings = new Map<string, FailedRecordingEntry>();
   private readonly pendingCleanups = new Set<Promise<void>>();
   private readonly audioManager: CaptureAudioStreamManager;
+  private readonly playbackManager: CaptureAudioPlaybackManager;
   private disposed = false;
 
   private readonly onChunkIpc = (event: IpcSenderEventLike, payload: unknown): void => {
@@ -101,6 +109,18 @@ export class CaptureWindowController {
     }
   };
 
+  private readonly onPlaybackDrainedIpc = (event: IpcSenderEventLike, payload: unknown): void => {
+    if (this.isTrustedCaptureSender(event)) {
+      this.playbackManager.handlePlaybackDrainedIpc(payload);
+    }
+  };
+
+  private readonly onPlaybackErrorIpc = (event: IpcSenderEventLike, payload: unknown): void => {
+    if (this.isTrustedCaptureSender(event)) {
+      this.playbackManager.handlePlaybackErrorIpc(payload);
+    }
+  };
+
   constructor(deps: CaptureWindowControllerDeps) {
     this.deps = deps;
     this.preloadPath = deps.preloadPath ?? path.join(__dirname, 'capturePreload.js');
@@ -109,25 +129,37 @@ export class CaptureWindowController {
     this.stopFlushTimeoutMs = deps.stopFlushTimeoutMs ?? DEFAULT_STOP_FLUSH_TIMEOUT_MS;
     this.safetyGraceMs = deps.safetyGraceMs ?? DEFAULT_SAFETY_GRACE_MS;
 
+    const getLiveWindow = (): CaptureWindowLike | null =>
+      this.managed && !this.managed.cleanedUp && !this.managed.win.isDestroyed()
+        ? this.managed.win
+        : null;
+    const cleanupIfIdle = async (): Promise<void> => {
+      if (
+        this.managed &&
+        !this.activeRecording &&
+        !this.startingLease &&
+        !this.audioManager.isActive() &&
+        !this.playbackManager.isActive()
+      ) {
+        await this.cleanupWindow(this.managed);
+      }
+    };
+
     this.audioManager = new CaptureAudioStreamManager({
       now: this.now,
       nextUuid: this.nextUuid,
       isDisposed: () => this.disposed,
       ensureWindow: async () => (await this.ensureCaptureWindow()).win,
-      getWindow: () =>
-        this.managed && !this.managed.cleanedUp && !this.managed.win.isDestroyed()
-          ? this.managed.win
-          : null,
-      cleanupWindowIfIdle: async () => {
-        if (
-          this.managed &&
-          !this.activeRecording &&
-          !this.startingLease &&
-          !this.audioManager.isActive()
-        ) {
-          await this.cleanupWindow(this.managed);
-        }
-      },
+      getWindow: getLiveWindow,
+      cleanupWindowIfIdle: cleanupIfIdle,
+    });
+
+    this.playbackManager = new CaptureAudioPlaybackManager({
+      now: this.now,
+      isDisposed: () => this.disposed,
+      ensureWindow: async () => (await this.ensureCaptureWindow()).win,
+      getWindow: getLiveWindow,
+      cleanupWindowIfIdle: cleanupIfIdle,
     });
 
     this.deps.ipcMain.on('capture:record-chunk', this.onChunkIpc);
@@ -135,6 +167,8 @@ export class CaptureWindowController {
     this.deps.ipcMain.on('capture:record-error', this.onErrorIpc);
     this.deps.ipcMain.on('capture:audio-frame', this.onAudioFrameIpc);
     this.deps.ipcMain.on('capture:audio-error', this.onAudioErrorIpc);
+    this.deps.ipcMain.on('capture:audio-playback-drained', this.onPlaybackDrainedIpc);
+    this.deps.ipcMain.on('capture:audio-playback-error', this.onPlaybackErrorIpc);
   }
 
   isRecording(): boolean {
@@ -145,12 +179,17 @@ export class CaptureWindowController {
     return this.audioManager.hasActiveSession();
   }
 
+  isAudioPlaying(): boolean {
+    return this.playbackManager.isPlaying();
+  }
+
   setAudioFrameListener(listener: CaptureAudioFrameListener | null): void {
     this.audioManager.setFrameListener(listener);
   }
 
   setBridgeEmitter(emitter: CaptureBridgeEmitter | null): void {
     this.audioManager.setBridgeEmitter(emitter);
+    this.playbackManager.setBridgeEmitter(emitter);
   }
 
   startAudioStream(params: AudioStartParams, lease: SurfaceLeaseTag): Promise<AudioStartResult> {
@@ -159,6 +198,14 @@ export class CaptureWindowController {
 
   stopAudioStream(params: AudioStopParams, lease: SurfaceLeaseTag): Promise<AudioStopResult> {
     return this.audioManager.stop(params, lease);
+  }
+
+  playAudioPcm(params: AudioPlayParams, lease: SurfaceLeaseTag): Promise<AudioPlayResult> {
+    return this.playbackManager.play(params, lease);
+  }
+
+  stopAudioPlayback(lease: SurfaceLeaseTag): Promise<AudioStopPlaybackResult> {
+    return this.playbackManager.stopPlayback(lease);
   }
 
   private isTrustedCaptureSender(event: IpcSenderEventLike): boolean {
@@ -218,6 +265,7 @@ export class CaptureWindowController {
     win.once('closed', () => {
       this.abortActiveRecording('Hidden capture window closed unexpectedly', true);
       this.audioManager.onWindowClosed();
+      this.playbackManager.onWindowClosed();
       void this.cleanupWindow(entry);
     });
     this.managed = entry;
@@ -455,6 +503,7 @@ export class CaptureWindowController {
 
   async releaseGeneration(pluginId: string, generation: number): Promise<void> {
     await this.audioManager.releaseGeneration(pluginId, generation);
+    await this.playbackManager.releaseGeneration(pluginId, generation);
     for (const [id, entry] of this.completedRecordings.entries()) {
       if (entry.lease.plugin_id === pluginId && entry.lease.generation === generation) {
         this.completedRecordings.delete(id);
@@ -474,16 +523,17 @@ export class CaptureWindowController {
       this.startCancelled = true;
       this.lifecycleEpoch += 1;
     }
+    const audioIdle = !this.audioManager.isActive() && !this.playbackManager.isActive();
     if (
       this.activeRecording &&
       this.activeRecording.lease.plugin_id === pluginId &&
       this.activeRecording.lease.generation === generation
     ) {
       this.abortActiveRecording('Plugin generation released during recording');
-      if (this.managed && !this.audioManager.isActive()) {
+      if (this.managed && audioIdle) {
         await this.cleanupWindow(this.managed);
       }
-    } else if (cancelledStart && this.managed && !this.audioManager.isActive()) {
+    } else if (cancelledStart && this.managed && audioIdle) {
       await this.cleanupWindow(this.managed);
     }
     await Promise.allSettled([...this.pendingCleanups]);
@@ -491,6 +541,7 @@ export class CaptureWindowController {
 
   async revokePlugin(pluginId: string): Promise<void> {
     await this.audioManager.revokePlugin(pluginId);
+    await this.playbackManager.revokePlugin(pluginId);
     for (const [id, entry] of this.completedRecordings.entries()) {
       if (entry.lease.plugin_id === pluginId) this.completedRecordings.delete(id);
     }
@@ -503,12 +554,13 @@ export class CaptureWindowController {
       this.startCancelled = true;
       this.lifecycleEpoch += 1;
     }
+    const audioIdle = !this.audioManager.isActive() && !this.playbackManager.isActive();
     if (this.activeRecording && this.activeRecording.lease.plugin_id === pluginId) {
       this.abortActiveRecording('Plugin revoked during recording');
-      if (this.managed && !this.audioManager.isActive()) {
+      if (this.managed && audioIdle) {
         await this.cleanupWindow(this.managed);
       }
-    } else if (cancelledStart && this.managed && !this.audioManager.isActive()) {
+    } else if (cancelledStart && this.managed && audioIdle) {
       await this.cleanupWindow(this.managed);
     }
     await Promise.allSettled([...this.pendingCleanups]);
@@ -520,11 +572,14 @@ export class CaptureWindowController {
     this.startCancelled = true;
     this.lifecycleEpoch += 1;
     this.audioManager.stopAllForTeardown();
+    this.playbackManager.stopAllForTeardown();
     this.deps.ipcMain.removeListener('capture:record-chunk', this.onChunkIpc);
     this.deps.ipcMain.removeListener('capture:record-ended', this.onEndedIpc);
     this.deps.ipcMain.removeListener('capture:record-error', this.onErrorIpc);
     this.deps.ipcMain.removeListener('capture:audio-frame', this.onAudioFrameIpc);
     this.deps.ipcMain.removeListener('capture:audio-error', this.onAudioErrorIpc);
+    this.deps.ipcMain.removeListener('capture:audio-playback-drained', this.onPlaybackDrainedIpc);
+    this.deps.ipcMain.removeListener('capture:audio-playback-error', this.onPlaybackErrorIpc);
   }
 
   async destroy(): Promise<void> {
@@ -534,6 +589,7 @@ export class CaptureWindowController {
     this.failedRecordings.clear();
     this.abortActiveRecording('Hidden capture window destroyed');
     this.audioManager.stopAllForTeardown();
+    this.playbackManager.stopAllForTeardown();
     if (this.managed) {
       await this.cleanupWindow(this.managed);
     }
@@ -731,59 +787,11 @@ export class CaptureWindowController {
   }
 }
 
-export function attachCaptureWindowToBridge(
-  bridge: SurfaceBridgeServer,
-  controller: CaptureWindowController,
-): () => void {
-  controller.setBridgeEmitter((method, params) => bridge.emitEvent(method, params));
-  const detachHooks = bridge.registerCaptureHooks(
-    {
-      'capture.record_start': (params, ctx) => controller.startRecording(params, ctx.lease),
-      'capture.record_stop': (params, ctx) => controller.stopRecording(params, ctx.lease),
-      'capture.audio_start': (params, ctx) => controller.startAudioStream(params, ctx.lease),
-      'capture.audio_stop': (params, ctx) => controller.stopAudioStream(params, ctx.lease),
-    },
-    {
-      releaseGeneration: (pluginId, generation) => controller.releaseGeneration(pluginId, generation),
-      revokePlugin: (pluginId) => controller.revokePlugin(pluginId),
-      onTeardown: () => controller.destroy(),
-    },
-  );
-  return () => {
-    controller.setBridgeEmitter(null);
-    detachHooks();
-  };
-}
-
 export function createElectronCaptureWindowController(
   electronMod: typeof import('electron'),
   opts?: {
     readonly onRecordingCompleted?: CaptureWindowControllerDeps['onRecordingCompleted'];
   },
 ): CaptureWindowController {
-  const { BrowserWindow, desktopCapturer, ipcMain, session } = electronMod;
-  return new CaptureWindowController({
-    ipcMain,
-    onRecordingCompleted: opts?.onRecordingCompleted,
-    createSession: (partition, options) =>
-      session.fromPartition(partition, options) as unknown as CaptureSessionLike,
-    createWindow: (spec) =>
-      new BrowserWindow({
-        width: spec.width,
-        height: spec.height,
-        show: spec.show,
-        frame: spec.frame,
-        focusable: spec.focusable,
-        skipTaskbar: spec.skipTaskbar,
-        resizable: spec.resizable,
-        autoHideMenuBar: spec.autoHideMenuBar,
-        fullscreenable: spec.fullscreenable,
-        webPreferences: {
-          ...spec.webPreferences,
-          session: spec.webPreferences.session as unknown as Electron.Session,
-        },
-      }) as unknown as CaptureWindowLike,
-    getDesktopSources: (sourceOpts) =>
-      desktopCapturer.getSources(sourceOpts) as Promise<readonly CaptureDesktopSourceLike[]>,
-  });
+  return createElectronCaptureWindowControllerImpl(CaptureWindowController, electronMod, opts);
 }
