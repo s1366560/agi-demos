@@ -164,6 +164,13 @@ fn contract_semver_matching_handles_ranges_and_prereleases() {
     assert!(!contract_version_satisfies("0.0.0-alpha", "<0.0 >=0.0.0-alpha").unwrap());
     assert!(contract_version_satisfies("0.0.0-alpha", "<0.0.0 >=0.0.0-alpha").unwrap());
     assert!(contract_version_satisfies("2.0.0-alpha", "<2-alpha").is_err());
+    assert!(contract_version_satisfies("0.0.0", "^18446744073709551615.0.0").is_err());
+    assert!(contract_version_satisfies("1.0.0", "~1.18446744073709551615.0").is_err());
+    assert!(contract_version_satisfies("0.0.0", "^0.0.18446744073709551615").is_err());
+    assert!(contract_version_satisfies("0.0.0", "<=18446744073709551615").is_err());
+    assert!(contract_version_satisfies("0.0.0", ">18446744073709551615").is_err());
+    assert!(contract_version_satisfies("0.0.0", "=18446744073709551615").is_err());
+    assert!(contract_version_satisfies("2.0.0", "^2.0.0 || invalid-range").is_err());
     assert!(contract_version_satisfies("bad", "^2.0.0").is_err());
     assert!(contract_version_satisfies("2.0.0", "invalid-range").is_err());
 }
@@ -215,6 +222,7 @@ fn compatibility_contracts_parse_validate_and_merge_cleanly() {
     for invalid in [
         json!({ "compatibility": { "service_contracts": { "bot*": "^2.0.0" } } }),
         json!({ "compatibility": { "service_contracts": { "bot": "nope" } } }),
+        json!({ "compatibility": { "service_contracts": { "bot": "^18446744073709551615.0.0" } } }),
         json!({ "compatibility": { "profiles": ["unknown"] } }),
         json!({ "compatibility": { "profiles": ["desktop", "desktop"] } }),
         json!({ "compatibility": { "required_capabilities": ["exec:*"] } }),

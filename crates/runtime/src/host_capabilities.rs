@@ -511,7 +511,13 @@ impl ParsedSemVer {
             None => (no_build, None),
         };
         let parts: Vec<&str> = core.split('.').collect();
-        if parts.is_empty() || parts.len() > 3 || (parts.len() < 3 && pre.is_some()) {
+        if parts.is_empty()
+            || parts.len() > 3
+            || (parts.len() < 3 && pre.is_some())
+            || parts
+                .iter()
+                .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+        {
             return Err(format!("invalid semver '{raw}'"));
         }
         let major = parts[0]
@@ -598,6 +604,7 @@ pub fn contract_version_satisfies(version: &str, range: &str) -> Result<bool, St
         return Ok(ver.pre.is_none());
     }
     let mut has_clause = false;
+    let mut matched_any = false;
     for or_clause in trimmed.split("||") {
         let clause = or_clause.trim();
         if clause.is_empty() {
@@ -624,48 +631,17 @@ pub fn contract_version_satisfies(version: &str, range: &str) -> Result<bool, St
             return Err(format!("empty comparator in range '{range}'"));
         }
         if all_ok && prerelease_opted_in {
-            return Ok(true);
+            matched_any = true;
         }
     }
     if !has_clause {
         return Err(format!("empty range '{range}'"));
     }
-    Ok(false)
+    Ok(matched_any)
 }
 
 fn validate_semver_range(range: &str) -> Result<(), String> {
-    // Running comparator parsing against 0.0.0 validates every clause and token.
-    let trimmed = range.trim();
-    if trimmed.is_empty() {
-        return Err("range must not be empty".into());
-    }
-    if trimmed == "*" {
-        return Ok(());
-    }
-    let probe = ParsedSemVer {
-        major: 0,
-        minor: 0,
-        patch: 0,
-        pre: None,
-    };
-    for or_clause in trimmed.split("||") {
-        let clause = or_clause.trim();
-        if clause.is_empty() {
-            return Err("empty OR clause".into());
-        }
-        let mut count = 0usize;
-        for token in clause
-            .split(|c: char| c.is_ascii_whitespace() || c == ',')
-            .filter(|t| !t.is_empty())
-        {
-            count += 1;
-            let _ = matches_comparator(&probe, token)?;
-        }
-        if count == 0 {
-            return Err("empty comparator".into());
-        }
-    }
-    Ok(())
+    contract_version_satisfies("0.0.0", range).map(|_| ())
 }
 
 fn same_core_prerelease(ver: &ParsedSemVer, base: &ParsedSemVer) -> bool {
@@ -675,27 +651,30 @@ fn same_core_prerelease(ver: &ParsedSemVer, base: &ParsedSemVer) -> bool {
         && ver.patch == base.patch
 }
 
-fn next_bound(base: &ParsedSemVer, precision: u8) -> ParsedSemVer {
-    match precision {
-        1 => ParsedSemVer {
-            major: base.major + 1,
-            minor: 0,
-            patch: 0,
-            pre: None,
-        },
-        2 => ParsedSemVer {
-            major: base.major,
-            minor: base.minor + 1,
-            patch: 0,
-            pre: None,
-        },
-        _ => ParsedSemVer {
-            major: base.major,
-            minor: base.minor,
-            patch: base.patch + 1,
-            pre: None,
-        },
-    }
+fn next_bound(base: &ParsedSemVer, precision: u8) -> Result<ParsedSemVer, String> {
+    let (major, minor, patch) = match precision {
+        1 => (
+            base.major.checked_add(1).ok_or("semver major overflow")?,
+            0,
+            0,
+        ),
+        2 => (
+            base.major,
+            base.minor.checked_add(1).ok_or("semver minor overflow")?,
+            0,
+        ),
+        _ => (
+            base.major,
+            base.minor,
+            base.patch.checked_add(1).ok_or("semver patch overflow")?,
+        ),
+    };
+    Ok(ParsedSemVer {
+        major,
+        minor,
+        patch,
+        pre: None,
+    })
 }
 
 fn below_core(ver: &ParsedSemVer, bound: &ParsedSemVer) -> bool {
@@ -713,7 +692,7 @@ fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), St
     if let Some(rest) = comp.strip_prefix("<=") {
         let (base, prec) = ParsedSemVer::parse_partial(rest)?;
         let ok = if prec < 3 {
-            below_core(ver, &next_bound(&base, prec))
+            below_core(ver, &next_bound(&base, prec)?)
         } else {
             ver <= &base
         };
@@ -722,7 +701,7 @@ fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), St
     if let Some(rest) = comp.strip_prefix('>') {
         let (base, prec) = ParsedSemVer::parse_partial(rest)?;
         let ok = if prec < 3 {
-            ver >= &next_bound(&base, prec)
+            ver >= &next_bound(&base, prec)?
         } else {
             ver > &base
         };
@@ -746,53 +725,49 @@ fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), St
         } else {
             3
         };
+        let upper = next_bound(&base, upper_prec)?;
         return Ok((
-            ver >= &base && below_core(ver, &next_bound(&base, upper_prec)),
+            ver >= &base && below_core(ver, &upper),
             same_core_prerelease(ver, &base),
         ));
     }
     if let Some(rest) = comp.strip_prefix('~') {
         let (base, prec) = ParsedSemVer::parse_partial(rest)?;
         let upper_prec = if prec == 1 { 1 } else { 2 };
+        let upper = next_bound(&base, upper_prec)?;
         return Ok((
-            ver >= &base && below_core(ver, &next_bound(&base, upper_prec)),
+            ver >= &base && below_core(ver, &upper),
             same_core_prerelease(ver, &base),
         ));
     }
     let rest = comp.strip_prefix('=').unwrap_or(comp);
     let (base, prec) = ParsedSemVer::parse_partial(rest)?;
     let ok = if prec < 3 {
-        ver >= &base && below_core(ver, &next_bound(&base, prec))
+        let upper = next_bound(&base, prec)?;
+        ver >= &base && below_core(ver, &upper)
     } else {
         ver == &base
     };
     Ok((ok, same_core_prerelease(ver, &base)))
 }
 
-fn is_valid_service_name(name: &str) -> bool {
+fn is_valid_token(name: &str, max_len: usize, allow_colon: bool) -> bool {
     let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.len() > 64 {
-        return false;
-    }
-    let first = bytes[0];
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    bytes
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(*b, b'.' | b'_' | b'-'))
+    !bytes.is_empty()
+        && bytes.len() <= max_len
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes.iter().all(|b| {
+            b.is_ascii_lowercase()
+                || b.is_ascii_digit()
+                || matches!(*b, b'.' | b'_' | b'-')
+                || (allow_colon && *b == b':')
+        })
+}
+
+fn is_valid_service_name(name: &str) -> bool {
+    is_valid_token(name, 64, false)
 }
 
 fn is_valid_capability_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.len() > 128 {
-        return false;
-    }
-    let first = bytes[0];
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    bytes.iter().all(|b| {
-        b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(*b, b':' | b'.' | b'_' | b'-')
-    })
+    is_valid_token(name, 128, true)
 }
