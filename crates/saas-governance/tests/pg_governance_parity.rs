@@ -607,6 +607,78 @@ async fn pg_role_revocation_attachment_metering_and_replay_consistency() {
         .unwrap();
     assert_eq!(next_hour_toks.used, Some(4_000));
 
+    // 8. Verify expired (unrevoked) API keys are excluded from quota counts, admission,
+    //    and PgPlatformAuthStore active_api_key_count.
+    let k_now = now_ms();
+    for (kid, exp, rev) in [
+        ("key-active-never", None, None),
+        ("key-active-future", Some(k_now + 600_000), None),
+        ("key-expired", Some(k_now - 60_000), None),
+        ("key-revoked", None, Some(k_now - 1_000)),
+    ] {
+        sqlx::query(
+            "INSERT INTO api_keys \
+             (id, tenant_id, user_id, name, key_prefix, key_hash, expires_at_ms, revoked_at_ms, created_at_ms) \
+             VALUES ($1, 'tenant-alpha', $2, $1, 'agk_', $1, $3, $4, $5)",
+        )
+        .bind(kid)
+        .bind(&u.id)
+        .bind(exp)
+        .bind(rev)
+        .bind(k_now - 120_000)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    ledger
+        .upsert_policy(
+            "tenant-alpha",
+            1,
+            "enforce",
+            TenantQuotaLimitsDto {
+                max_storage_bytes: Some(2_500),
+                max_api_keys: Some(3),
+                ..Default::default()
+            },
+            "test-super",
+        )
+        .await
+        .unwrap();
+    let alpha_keys_sum = ledger.summarize_usage("tenant-alpha").await.unwrap();
+    let alpha_keys_used = alpha_keys_sum
+        .items
+        .iter()
+        .find(|i| i.dimension == QuotaDimension::ApiKeys)
+        .unwrap()
+        .used;
+    assert_eq!(alpha_keys_used, Some(2));
+
+    let key_res = ledger
+        .reserve(ReserveQuotaInput {
+            tenant_id: "tenant-alpha".into(),
+            dimension: QuotaDimension::ApiKeys,
+            amount: 1,
+            resource_ref: "replacement-key".into(),
+            idempotency_key: "key-res-1".into(),
+            ttl_ms: 60_000,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(key_res, ReserveOutcome::Reserved(_)));
+
+    let tenant_get = auth.get_tenant("tenant-alpha").await.unwrap().unwrap();
+    assert_eq!(tenant_get.active_api_key_count, 2);
+    let tenant_list = auth.list_tenants().await.unwrap();
+    assert_eq!(
+        tenant_list
+            .iter()
+            .find(|t| t.id == "tenant-alpha")
+            .unwrap()
+            .active_api_key_count,
+        2
+    );
+
     // Clean up temporary schema.
     sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
         .execute(&pool)

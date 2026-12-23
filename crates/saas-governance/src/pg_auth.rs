@@ -299,15 +299,17 @@ impl PlatformAuthStore for PgPlatformAuthStore {
     }
 
     async fn list_tenants(&self) -> GovernanceResult<Vec<AdminTenantDto>> {
+        let now = now_ms();
         let rows = sqlx::query(
             "SELECT t.id, t.name, t.plan, t.status, t.created_at_ms, t.updated_at_ms, t.suspended_at_ms, \
                     (SELECT COUNT(*) FROM memberships m WHERE m.tenant_id = t.id) AS member_count, \
-                    (SELECT COUNT(*) FROM api_keys k WHERE k.tenant_id = t.id AND k.revoked_at_ms IS NULL) AS active_api_key_count, \
+                    (SELECT COUNT(*) FROM api_keys k WHERE k.tenant_id = t.id AND k.revoked_at_ms IS NULL AND (k.expires_at_ms IS NULL OR k.expires_at_ms > $1)) AS active_api_key_count, \
                     (SELECT COUNT(*) FROM session_headers sh WHERE sh.tenant_id = t.id) AS session_count, \
                     b.cluster_namespace, b.cluster_name, b.isolation_mode, b.status AS binding_status, b.bound_at_ms \
              FROM tenants t LEFT JOIN tenant_cluster_bindings b ON b.tenant_id = t.id \
              ORDER BY t.created_at_ms ASC",
         )
+        .bind(now)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| pg_err("list tenants", e))?;
@@ -315,16 +317,18 @@ impl PlatformAuthStore for PgPlatformAuthStore {
     }
 
     async fn get_tenant(&self, tenant_id: &str) -> GovernanceResult<Option<AdminTenantDto>> {
+        let now = now_ms();
         let row = sqlx::query(
             "SELECT t.id, t.name, t.plan, t.status, t.created_at_ms, t.updated_at_ms, t.suspended_at_ms, \
                     (SELECT COUNT(*) FROM memberships m WHERE m.tenant_id = t.id) AS member_count, \
-                    (SELECT COUNT(*) FROM api_keys k WHERE k.tenant_id = t.id AND k.revoked_at_ms IS NULL) AS active_api_key_count, \
+                    (SELECT COUNT(*) FROM api_keys k WHERE k.tenant_id = t.id AND k.revoked_at_ms IS NULL AND (k.expires_at_ms IS NULL OR k.expires_at_ms > $2)) AS active_api_key_count, \
                     (SELECT COUNT(*) FROM session_headers sh WHERE sh.tenant_id = t.id) AS session_count, \
                     b.cluster_namespace, b.cluster_name, b.isolation_mode, b.status AS binding_status, b.bound_at_ms \
              FROM tenants t LEFT JOIN tenant_cluster_bindings b ON b.tenant_id = t.id \
              WHERE t.id = $1",
         )
         .bind(tenant_id)
+        .bind(now)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| pg_err("get tenant", e))?;

@@ -68,9 +68,12 @@ impl PgQuotaLedger {
                 .await
                 .map_err(|e| pg_err("count memberships", e))?;
         let api_keys: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM api_keys WHERE tenant_id = $1 AND revoked_at_ms IS NULL",
+            "SELECT COUNT(*) FROM api_keys \
+             WHERE tenant_id = $1 AND revoked_at_ms IS NULL \
+               AND (expires_at_ms IS NULL OR expires_at_ms > $2)",
         )
         .bind(tenant_id)
+        .bind(now)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| pg_err("count api_keys", e))?;
