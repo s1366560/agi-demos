@@ -1,0 +1,365 @@
+name: Package, Sign, Verify & Upload Windows Desktop App
+description: Stages desktop resources, configures Azure Artifact Signing (OIDC or client_secret), packages with electron-builder, verifies metadata and Authenticode signatures, and uploads canonical Windows release artifacts.
+
+inputs:
+  arch:
+    description: Target Windows architecture (x64 or arm64)
+    required: true
+  channel:
+    description: Expected update channel (latest or latest-arm64)
+    required: true
+  host_bin:
+    description: Path to compiled agistack-host.exe binary
+    required: true
+  version:
+    description: Release SemVer version string
+    required: true
+  release_repo:
+    description: Target GitHub Releases repository (owner/repo)
+    required: true
+  os_signed:
+    description: Whether official OS code signing is enabled ('true' or 'false')
+    required: true
+  azure_auth_mode:
+    description: Azure authentication mode ('none', 'oidc', or 'client_secret')
+    required: false
+    default: none
+  azure_tenant_id:
+    description: Microsoft Entra ID Tenant ID
+    required: false
+    default: ""
+  azure_client_id:
+    description: Microsoft Entra ID Application (Client) ID
+    required: false
+    default: ""
+  azure_client_secret:
+    description: Optional Entra ID Client Secret (enables client_secret mode)
+    required: false
+    default: ""
+  azure_subscription_id:
+    description: Optional Azure Subscription ID for azure/login@v3
+    required: false
+    default: ""
+  azure_endpoint:
+    description: Azure Artifact Signing endpoint URI (https://<region>.codesigning.azure.net)
+    required: false
+    default: ""
+  azure_account:
+    description: Azure Artifact Signing account name
+    required: false
+    default: ""
+  azure_cert_profile:
+    description: Azure Artifact Signing certificate profile name
+    required: false
+    default: ""
+  win_publisher_name:
+    description: Expected Authenticode publisher CN/DN list (newline or pipe delimited)
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Validate Windows packaging inputs
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        CHANNEL: ${{ inputs.channel }}
+        HOST_BIN: ${{ inputs.host_bin }}
+        OS_SIGNED: ${{ inputs.os_signed }}
+        AZURE_AUTH_MODE: ${{ inputs.azure_auth_mode }}
+        AZURE_ENDPOINT: ${{ inputs.azure_endpoint }}
+        AZURE_ACCOUNT: ${{ inputs.azure_account }}
+        AZURE_CERT_PROFILE: ${{ inputs.azure_cert_profile }}
+        WIN_PUBLISHER_NAME: ${{ inputs.win_publisher_name }}
+        HAS_TENANT_ID: ${{ inputs.azure_tenant_id != '' }}
+        HAS_CLIENT_ID: ${{ inputs.azure_client_id != '' }}
+        HAS_CLIENT_SECRET: ${{ inputs.azure_client_secret != '' }}
+      run: |
+        set -euo pipefail
+        if [[ "$ARCH" != "x64" && "$ARCH" != "arm64" ]]; then
+          echo "ERROR: Invalid Windows arch '$ARCH'; expected 'x64' or 'arm64'." >&2
+          exit 1
+        fi
+        if [[ "$CHANNEL" != "latest" && "$CHANNEL" != "latest-arm64" ]]; then
+          echo "ERROR: Invalid Windows channel '$CHANNEL'; expected 'latest' or 'latest-arm64'." >&2
+          exit 1
+        fi
+        if [[ "$OS_SIGNED" != "true" && "$OS_SIGNED" != "false" ]]; then
+          echo "ERROR: Invalid os_signed '$OS_SIGNED'; expected 'true' or 'false'." >&2
+          exit 1
+        fi
+        if [[ ! -f "$HOST_BIN" ]]; then
+          echo "ERROR: Missing compiled host binary: $HOST_BIN" >&2
+          exit 1
+        fi
+        if [[ "$OS_SIGNED" == "true" ]]; then
+          if [[ "$AZURE_AUTH_MODE" != "oidc" && "$AZURE_AUTH_MODE" != "client_secret" ]]; then
+            echo "ERROR: Invalid azure_auth_mode '$AZURE_AUTH_MODE' when os_signed=true." >&2
+            exit 1
+          fi
+          if [[ "$HAS_TENANT_ID" != "true" || "$HAS_CLIENT_ID" != "true" ]]; then
+            echo "ERROR: AZURE_TENANT_ID and AZURE_CLIENT_ID are required when os_signed=true." >&2
+            exit 1
+          fi
+          if [[ "$AZURE_AUTH_MODE" == "client_secret" && "$HAS_CLIENT_SECRET" != "true" ]]; then
+            echo "ERROR: AZURE_CLIENT_SECRET is required when azure_auth_mode=client_secret." >&2
+            exit 1
+          fi
+          if [[ -z "${AZURE_ENDPOINT:-}" || -z "${AZURE_ACCOUNT:-}" || -z "${AZURE_CERT_PROFILE:-}" || -z "${WIN_PUBLISHER_NAME:-}" ]]; then
+            echo "ERROR: AZURE_ARTIFACT_SIGNING_ENDPOINT, AZURE_ARTIFACT_SIGNING_ACCOUNT, AZURE_ARTIFACT_SIGNING_CERT_PROFILE, and DESKTOP_WINDOWS_PUBLISHER_NAME are required when os_signed=true." >&2
+            exit 1
+          fi
+        fi
+
+    - name: Install JS workspace dependencies (including Electron)
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
+    - name: Stage desktop resources and builder override
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        HOST_BIN: ${{ inputs.host_bin }}
+        RELEASE_REPO: ${{ inputs.release_repo }}
+        OS_SIGNED: ${{ inputs.os_signed }}
+        WIN_PUBLISHER_NAME: ${{ inputs.win_publisher_name }}
+      run: |
+        set -euo pipefail
+        stage_args=(
+          stage
+          --desktop-dir apps/desktop
+          --host-bin "$HOST_BIN"
+          --web-dist apps/web/dist
+          --release-repo "$RELEASE_REPO"
+          --platform win32
+          --arch "$ARCH"
+          --os-signed "$OS_SIGNED"
+        )
+        if [[ "$OS_SIGNED" == "true" ]]; then
+          stage_args+=("--win-publisher=$WIN_PUBLISHER_NAME")
+        fi
+        node scripts/desktop-stage-resources.mjs "${stage_args[@]}"
+
+    - name: Setup .NET 10 runtime for Azure Artifact Signing Dlib
+      if: inputs.os_signed == 'true'
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: "10.0.x"
+
+    - name: Download and verify Microsoft.ArtifactSigning.Client NuGet package
+      id: azure_client_spec
+      if: inputs.os_signed == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        SPEC_JSON="$(node scripts/desktop-win-azure-sign.mjs print-client-spec)"
+        NUPKG_URL="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).nupkgUrl)' "$SPEC_JSON")"
+        DLIB_REL="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).dlibRelativePath)' "$SPEC_JSON")"
+        NUPKG_PATH="$RUNNER_TEMP/mas-client.nupkg"
+        EXTRACT_DIR="$RUNNER_TEMP/artifact-signing-client"
+
+        rm -rf "$EXTRACT_DIR" "$NUPKG_PATH"
+        curl --fail --show-error --location --retry 3 --retry-delay 5 --output "$NUPKG_PATH" "$NUPKG_URL"
+        node scripts/desktop-win-azure-sign.mjs verify-nupkg --file "$NUPKG_PATH"
+
+        echo "dlib_rel=$DLIB_REL" >> "$GITHUB_OUTPUT"
+
+    - name: Extract Microsoft.ArtifactSigning.Client and verify x64 Dlib
+      if: inputs.os_signed == 'true'
+      shell: pwsh
+      env:
+        DLIB_REL: ${{ steps.azure_client_spec.outputs.dlib_rel }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $nupkgPath = Join-Path $env:RUNNER_TEMP 'mas-client.nupkg'
+        $extractDir = Join-Path $env:RUNNER_TEMP 'artifact-signing-client'
+        if (Test-Path -LiteralPath $extractDir) {
+          Remove-Item -LiteralPath $extractDir -Recurse -Force
+        }
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($nupkgPath, $extractDir)
+        $dlibPath = Join-Path $extractDir ($env:DLIB_REL -replace '/', '\')
+        if (-not (Test-Path -LiteralPath $dlibPath -PathType Leaf)) {
+          throw "Missing Azure Artifact Signing Dlib after extraction: $dlibPath"
+        }
+        Write-Host "Verified Azure Artifact Signing Dlib: $dlibPath"
+
+    - name: Authenticate to Azure via OIDC (with subscription ID)
+      if: inputs.os_signed == 'true' && inputs.azure_auth_mode == 'oidc' && inputs.azure_subscription_id != ''
+      uses: azure/login@v3
+      with:
+        client-id: ${{ inputs.azure_client_id }}
+        tenant-id: ${{ inputs.azure_tenant_id }}
+        subscription-id: ${{ inputs.azure_subscription_id }}
+        allow-no-subscriptions: true
+
+    - name: Authenticate to Azure via OIDC (no subscription ID)
+      if: inputs.os_signed == 'true' && inputs.azure_auth_mode == 'oidc' && inputs.azure_subscription_id == ''
+      uses: azure/login@v3
+      with:
+        client-id: ${{ inputs.azure_client_id }}
+        tenant-id: ${{ inputs.azure_tenant_id }}
+        allow-no-subscriptions: true
+
+    - name: Write Azure Artifact Signing metadata.json
+      if: inputs.os_signed == 'true'
+      shell: bash
+      env:
+        AZURE_ENDPOINT: ${{ inputs.azure_endpoint }}
+        AZURE_ACCOUNT: ${{ inputs.azure_account }}
+        AZURE_CERT_PROFILE: ${{ inputs.azure_cert_profile }}
+        AZURE_AUTH_MODE: ${{ inputs.azure_auth_mode }}
+      run: |
+        set -euo pipefail
+        node scripts/desktop-win-azure-sign.mjs write-metadata \
+          --out "$RUNNER_TEMP/azure-signing-metadata.json" \
+          --endpoint "$AZURE_ENDPOINT" \
+          --account "$AZURE_ACCOUNT" \
+          --cert-profile "$AZURE_CERT_PROFILE" \
+          --auth-mode "$AZURE_AUTH_MODE"
+
+    - name: Build and package Electron desktop app for Windows
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        OS_SIGNED: ${{ inputs.os_signed }}
+        AZURE_AUTH_MODE: ${{ inputs.azure_auth_mode }}
+        DLIB_REL: ${{ steps.azure_client_spec.outputs.dlib_rel }}
+        INPUT_AZURE_TENANT_ID: ${{ inputs.azure_auth_mode == 'client_secret' && inputs.azure_tenant_id || '' }}
+        INPUT_AZURE_CLIENT_ID: ${{ inputs.azure_auth_mode == 'client_secret' && inputs.azure_client_id || '' }}
+        INPUT_AZURE_CLIENT_SECRET: ${{ inputs.azure_auth_mode == 'client_secret' && inputs.azure_client_secret || '' }}
+      run: |
+        set -euo pipefail
+        unset CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK WIN_CSC_KEY_PASSWORD
+        unset AGISTACK_AZURE_DLIB_PATH AGISTACK_AZURE_METADATA_PATH
+        unset AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET
+
+        pnpm --filter @agistack/desktop build
+
+        if [[ "$OS_SIGNED" != "true" ]]; then
+          export CSC_IDENTITY_AUTO_DISCOVERY=false
+        elif [[ "$AZURE_AUTH_MODE" == "oidc" ]]; then
+          unset AZURE_CLIENT_SECRET
+          export AGISTACK_AZURE_DLIB_PATH="$(cygpath -w "$RUNNER_TEMP/artifact-signing-client/$DLIB_REL")"
+          export AGISTACK_AZURE_METADATA_PATH="$(cygpath -w "$RUNNER_TEMP/azure-signing-metadata.json")"
+        elif [[ "$AZURE_AUTH_MODE" == "client_secret" ]]; then
+          export AZURE_TENANT_ID="$INPUT_AZURE_TENANT_ID"
+          export AZURE_CLIENT_ID="$INPUT_AZURE_CLIENT_ID"
+          export AZURE_CLIENT_SECRET="$INPUT_AZURE_CLIENT_SECRET"
+          export AGISTACK_AZURE_DLIB_PATH="$(cygpath -w "$RUNNER_TEMP/artifact-signing-client/$DLIB_REL")"
+          export AGISTACK_AZURE_METADATA_PATH="$(cygpath -w "$RUNNER_TEMP/azure-signing-metadata.json")"
+        else
+          echo "ERROR: Invalid azure_auth_mode '$AZURE_AUTH_MODE' when os_signed=true." >&2
+          exit 1
+        fi
+        unset INPUT_AZURE_TENANT_ID INPUT_AZURE_CLIENT_ID INPUT_AZURE_CLIENT_SECRET
+
+        # Pass ONLY --config staged/builder-override.json (it extends ./electron-builder.yml and replaces array publish).
+        pnpm --filter @agistack/desktop exec electron-builder \
+          --win "--$ARCH" \
+          --config staged/builder-override.json \
+          --publish never
+
+    - name: Verify packaged app-update.yml and build-meta.json
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        CHANNEL: ${{ inputs.channel }}
+        RELEASE_REPO: ${{ inputs.release_repo }}
+        OS_SIGNED: ${{ inputs.os_signed }}
+        WIN_PUBLISHER_NAME: ${{ inputs.win_publisher_name }}
+      run: |
+        set -euo pipefail
+        if [[ "$ARCH" == "arm64" ]]; then
+          RESOURCES_DIR="apps/desktop/release/win-arm64-unpacked/resources"
+        else
+          RESOURCES_DIR="apps/desktop/release/win-unpacked/resources"
+        fi
+        verify_pkg_args=(
+          verify-packaged
+          --resources-dir "$RESOURCES_DIR"
+          --release-repo "$RELEASE_REPO"
+          --channel "$CHANNEL"
+          --os-signed "$OS_SIGNED"
+          --platform win32
+        )
+        if [[ "$OS_SIGNED" == "true" ]]; then
+          verify_pkg_args+=("--win-publisher=$WIN_PUBLISHER_NAME")
+        fi
+        node scripts/desktop-stage-resources.mjs "${verify_pkg_args[@]}"
+
+    - name: Verify OS artifact code signature and security policy
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ inputs.version }}
+        OS_SIGNED: ${{ inputs.os_signed }}
+        WIN_PUBLISHER_NAME: ${{ inputs.win_publisher_name }}
+      run: |
+        set -euo pipefail
+        if [[ "$ARCH" == "arm64" ]]; then
+          RESOURCES_DIR="apps/desktop/release/win-arm64-unpacked/resources"
+        else
+          RESOURCES_DIR="apps/desktop/release/win-unpacked/resources"
+        fi
+        APP_DIR="$(dirname "$RESOURCES_DIR")"
+        verify_args=(
+          verify
+          --platform win32
+          --arch "$ARCH"
+          --os-signed "$OS_SIGNED"
+          --require-os-trust "$OS_SIGNED"
+          --summary-file "$GITHUB_STEP_SUMMARY"
+          --exe-path "$APP_DIR/AGI Stack.exe"
+          --host-path "$RESOURCES_DIR/agistack-host.exe"
+          --elevate-path "$RESOURCES_DIR/elevate.exe"
+          --installer-path "apps/desktop/release/AGI-Stack-Setup-${VERSION}-${ARCH}.exe"
+        )
+        if [[ "$OS_SIGNED" == "true" ]]; then
+          verify_args+=("--win-publisher=$WIN_PUBLISHER_NAME")
+        fi
+        node scripts/desktop-verify-os-signature.mjs "${verify_args[@]}"
+
+    - name: Collect canonical Windows release artifacts for upload
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        OUT_DIR="$RUNNER_TEMP/pkg-upload"
+        rm -rf "$OUT_DIR"
+        mkdir -p "$OUT_DIR"
+
+        cp "apps/desktop/release/AGI-Stack-Setup-${VERSION}-${ARCH}.exe" "$OUT_DIR/"
+        cp "apps/desktop/release/AGI-Stack-Setup-${VERSION}-${ARCH}.exe.blockmap" "$OUT_DIR/"
+        if [[ "$ARCH" == "arm64" ]]; then
+          cp "apps/desktop/release/latest-arm64.yml" "$OUT_DIR/"
+        else
+          cp "apps/desktop/release/latest.yml" "$OUT_DIR/"
+        fi
+        ls -la "$OUT_DIR"
+
+    - name: Upload packaged Windows desktop artifacts
+      uses: actions/upload-artifact@v7
+      with:
+        name: desktop-pkg-win32-${{ inputs.arch }}
+        path: ${{ runner.temp }}/pkg-upload
+        if-no-files-found: error
+        retention-days: 3
+
+    - name: Clean up temporary Azure Artifact Signing files and session
+      if: always()
+      shell: bash
+      env:
+        OS_SIGNED: ${{ inputs.os_signed }}
+        AZURE_AUTH_MODE: ${{ inputs.azure_auth_mode }}
+      run: |
+        rm -f "$RUNNER_TEMP/azure-signing-metadata.json" "$RUNNER_TEMP/mas-client.nupkg"
+        rm -rf "$RUNNER_TEMP/artifact-signing-client"
+        if [[ "$OS_SIGNED" == "true" && "$AZURE_AUTH_MODE" == "oidc" ]]; then
+          if command -v az >/dev/null 2>&1; then
+            az logout || true
+          fi
+        fi
