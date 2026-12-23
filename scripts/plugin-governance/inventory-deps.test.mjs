@@ -86,11 +86,13 @@ test('resolvePluginGraph matches exact real-repo wasm32 and native MCP workspace
     ],
   );
 
-  // Unrelated crates and test-only files must have zero plugin blast radius
+  // Unrelated crates and test-only files (including Rust #[cfg(test)] tests.rs / *_tests.rs modules) must have zero plugin blast radius
   assert.equal(affectedPluginsForFiles(graph, ['apps/operator/src/main.rs']).size, 0);
   assert.equal(affectedPluginsForFiles(graph, ['crates/storage-pg/src/lib.rs']).size, 0);
   assert.equal(affectedPluginsForFiles(graph, ['plugins/agistack.agent-runtime/tests/e2e.mjs']).size, 0);
   assert.equal(affectedPluginsForFiles(graph, ['plugins/agistack.agent-runtime/ui/src/App.test.tsx']).size, 0);
+  assert.equal(affectedPluginsForFiles(graph, ['crates/plugin-sdk/src/guest/tests.rs']).size, 0);
+  assert.equal(affectedPluginsForFiles(graph, ['crates/plugin-abi/src/manifest_tests.rs']).size, 0);
 
   // Path-only Cargo.lock change conservatively flags plugins with Cargo lock subgraphs
   const lockImpact = affectedPluginsForFiles(graph, ['Cargo.lock']);
@@ -197,8 +199,10 @@ test('input_digest ignores non-packaged tests and unrelated Cargo.lock entries, 
 
   const digest0 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha').inputDigest;
 
-  // Edit test file + unrelated Cargo.lock package: inputDigest MUST stay identical!
+  // Edit test files (JS + Rust #[cfg(test)] tests.rs / *_tests.rs) + unrelated Cargo.lock package: inputDigest MUST stay identical!
   write('plugins/agistack.alpha/tests/smoke.mjs', '// test v2\n');
+  write('crates/plugin-sdk/src/guest/tests.rs', '#[test] fn t() {}\n');
+  write('crates/plugin-sdk/src/sdk_tests.rs', '#[test] fn t2() {}\n');
   write('Cargo.lock', lockBase('1.0.1', '1.0.200'));
   const digest1 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha').inputDigest;
   assert.equal(digest1, digest0);

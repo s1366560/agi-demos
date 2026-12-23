@@ -69,7 +69,8 @@ function sha256File(absPath) {
 function isTestOnlyFile(relPosix) {
   const base = path.posix.basename(relPosix);
   return /(?:^|\/)(?:tests|__tests__)\//.test(relPosix)
-    || /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/.test(base);
+    || /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/.test(base)
+    || /^(?:tests|.+_tests?)\.rs$/.test(base);
 }
 
 function hasExcludedAssetSegment(relPosix) {
