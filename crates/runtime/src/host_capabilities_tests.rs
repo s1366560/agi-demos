@@ -155,6 +155,15 @@ fn contract_semver_matching_handles_ranges_and_prereleases() {
     assert!(!contract_version_satisfies("2.0.0-alpha", "^1.0.0 >=2.0.0-alpha").unwrap());
     assert!(!contract_version_satisfies("2.2.0-alpha", "<=2.1 >=2.2.0-alpha").unwrap());
     assert!(!contract_version_satisfies("2.2.0-alpha", "~2.1 >=2.2.0-alpha").unwrap());
+    assert!(!contract_version_satisfies("2.0.0-alpha", "<2 >=2.0.0-alpha").unwrap());
+    assert!(!contract_version_satisfies("2.0.0-alpha", "<2.0 >=2.0.0-alpha").unwrap());
+    assert!(!contract_version_satisfies("2.1.0-alpha", "<2.1 >=2.1.0-alpha").unwrap());
+    assert!(contract_version_satisfies("1.9.9-alpha", "<2 >=1.9.9-alpha").unwrap());
+    assert!(contract_version_satisfies("2.0.0-alpha", "<2.0.0 >=2.0.0-alpha").unwrap());
+    assert!(!contract_version_satisfies("0.0.0-alpha", "<0 >=0.0.0-alpha").unwrap());
+    assert!(!contract_version_satisfies("0.0.0-alpha", "<0.0 >=0.0.0-alpha").unwrap());
+    assert!(contract_version_satisfies("0.0.0-alpha", "<0.0.0 >=0.0.0-alpha").unwrap());
+    assert!(contract_version_satisfies("2.0.0-alpha", "<2-alpha").is_err());
     assert!(contract_version_satisfies("bad", "^2.0.0").is_err());
     assert!(contract_version_satisfies("2.0.0", "invalid-range").is_err());
 }

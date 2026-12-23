@@ -511,7 +511,7 @@ impl ParsedSemVer {
             None => (no_build, None),
         };
         let parts: Vec<&str> = core.split('.').collect();
-        if parts.is_empty() || parts.len() > 3 {
+        if parts.is_empty() || parts.len() > 3 || (parts.len() < 3 && pre.is_some()) {
             return Err(format!("invalid semver '{raw}'"));
         }
         let major = parts[0]
@@ -698,9 +698,8 @@ fn next_bound(base: &ParsedSemVer, precision: u8) -> ParsedSemVer {
     }
 }
 
-fn below_next_bound(ver: &ParsedSemVer, base: &ParsedSemVer, precision: u8) -> bool {
-    let nb = next_bound(base, precision);
-    (ver.major, ver.minor, ver.patch) < (nb.major, nb.minor, nb.patch)
+fn below_core(ver: &ParsedSemVer, bound: &ParsedSemVer) -> bool {
+    (ver.major, ver.minor, ver.patch) < (bound.major, bound.minor, bound.patch)
 }
 
 fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), String> {
@@ -714,7 +713,7 @@ fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), St
     if let Some(rest) = comp.strip_prefix("<=") {
         let (base, prec) = ParsedSemVer::parse_partial(rest)?;
         let ok = if prec < 3 {
-            below_next_bound(ver, &base, prec)
+            below_core(ver, &next_bound(&base, prec))
         } else {
             ver <= &base
         };
@@ -730,8 +729,13 @@ fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), St
         return Ok((ok, same_core_prerelease(ver, &base)));
     }
     if let Some(rest) = comp.strip_prefix('<') {
-        let (base, _) = ParsedSemVer::parse_partial(rest)?;
-        return Ok((ver < &base, same_core_prerelease(ver, &base)));
+        let (base, prec) = ParsedSemVer::parse_partial(rest)?;
+        let ok = if prec < 3 {
+            below_core(ver, &base)
+        } else {
+            ver < &base
+        };
+        return Ok((ok, same_core_prerelease(ver, &base)));
     }
     if let Some(rest) = comp.strip_prefix('^') {
         let (base, prec) = ParsedSemVer::parse_partial(rest)?;
@@ -743,7 +747,7 @@ fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), St
             3
         };
         return Ok((
-            ver >= &base && below_next_bound(ver, &base, upper_prec),
+            ver >= &base && below_core(ver, &next_bound(&base, upper_prec)),
             same_core_prerelease(ver, &base),
         ));
     }
@@ -751,14 +755,14 @@ fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), St
         let (base, prec) = ParsedSemVer::parse_partial(rest)?;
         let upper_prec = if prec == 1 { 1 } else { 2 };
         return Ok((
-            ver >= &base && below_next_bound(ver, &base, upper_prec),
+            ver >= &base && below_core(ver, &next_bound(&base, upper_prec)),
             same_core_prerelease(ver, &base),
         ));
     }
     let rest = comp.strip_prefix('=').unwrap_or(comp);
     let (base, prec) = ParsedSemVer::parse_partial(rest)?;
     let ok = if prec < 3 {
-        ver >= &base && below_next_bound(ver, &base, prec)
+        ver >= &base && below_core(ver, &next_bound(&base, prec))
     } else {
         ver == &base
     };
