@@ -24,6 +24,10 @@ use agistack_core::ports::{CoreError, CoreResult};
 use crate::host_bridge::{link_imports, HostBridge, HostCommand, PtcStoreState, SettledTool};
 
 mod warm;
+mod worker_engine;
+
+pub(crate) use worker_engine::worker_engine;
+pub use worker_engine::{init_request_worker, init_worker, restrict_worker_umask};
 
 const QUICKJS_PTC_WASM: &[u8] = include_bytes!("../assets/quickjs-ng-ptc.wasm");
 pub(crate) const EPOCH_TICK_MS: u64 = 5;
@@ -78,44 +82,60 @@ impl Drop for ActiveEpochGuard {
     }
 }
 
+/// Match process-wide trap handler configuration across every Wasmtime engine.
+/// On macOS, mixing Mach ports and POSIX signal handlers inside one process
+/// panics inside Wasmtime's global trap-handler validation.
+pub(crate) fn base_config() -> Config {
+    let mut config = Config::new();
+    if cfg!(target_os = "macos") {
+        config.macos_use_mach_ports(false);
+    }
+    config
+}
+
 /// A compiled guest can reuse the interrupt clock without loading QuickJS.
 pub(crate) fn shared_engine() -> Result<&'static Engine, String> {
     static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
-    let entry = ENGINE.get_or_init(|| {
-        let mut config = Config::new();
-        #[cfg(target_os = "macos")]
+    let entry = ENGINE.get_or_init(|| engine_with_ticker(base_config()));
+    entry.as_ref().map_err(Clone::clone)
+}
+
+// All engines share the same guard and wake signal. Each engine has its own
+// epoch counter, so each one needs a ticker, even in mixed-engine tests.
+fn engine_with_ticker(mut config: Config) -> Result<Engine, String> {
+    if cfg!(target_os = "macos") {
         config.macos_use_mach_ports(false);
-        #[cfg(debug_assertions)]
+    }
+    if cfg!(debug_assertions) {
         config.cranelift_opt_level(wasmtime::OptLevel::None);
-        config.consume_fuel(true);
-        config.epoch_interruption(true);
-        let engine = Engine::new(&config).map_err(|e| format!("wasmtime ptc engine: {e:#}"))?;
-        let ticker_engine = engine.clone();
-        std::thread::Builder::new()
-            .name("agistack-ptc-epoch".into())
-            .spawn(move || {
-                let ctrl = epoch_ticker_control();
-                loop {
-                    {
-                        let mut guard = match ctrl.active_stores.lock() {
+    }
+    config.consume_fuel(true);
+    config.epoch_interruption(true);
+    let engine = Engine::new(&config).map_err(|e| format!("wasmtime ptc engine: {e:#}"))?;
+    let ticker_engine = engine.clone();
+    std::thread::Builder::new()
+        .name("agistack-ptc-epoch".into())
+        .spawn(move || {
+            let ctrl = epoch_ticker_control();
+            loop {
+                {
+                    let mut guard = match ctrl.active_stores.lock() {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    while *guard == 0 {
+                        guard = match ctrl.wake.wait(guard) {
                             Ok(g) => g,
                             Err(poisoned) => poisoned.into_inner(),
                         };
-                        while *guard == 0 {
-                            guard = match ctrl.wake.wait(guard) {
-                                Ok(g) => g,
-                                Err(poisoned) => poisoned.into_inner(),
-                            };
-                        }
                     }
-                    std::thread::sleep(Duration::from_millis(EPOCH_TICK_MS));
-                    ticker_engine.increment_epoch();
                 }
-            })
-            .map_err(|e| format!("ptc epoch ticker spawn: {e}"))?;
-        Ok(engine)
-    });
-    entry.as_ref().map_err(Clone::clone)
+                std::thread::sleep(Duration::from_millis(EPOCH_TICK_MS));
+                ticker_engine.increment_epoch();
+            }
+        })
+        .map_err(|e| format!("ptc epoch ticker spawn: {e}"))?;
+    Ok(engine)
 }
 
 fn shared_quickjs() -> CoreResult<&'static SharedQuickJsModule> {
@@ -602,6 +622,11 @@ impl agistack_runtime::WasmJsExecutorPort for WasmtimePtcRuntime {
         bytes: &[u8],
         expected: agistack_runtime::PluginManifestV2,
     ) -> agistack_runtime::RuntimeResult<Arc<dyn agistack_runtime::ZeroPrivilegePlugin>> {
+        if expected.runtime.is_process() {
+            return Err(agistack_runtime::RuntimeError::Other(
+                "process plugin requires the dedicated plugin host".into(),
+            ));
+        }
         let module = crate::WasmModuleHost::compile(bytes, expected).map_err(|e| {
             agistack_runtime::RuntimeError::Other(format!("invalid wasm module: {e}"))
         })?;

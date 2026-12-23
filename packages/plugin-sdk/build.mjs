@@ -66,9 +66,12 @@ function compare(group, declared, callbacks) {
 
 export function checkSignatures(source, manifest) {
   const { runtime, permissions, routes = [], events = {} } = manifest;
-  if (!['2.0', '2.1'].includes(manifest.schema_version) || runtime?.kind !== 'wasm_js'
+  if (!['2.0', '2.1', '2.2'].includes(manifest.schema_version) || runtime?.kind !== 'wasm_js'
     || ![manifest.id, manifest.name, manifest.version].every((v) => typeof v === 'string' && v.trim())) {
     throw new Error('Expected a Schema v2 wasm_js manifest with id, name and version');
+  }
+  if ('execution' in runtime || 'activation' in runtime) {
+    throw new Error('Process activation requires a wasm_module backend');
   }
   if (typeof runtime.entry !== 'string'
     || !/^(?:[\w-]+\/)*[\w.-]+\.m?js$/.test(runtime.entry) || runtime.entry.includes('..')) {

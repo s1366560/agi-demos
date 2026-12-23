@@ -61,6 +61,20 @@ impl GuestHostApi {
             .map_err(|e| PluginError::new("event_request_bound", e.to_string()))
     }
 
+    /// Resolve a declared capability in this execution and return its provider's
+    /// host-stamped activation ID alongside the reply.
+    pub async fn events_request_capability_bound(
+        &self,
+        capability: &str,
+        topic: &str,
+        payload: Value,
+    ) -> Result<(String, Value), PluginError> {
+        self.scoped
+            .events_request_capability_bound(self.require_principal()?, capability, topic, payload)
+            .await
+            .map_err(|e| PluginError::new("event_request_capability_bound", e.to_string()))
+    }
+
     pub async fn events_request_to(
         &self,
         target_plugin_id: &str,

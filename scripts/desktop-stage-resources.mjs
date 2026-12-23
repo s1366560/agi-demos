@@ -149,7 +149,8 @@ export function buildElectronBuilderOverride({
     } else {
       // Explicitly opt into ad-hoc signing when Apple Developer ID credentials are absent
       // so AGI Stack.app seals top-level Contents/_CodeSignature/CodeResources and nested
-      // binaries (including Contents/Resources/agistack-host) instead of skipping codesign.
+      // binaries (including Contents/Resources/agistack-host and Contents/Resources/agistack-plugin-host)
+      // instead of skipping codesign.
       // build-meta.json still records osSigned: false (Gatekeeper/notarization remain blocked
       // until official Apple Developer ID + notarization credentials are configured).
       override.mac = {
@@ -184,6 +185,7 @@ export function buildElectronBuilderOverride({
 export function stageDesktopResources({
   desktopDir,
   hostBin,
+  pluginHostBin,
   webDist,
   releaseRepo,
   platform,
@@ -202,14 +204,25 @@ export function stageDesktopResources({
   if (!hostBin || !fs.existsSync(hostBin) || !fs.statSync(hostBin).isFile()) {
     throw new Error(`Host binary not found: ${hostBin}`);
   }
+  if (!pluginHostBin || !fs.existsSync(pluginHostBin) || !fs.statSync(pluginHostBin).isFile()) {
+    throw new Error(`Plugin host binary not found: ${pluginHostBin}`);
+  }
   if (!webDist || !fs.existsSync(webDist) || !fs.statSync(webDist).isDirectory()) {
     throw new Error(`Web dist directory not found: ${webDist}`);
   }
   if (fs.readdirSync(webDist).length === 0) throw new Error(`Web dist directory is empty: ${webDist}`);
 
   let glibcMaxVersion = null;
+  let pluginHostGlibcMaxVersion = null;
   if (platform === 'linux' && !skipGlibcCheck) {
     glibcMaxVersion = assertLinuxGlibcFloor(hostBin, maxGlibc, readSymbolsFn).maxVersion;
+    pluginHostGlibcMaxVersion = assertLinuxGlibcFloor(pluginHostBin, maxGlibc, readSymbolsFn).maxVersion;
+    if (
+      pluginHostGlibcMaxVersion !== null &&
+      (glibcMaxVersion === null || compareVersionTuples(pluginHostGlibcMaxVersion, glibcMaxVersion) > 0)
+    ) {
+      glibcMaxVersion = pluginHostGlibcMaxVersion;
+    }
   }
 
   const stagedDir = path.join(path.resolve(desktopDir), 'staged');
@@ -218,13 +231,17 @@ export function stageDesktopResources({
   const webDistPath = path.join(stagedDir, 'web-dist');
   fs.mkdirSync(stagedBinDir, { recursive: true });
 
-  const binName = platform === 'win32' ? 'agistack-host.exe' : 'agistack-host';
-  const hostBinPath = path.join(stagedBinDir, binName);
-  fs.copyFileSync(hostBin, hostBinPath);
-  if (process.platform !== 'win32' && platform !== 'win32') {
-    const srcMode = fs.statSync(hostBin).mode & 0o777;
-    fs.chmodSync(hostBinPath, srcMode & 0o111 ? srcMode : srcMode | 0o755);
-  }
+  const stageBinary = (srcPath, unixName, winName) => {
+    const destPath = path.join(stagedBinDir, platform === 'win32' ? winName : unixName);
+    fs.copyFileSync(srcPath, destPath);
+    if (process.platform !== 'win32' && platform !== 'win32') {
+      const srcMode = fs.statSync(srcPath).mode & 0o777;
+      fs.chmodSync(destPath, srcMode & 0o111 ? srcMode : srcMode | 0o755);
+    }
+    return destPath;
+  };
+  const hostBinPath = stageBinary(hostBin, 'agistack-host', 'agistack-host.exe');
+  const pluginHostBinPath = stageBinary(pluginHostBin, 'agistack-plugin-host', 'agistack-plugin-host.exe');
   fs.cpSync(webDist, webDistPath, { recursive: true });
 
   const channel = platform === 'win32' && arch === 'arm64' ? 'latest-arm64' : 'latest';
@@ -239,8 +256,8 @@ export function stageDesktopResources({
   fs.writeFileSync(builderOverridePath, `${JSON.stringify(builderOverride, null, 2)}\n`, 'utf8');
 
   return {
-    stagedDir, hostBinPath, webDistPath, buildMetaPath, builderOverridePath,
-    buildMeta, builderOverride, glibcMaxVersion,
+    stagedDir, hostBinPath, pluginHostBinPath, webDistPath, buildMetaPath, builderOverridePath,
+    buildMeta, builderOverride, glibcMaxVersion, pluginHostGlibcMaxVersion,
   };
 }
 
@@ -402,6 +419,7 @@ function runCli(argv) {
     const res = stageDesktopResources({
       desktopDir: f['desktop-dir'],
       hostBin: f['host-bin'],
+      pluginHostBin: f['plugin-host-bin'],
       webDist: f['web-dist'],
       releaseRepo: f['release-repo'],
       platform: f.platform,

@@ -128,6 +128,8 @@ test('apps/desktop/electron-builder.yml validates against electron-builder schem
   const binFilter = Array.isArray(binRes.filter) ? binRes.filter : [binRes.filter];
   assert.ok(binFilter.includes('agistack-host'), 'staged/bin filter must include agistack-host');
   assert.ok(binFilter.includes('agistack-host.exe'), 'staged/bin filter must include agistack-host.exe');
+  assert.ok(binFilter.includes('agistack-plugin-host'), 'staged/bin filter must include agistack-plugin-host');
+  assert.ok(binFilter.includes('agistack-plugin-host.exe'), 'staged/bin filter must include agistack-plugin-host.exe');
 
   assert.ok(
     config.extraResources.some((r) => r && r.from === 'staged/web-dist' && r.to === 'web-dist'),

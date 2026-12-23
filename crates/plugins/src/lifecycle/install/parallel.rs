@@ -640,6 +640,13 @@ fn restores_panel(current: &PluginManifestV2, previous: &PluginManifestV2) -> bo
     let mut panel = current.clone();
     panel.version.clone_from(&previous.version);
     panel.description.clone_from(&previous.description);
+    // A retained Schema 2.1 panel predates the worker options. Removing its
+    // read-only helper also removes the execution policy for that helper.
+    if panel.runtime.is_process() && previous.supports_portable_runtime() {
+        panel.schema_version.clone_from(&previous.schema_version);
+        panel.runtime.execution = None;
+        panel.runtime.activation = None;
+    }
     panel.runtime.kind = PluginRuntimeKind::Declarative;
     panel.runtime.entry = None;
     for route in panel.routes.drain(..) {
@@ -707,6 +714,7 @@ mod tests {
             "1.0.0",
             PluginRuntimeKind::Declarative,
         );
+        panel.schema_version = "2.1".into();
         panel.runtime.parallel = true;
         panel.permissions.required =
             vec!["ui:client_module".into(), "ui:slot:header.actions".into()];
@@ -727,6 +735,11 @@ mod tests {
         helper.routes = serde_json::from_value(json!([{"method":"GET","path":"/size"}])).unwrap();
         assert!(restores_panel(&helper, &panel));
         assert!(!restores_panel(&panel, &helper));
+        helper.schema_version = "2.2".into();
+        helper.runtime.execution = Some(agistack_runtime::PluginExecution::Process);
+        helper.runtime.activation = Some(agistack_runtime::PluginActivation::OnRequest);
+        helper.validate().unwrap();
+        assert!(restores_panel(&helper, &panel));
         let mut changed = panel.clone();
         changed.ui.slots.clear();
         assert!(!restores_panel(&helper, &changed));

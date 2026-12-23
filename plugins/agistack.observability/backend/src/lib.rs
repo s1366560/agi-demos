@@ -18,7 +18,7 @@ fn audit_query(req: &PluginHttpRequest) -> serde_json::Value {
 }
 
 async fn refresh(host: &GuestHostApi, req: &PluginHttpRequest) -> ObservabilityRefreshDto {
-    const AGENT: &str = "agistack.agent-runtime";
+    const AGENT: &str = "capability:agent-runtime";
     let mut panel = ObservabilityRefreshDto {
         version: ObservabilityPlugin::build_manifest().version,
         source_instance: None,
@@ -28,7 +28,7 @@ async fn refresh(host: &GuestHostApi, req: &PluginHttpRequest) -> ObservabilityR
         failed_stage: Some("summary".into()),
     };
     let Ok((source, summary)) = host
-        .events_request_bound(AGENT, TOPIC_AGENT_TELEMETRY_SUMMARY, json!({}))
+        .events_request_capability_bound(AGENT, TOPIC_AGENT_TELEMETRY_SUMMARY, json!({}))
         .await
     else {
         return panel;
@@ -40,7 +40,7 @@ async fn refresh(host: &GuestHostApi, req: &PluginHttpRequest) -> ObservabilityR
     panel.summary = Some(summary);
     panel.failed_stage = Some("audit".into());
     let Ok((next, audit)) = host
-        .events_request_bound(AGENT, TOPIC_AGENT_AUDIT_LIST, audit_query(req))
+        .events_request_capability_bound(AGENT, TOPIC_AGENT_AUDIT_LIST, audit_query(req))
         .await
     else {
         return panel;

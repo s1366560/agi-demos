@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn incomplete_v2_manifests_cannot_fall_back_to_a_legacy_runtime() {
+    for version in ["2.0", "2.1", "2.2"] {
+        assert!(parse_manifest_value(json!({
+            "schema_version": version, "id": "demo", "name": "Demo", "version": "1.0.0"
+        }))
+        .is_err());
+    }
+}
+
+#[test]
 fn loads_dsh_v1_package_json_and_lifts_to_schema_v2() {
     let dir = std::env::temp_dir().join(format!("agistack-dsh-lift-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(dir.join("skills/hello")).unwrap();
