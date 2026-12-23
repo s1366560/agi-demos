@@ -310,3 +310,73 @@ fn host_kernel_matches_historical_036_and_037_by_contract_and_blocks_missing_210
         authorization_contract_fingerprint(&v036)
     );
 }
+
+#[test]
+fn preflight_enforces_required_capabilities_advertised_fallback_and_cosmetic_updates() {
+    let host = HostKernel::new("desktop");
+
+    // 1) Required capabilities are enforced fail-closed even for declarative plugins.
+    let decl = PluginManifestV2::new(
+        "acme.decl",
+        "Declarative",
+        "1.0.0",
+        PluginRuntimeKind::Declarative,
+    );
+    let missing_cap = CompatibilityContracts {
+        required_capabilities: vec!["desktop:gpu-accel".into()],
+        ..Default::default()
+    };
+    assert!(host
+        .preflight_guest_service_with_contracts(&decl, &missing_cap)
+        .is_err());
+    host.register_host_capability("desktop:gpu-accel");
+    host.preflight_guest_service_with_contracts(&decl, &missing_cap)
+        .unwrap();
+
+    // 2) Adapter keeping default empty supported_service_contracts() still matches
+    //    explicit service_contracts against the advertised fallback version.
+    struct DefaultAdapter(PluginManifestV2);
+    impl PluginFactory for DefaultAdapter {
+        fn manifest(&self) -> PluginManifestV2 {
+            self.0.clone()
+        }
+        fn build(&self) -> Arc<dyn ZeroPrivilegePlugin> {
+            Arc::new(DummyPlugin(self.0.clone()))
+        }
+    }
+    let v036 = bot_manifest_v2_0("0.3.6");
+    let adapter_manifest = v036.clone();
+    host.register_guest_adapter(v036.clone(), move || {
+        Arc::new(DefaultAdapter(adapter_manifest))
+    })
+    .unwrap();
+
+    let advertised = host.service_contract_summaries();
+    assert_eq!(advertised["bot"][0].contract_version, "0.3.6");
+
+    let mut req_advertised = CompatibilityContracts::default();
+    req_advertised
+        .service_contracts
+        .insert("bot".into(), "^0.3.6".into());
+    host.preflight_guest_service_with_contracts(&v036, &req_advertised)
+        .unwrap();
+
+    // 3) Cosmetic route description update keeps the same canonical fingerprint
+    //    and MUST pass both explicit and default contract matching.
+    let mut cosmetic_v037 = bot_manifest_v2_0("0.3.7");
+    cosmetic_v037.routes[0].description = "Localized status route description".into();
+    assert_eq!(
+        authorization_contract_fingerprint(&v036),
+        authorization_contract_fingerprint(&cosmetic_v037)
+    );
+    host.preflight_guest_service(&cosmetic_v037).unwrap();
+    host.preflight_guest_service_with_contracts(&cosmetic_v037, &req_advertised)
+        .unwrap();
+
+    // Mutating a real route security attribute (auth mode) still fails closed.
+    let mut insecure_v037 = cosmetic_v037.clone();
+    insecure_v037.routes[0].auth = RouteAuthMode::Public;
+    assert!(host
+        .preflight_guest_service_with_contracts(&insecure_v037, &req_advertised)
+        .is_err());
+}
