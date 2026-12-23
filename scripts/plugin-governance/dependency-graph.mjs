@@ -26,6 +26,7 @@ export const SHARED_UI_EXTERNAL_MODULES = Object.freeze([
 ]);
 
 const EXCLUDED_DIRS = new Set(['node_modules', 'target', 'dist', '.git', '__tests__']);
+const ASSET_EXCLUDED_DIRS = new Set(['node_modules', 'target', 'dist']);
 const PACKAGED_ASSET_DIRS = ['locale', 'docs', 'skills', 'workflows', 'rules'];
 const PACKAGED_ROOT_FILES = ['agistack-plugin.toml', 'README.md', 'LICENSE', 'icon.svg'];
 const PACKAGER_FILES = [
@@ -63,7 +64,11 @@ function isTestOnlyFile(relPosix) {
     || /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/.test(base);
 }
 
-function walkFiles(root, relDir, out = [], filter = () => true) {
+function hasExcludedAssetSegment(relPosix) {
+  return relPosix.split('/').some((seg) => seg.startsWith('.') || ASSET_EXCLUDED_DIRS.has(seg));
+}
+
+function walkFiles(root, relDir, out = [], filter = () => true, excludedDirs = EXCLUDED_DIRS) {
   const absDir = path.join(root, relDir);
   if (!existsSync(absDir)) return out;
   const st = statSync(absDir);
@@ -73,10 +78,10 @@ function walkFiles(root, relDir, out = [], filter = () => true) {
     return out;
   }
   for (const entry of readdirSync(absDir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.') || EXCLUDED_DIRS.has(entry.name)) continue;
+    if (entry.name.startsWith('.') || excludedDirs.has(entry.name)) continue;
     const nextRel = relDir ? `${relDir}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
-      walkFiles(root, nextRel, out, filter);
+      walkFiles(root, nextRel, out, filter, excludedDirs);
     } else if (entry.isFile()) {
       const p = toPosix(nextRel);
       if (filter(p)) out.push(p);
@@ -263,7 +268,7 @@ function collectOwnPackagedFiles(repoRoot, plugin) {
     if (existsSync(path.join(repoRoot, rel))) files.push(rel);
   }
   for (const dirName of PACKAGED_ASSET_DIRS) {
-    walkFiles(repoRoot, `${plugin.dir}/${dirName}`, files, (p) => !isTestOnlyFile(p));
+    walkFiles(repoRoot, `${plugin.dir}/${dirName}`, files, () => true, ASSET_EXCLUDED_DIRS);
   }
   if (plugin.kind === 'wasm_module' || plugin.kind === 'wasm_js') {
     walkFiles(repoRoot, `${plugin.dir}/backend`, files, (p) => !isTestOnlyFile(p));
@@ -432,14 +437,26 @@ export function affectedPluginsForFiles(graph, changedFiles) {
 
   for (const rawFile of changedFiles) {
     const file = toPosix(rawFile).replace(/^\.\//, '');
-    if (!file || isTestOnlyFile(file)) continue;
+    if (!file) continue;
+
+    let matchedPackagedAsset = false;
+    for (const node of graph.nodes.values()) {
+      if (node.origin === 'official' && matchesPrefixOrFile(file, node.dir)) {
+        const sub = file.slice(node.dir.length + 1);
+        if (PACKAGED_ASSET_DIRS.some((d) => matchesPrefixOrFile(sub, d)) && !hasExcludedAssetSegment(sub)) {
+          add(node.id, `direct:${file}`);
+          matchedPackagedAsset = true;
+        }
+      }
+    }
+    if (matchedPackagedAsset) continue;
+    if (isTestOnlyFile(file)) continue;
 
     for (const node of graph.nodes.values()) {
       if (node.origin === 'official' && matchesPrefixOrFile(file, node.dir)) {
         const sub = file.slice(node.dir.length + 1);
         if (
           PACKAGED_ROOT_FILES.includes(sub)
-          || PACKAGED_ASSET_DIRS.some((d) => matchesPrefixOrFile(sub, d))
           || ((node.kind === 'wasm_module' || node.kind === 'wasm_js') && matchesPrefixOrFile(sub, 'backend'))
           || (node.uiBundlerDirs.length > 0 && matchesPrefixOrFile(sub, 'ui'))
         ) {
