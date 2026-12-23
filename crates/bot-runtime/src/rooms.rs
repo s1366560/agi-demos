@@ -6,7 +6,7 @@ mod permissions;
 mod post;
 mod stagnation;
 
-pub(crate) use stagnation::RoomStagnation;
+pub(crate) use stagnation::{RoomStagnation, StagnationReviewClaim};
 
 pub(crate) fn is_pass_reply(text: &str) -> bool {
     text.trim().eq_ignore_ascii_case("[PASS]")

@@ -3,8 +3,10 @@ use tokio::task::JoinSet;
 mod bridge;
 mod lease;
 mod ownership;
+mod review;
 use lease::LEASE_MS;
 use ownership::ClaimScope;
+use review::DueReviewClaim;
 
 impl Job {
     pub(super) fn holds(&self, claim: &Job) -> bool {
@@ -591,6 +593,29 @@ impl Runtime {
                         .flatten(),
                 };
                 let Some((job, binding)) = picked else {
+                    if self.ports.is_current() {
+                        if let Ok(Some(due)) =
+                            claims.update(&key, |a| Ok(a.claim_any_due_review())).await
+                        {
+                            let caller = Caller {
+                                owner: key.clone(),
+                                auth: due.auth(),
+                            };
+                            workers.spawn(async move {
+                                match due {
+                                    DueReviewClaim::Room(room_id, claim) => {
+                                        rt.finish_room_stagnation_review(&caller, &room_id, claim)
+                                            .await;
+                                    }
+                                    DueReviewClaim::Goal(room_id, claim) => {
+                                        rt.finish_goal_stagnation_review(&caller, &room_id, claim)
+                                            .await;
+                                    }
+                                }
+                            });
+                            self.notify.notify_one();
+                        }
+                    }
                     continue;
                 };
                 if let Some(channel) = ownership::Channel::launched(&key, &job) {

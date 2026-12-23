@@ -151,7 +151,7 @@ impl Account {
         }
     }
 
-    pub(super) fn enqueue_room_goal_check(&mut self, room_id: &str, auth: Value) -> bool {
+    pub(crate) fn enqueue_room_goal_check(&mut self, room_id: &str, auth: Value) -> bool {
         self.enqueue_room_goal_check_excluding(room_id, auth, None, 0)
     }
 
@@ -372,6 +372,7 @@ impl Account {
                         rev.streak = streak;
                         rev.trigger_task_id = Some(j.task.task_id.clone());
                         rev.trigger_request_id = Some(j.task.request_id.clone());
+                        rev.review_auth = j.auth.clone();
                     }
                     return;
                 }

@@ -46,11 +46,14 @@ pub(crate) struct RoomStagnation {
     pub trigger_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub review_auth: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_relays: Vec<StagnationSample>,
 }
 
-struct StagnationReviewClaim {
+pub(crate) struct StagnationReviewClaim {
+    pub(crate) auth: Value,
     epoch: u64,
     streak: u32,
     room_name: String,
@@ -346,32 +349,48 @@ impl Account {
             tracker.review_deadline = now_ms.saturating_add(STAGNATION_REVIEW_TIMEOUT_MS);
             tracker.trigger_task_id = Some(j.task.task_id.clone());
             tracker.trigger_request_id = Some(j.task.request_id.clone());
+            tracker.review_auth = j.auth.clone();
         }
         false
     }
 
-    fn claim_stagnation_review(&mut self, room_id: &str) -> Option<StagnationReviewClaim> {
-        let room = self
-            .rooms
-            .get(room_id)
-            .filter(|r| !r.archived && r.idle_paused != Some(true))?
-            .clone();
-        let Some(reviewer) = self.select_stagnation_reviewer(&room) else {
-            if let Some(tracker) = self.room_stagnation.get_mut(room_id) {
+    pub(crate) fn claim_stagnation_review(
+        &mut self,
+        room_id: &str,
+    ) -> Option<StagnationReviewClaim> {
+        let clear = |acc: &mut Account| {
+            if let Some(tracker) = acc.room_stagnation.get_mut(room_id) {
                 tracker.review_pending = false;
                 tracker.review_in_flight = false;
                 tracker.review_deadline = 0;
                 tracker.streak = 0;
             }
+        };
+        let Some(room) = self
+            .rooms
+            .get(room_id)
+            .filter(|r| !r.archived && r.idle_paused != Some(true))
+            .cloned()
+        else {
+            clear(self);
             return None;
         };
-        let tracker = self.room_stagnation.get_mut(room_id)?;
-        if !tracker.review_pending || tracker.review_in_flight {
+        let Some(reviewer) = self.select_stagnation_reviewer(&room) else {
+            clear(self);
             return None;
+        };
+        let now_ms = now();
+        let tracker = self.room_stagnation.get_mut(room_id)?;
+        let expired_in_flight = tracker.review_in_flight && now_ms >= tracker.review_deadline;
+        if !(tracker.review_pending && !tracker.review_in_flight) && !expired_in_flight {
+            return None;
+        }
+        if expired_in_flight {
+            tracker.review_epoch = tracker.review_epoch.saturating_add(1);
         }
         tracker.review_pending = false;
         tracker.review_in_flight = true;
-        tracker.review_deadline = now().saturating_add(STAGNATION_REVIEW_TIMEOUT_MS);
+        tracker.review_deadline = now_ms.saturating_add(STAGNATION_REVIEW_TIMEOUT_MS);
         let conv = format!("room:{room_id}");
         let active_jobs: Vec<Value> = self
             .jobs
@@ -388,6 +407,7 @@ impl Account {
             })
             .collect();
         Some(StagnationReviewClaim {
+            auth: tracker.review_auth.clone(),
             epoch: tracker.review_epoch,
             streak: tracker.streak,
             room_name: room.name,
@@ -405,6 +425,7 @@ impl Account {
         claim: &StagnationReviewClaim,
         outcome: &StagnationOutcome,
         usage_rec: Option<&usage::UsageRecord>,
+        auth: &Value,
     ) -> Option<i64> {
         if let Some(rec) = usage_rec {
             self.push_usage(rec.clone());
@@ -483,6 +504,7 @@ impl Account {
                 tracker.last_signature = None;
                 tracker.last_empty = false;
             }
+            self.enqueue_room_goal_check(room_id, auth.clone());
             return Some(self.seq);
         }
 
@@ -545,7 +567,16 @@ impl Runtime {
             self.notify.notify_one();
             return;
         };
+        self.finish_room_stagnation_review(caller, room_id, claim)
+            .await;
+    }
 
+    pub(crate) async fn finish_room_stagnation_review(
+        &self,
+        caller: &Caller,
+        room_id: &str,
+        claim: StagnationReviewClaim,
+    ) {
         let (outcome, usage_rec) = if !self.ports.authorized(caller, "llm.bot.generate") {
             (
                 StagnationOutcome::Unavailable("model review unauthorized".into()),
@@ -627,7 +658,13 @@ impl Runtime {
         let rev = self
             .store
             .update(&caller.owner, |a| {
-                Ok(a.apply_stagnation_verdict(room_id, &claim, &outcome, usage_rec.as_ref()))
+                Ok(a.apply_stagnation_verdict(
+                    room_id,
+                    &claim,
+                    &outcome,
+                    usage_rec.as_ref(),
+                    &caller.auth,
+                ))
             })
             .await
             .ok()

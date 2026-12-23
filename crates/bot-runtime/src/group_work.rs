@@ -7,7 +7,7 @@ mod goal_advance;
 mod goal_verdict;
 mod todos;
 
-pub(crate) use goal_verdict::RoomGoalReview;
+pub(crate) use goal_verdict::{GoalReviewClaim, RoomGoalReview};
 
 #[derive(Clone, Debug)]
 pub(crate) enum RoomActor {

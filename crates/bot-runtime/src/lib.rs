@@ -482,12 +482,34 @@ impl Runtime {
     }
 }
 impl Account {
+    fn review_due(&self) -> Option<i64> {
+        let room_due = self.room_stagnation.values().filter_map(|t| {
+            if t.review_pending && !t.review_in_flight {
+                Some(0)
+            } else if t.review_in_flight && t.review_deadline > 0 {
+                Some(t.review_deadline)
+            } else {
+                None
+            }
+        });
+        let goal_due = self.room_goal_review.values().filter_map(|r| {
+            if r.review_pending && !r.review_in_flight {
+                Some(0)
+            } else if r.review_in_flight && r.review_deadline > 0 {
+                Some(r.review_deadline)
+            } else {
+                None
+            }
+        });
+        room_due.chain(goal_due).min()
+    }
     fn next_due(&self) -> Option<i64> {
         self.jobs
             .values()
             .filter(|j| j.runnable())
             .map(|j| j.due)
             .chain(self.routine_due())
+            .chain(self.review_due())
             .min()
     }
     fn tick(&mut self) -> i64 {

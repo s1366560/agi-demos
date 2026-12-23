@@ -40,11 +40,14 @@ pub(crate) struct RoomGoalReview {
     pub trigger_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub review_auth: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_checks: Vec<GoalCheckSample>,
 }
 
-struct GoalReviewClaim {
+pub(crate) struct GoalReviewClaim {
+    pub(crate) auth: Value,
     epoch: u64,
     streak: u32,
     room_name: String,
@@ -150,7 +153,10 @@ impl Account {
         room.members.iter().find_map(|id| eligible(id))
     }
 
-    fn claim_goal_stagnation_review(&mut self, room_id: &str) -> Option<GoalReviewClaim> {
+    pub(crate) fn claim_goal_stagnation_review(
+        &mut self,
+        room_id: &str,
+    ) -> Option<GoalReviewClaim> {
         let clear = |acc: &mut Account| {
             acc.room_goal_stagnant.remove(room_id);
             if let Some(rev) = acc.room_goal_review.get_mut(room_id) {
@@ -185,19 +191,25 @@ impl Account {
             clear(self);
             return None;
         };
+        let now_ms = now();
         let rev = self.room_goal_review.get_mut(room_id)?;
-        if !rev.review_pending || rev.review_in_flight {
+        let expired_in_flight = rev.review_in_flight && now_ms >= rev.review_deadline;
+        if !(rev.review_pending && !rev.review_in_flight) && !expired_in_flight {
             return None;
+        }
+        if expired_in_flight {
+            rev.review_epoch = rev.review_epoch.saturating_add(1);
         }
         rev.review_pending = false;
         rev.review_in_flight = true;
-        rev.review_deadline = now().saturating_add(GOAL_REVIEW_TIMEOUT_MS);
+        rev.review_deadline = now_ms.saturating_add(GOAL_REVIEW_TIMEOUT_MS);
         let stage_title = goal
             .stages
             .get(goal.current_stage as usize)
             .map(|st| st.title.clone())
             .unwrap_or_else(|| "current stage".into());
         Some(GoalReviewClaim {
+            auth: rev.review_auth.clone(),
             epoch: rev.review_epoch,
             streak: rev.streak,
             room_name: room.name,
@@ -341,7 +353,16 @@ impl Runtime {
             self.notify.notify_one();
             return;
         };
+        self.finish_goal_stagnation_review(caller, room_id, claim)
+            .await;
+    }
 
+    pub(crate) async fn finish_goal_stagnation_review(
+        &self,
+        caller: &Caller,
+        room_id: &str,
+        claim: GoalReviewClaim,
+    ) {
         let (outcome, usage_rec) = if !self.ports.authorized(caller, "llm.bot.generate") {
             (
                 GoalStagnationOutcome::Unavailable("model review unauthorized".into()),
