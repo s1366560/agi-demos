@@ -7,6 +7,7 @@ pub mod confirm;
 pub mod error;
 pub mod external_resources;
 pub mod mem_auth;
+pub mod pg_audit;
 pub mod pg_auth;
 mod pg_auth_users;
 pub mod pg_external;
@@ -28,9 +29,10 @@ pub use external_resources::{
     UpsertSandboxInstanceInput, WebhookRecordOutcome,
 };
 pub use mem_auth::InMemoryPlatformAuthStore;
+pub use pg_audit::PgPlatformAuditStore;
 pub use pg_auth::PgPlatformAuthStore;
 pub use pg_external::PgExternalResourceStore;
-pub use pg_quota::{PgPlatformAuditStore, PgQuotaLedger};
+pub use pg_quota::PgQuotaLedger;
 pub use quota::{
     build_usage_summary, limit_for_dimension, AuthoritativeCounters, InMemoryQuotaLedger,
     QuotaLedger, RecordUsageInput, ReserveOutcome, ReserveQuotaInput, DEFAULT_RESERVATION_TTL_MS,

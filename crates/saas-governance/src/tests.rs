@@ -450,3 +450,205 @@ async fn external_resources_enforces_tenant_filtering_and_webhook_idempotency() 
         .unwrap();
     assert!(matches!(dup, WebhookRecordOutcome::Duplicate(_)));
 }
+
+#[tokio::test]
+async fn platform_role_revocation_overrides_legacy_superadmin_membership() {
+    let auth = InMemoryPlatformAuthStore::new();
+    auth.create_tenant("tenant-alpha", "Alpha Corp", "standard")
+        .await
+        .unwrap();
+
+    // Case 1: User has legacy `superadmin` tenant membership + explicit `platform_operator` binding.
+    // Revoking the platform binding must yield `None`, never restoring/escalating to `PlatformSuperadmin`.
+    let user = auth
+        .create_user(
+            "op-super@alpha.test",
+            "Op Super",
+            "StrongPass123!",
+            "tenant-alpha",
+            "superadmin",
+        )
+        .await
+        .unwrap();
+    let auth_initial = auth
+        .authenticate(
+            "op-super@alpha.test",
+            "StrongPass123!",
+            Some("tenant-alpha"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        auth_initial.platform_role,
+        Some(PlatformRoleDto::PlatformSuperadmin)
+    );
+
+    auth.set_platform_role(
+        &user.id,
+        PlatformRoleDto::PlatformOperator,
+        vec!["agistack-shared".into()],
+        "usr_root",
+    )
+    .await
+    .unwrap();
+    let sess = auth
+        .create_session(
+            &user.id,
+            "tenant-alpha",
+            "hash-op",
+            crate::now_ms() + 60_000,
+        )
+        .await
+        .unwrap();
+    let active_before = auth
+        .resolve_active_identity(&user.id, "tenant-alpha", &sess.session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        active_before.platform_role,
+        Some(PlatformRoleDto::PlatformOperator)
+    );
+
+    assert!(auth.revoke_platform_role(&user.id).await.unwrap());
+    assert!(!auth.revoke_platform_role(&user.id).await.unwrap());
+    assert_eq!(auth.get_platform_role(&user.id).await.unwrap(), None);
+
+    let after_auth = auth
+        .authenticate(
+            "op-super@alpha.test",
+            "StrongPass123!",
+            Some("tenant-alpha"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(after_auth.platform_role, None);
+    let after_active = auth
+        .resolve_active_identity(&user.id, "tenant-alpha", &sess.session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after_active.platform_role, None);
+    let listed = auth.list_users(Some("tenant-alpha")).await.unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .find(|u| u.id == user.id)
+            .unwrap()
+            .platform_role,
+        None
+    );
+
+    // Re-granting clears revocation cleanly.
+    auth.set_platform_role(
+        &user.id,
+        PlatformRoleDto::PlatformAuditor,
+        vec![],
+        "usr_root",
+    )
+    .await
+    .unwrap();
+    let regranted = auth
+        .authenticate(
+            "op-super@alpha.test",
+            "StrongPass123!",
+            Some("tenant-alpha"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        regranted.platform_role,
+        Some(PlatformRoleDto::PlatformAuditor)
+    );
+
+    // Case 2: Legacy bootstrap superadmin with no prior binding row can also be revoked directly.
+    let legacy = auth
+        .create_user(
+            "legacy-super@alpha.test",
+            "Legacy Super",
+            "StrongPass123!",
+            "tenant-alpha",
+            "superadmin",
+        )
+        .await
+        .unwrap();
+    assert!(auth.revoke_platform_role(&legacy.id).await.unwrap());
+    let legacy_auth = auth
+        .authenticate(
+            "legacy-super@alpha.test",
+            "StrongPass123!",
+            Some("tenant-alpha"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(legacy_auth.platform_role, None);
+}
+
+#[tokio::test]
+async fn record_usage_rejects_conflicting_idempotent_replays_across_tenants_and_params() {
+    let ledger = InMemoryQuotaLedger::new();
+    let base_input = RecordUsageInput {
+        tenant_id: "tenant-alpha".into(),
+        user_id: Some("u1".into()),
+        session_id: Some("s1".into()),
+        dimension: QuotaDimension::MonthlyModelTokens,
+        delta: 1500,
+        unit: "tokens".into(),
+        provider_id: Some("openai".into()),
+        model_id: Some("gpt-5".into()),
+        resource_ref: "turn-1".into(),
+        idempotency_key: "usage-idem-conflict-1".into(),
+    };
+    let first = ledger.record_usage(base_input.clone()).await.unwrap();
+
+    // Exact replay succeeds idempotently without double counting.
+    let exact = ledger.record_usage(base_input.clone()).await.unwrap();
+    assert_eq!(exact.event_id, first.event_id);
+
+    // Cross-tenant reuse of idempotency_key must fail with Conflict (never return tenant-alpha's event).
+    let mut wrong_tenant = base_input.clone();
+    wrong_tenant.tenant_id = "tenant-beta".into();
+    assert!(matches!(
+        ledger.record_usage(wrong_tenant).await,
+        Err(GovernanceError::Conflict(_))
+    ));
+
+    // Different dimension, delta, unit, or resource_ref must also fail with Conflict.
+    let mut wrong_dim = base_input.clone();
+    wrong_dim.dimension = QuotaDimension::StorageBytes;
+    assert!(matches!(
+        ledger.record_usage(wrong_dim).await,
+        Err(GovernanceError::Conflict(_))
+    ));
+
+    let mut wrong_delta = base_input.clone();
+    wrong_delta.delta = 9999;
+    assert!(matches!(
+        ledger.record_usage(wrong_delta).await,
+        Err(GovernanceError::Conflict(_))
+    ));
+
+    let mut wrong_ref = base_input.clone();
+    wrong_ref.resource_ref = "turn-2".into();
+    assert!(matches!(
+        ledger.record_usage(wrong_ref).await,
+        Err(GovernanceError::Conflict(_))
+    ));
+
+    // Confirm tenant-alpha counted once and tenant-beta remained 0.
+    let alpha_sum = ledger.summarize_usage("tenant-alpha").await.unwrap();
+    let alpha_toks = alpha_sum
+        .items
+        .iter()
+        .find(|i| i.dimension == QuotaDimension::MonthlyModelTokens)
+        .unwrap();
+    assert_eq!(alpha_toks.used, Some(1500));
+
+    let beta_sum = ledger.summarize_usage("tenant-beta").await.unwrap();
+    let beta_toks = beta_sum
+        .items
+        .iter()
+        .find(|i| i.dimension == QuotaDimension::MonthlyModelTokens)
+        .unwrap();
+    assert_eq!(beta_toks.used, Some(0));
+}

@@ -18,10 +18,11 @@ impl PgPlatformAuthStore {
     ) -> GovernanceResult<Vec<AdminUserDto>> {
         let user_rows = if let Some(tid) = tenant_filter {
             sqlx::query(
-                "SELECT u.id, u.email, u.display_name, u.is_active, u.created_at_ms, p.role AS platform_role \
+                "SELECT u.id, u.email, u.display_name, u.is_active, u.created_at_ms, \
+                        p.user_id AS binding_user_id, p.role AS platform_role, p.revoked_at_ms AS platform_revoked_at_ms \
                  FROM users u \
                  JOIN memberships m ON m.user_id = u.id AND m.tenant_id = $1 \
-                 LEFT JOIN platform_role_bindings p ON p.user_id = u.id AND p.revoked_at_ms IS NULL \
+                 LEFT JOIN platform_role_bindings p ON p.user_id = u.id \
                  ORDER BY u.created_at_ms ASC",
             )
             .bind(tid)
@@ -30,9 +31,10 @@ impl PgPlatformAuthStore {
             .map_err(|e| pg_err("list users scoped", e))?
         } else {
             sqlx::query(
-                "SELECT u.id, u.email, u.display_name, u.is_active, u.created_at_ms, p.role AS platform_role \
+                "SELECT u.id, u.email, u.display_name, u.is_active, u.created_at_ms, \
+                        p.user_id AS binding_user_id, p.role AS platform_role, p.revoked_at_ms AS platform_revoked_at_ms \
                  FROM users u \
-                 LEFT JOIN platform_role_bindings p ON p.user_id = u.id AND p.revoked_at_ms IS NULL \
+                 LEFT JOIN platform_role_bindings p ON p.user_id = u.id \
                  ORDER BY u.created_at_ms ASC",
             )
             .fetch_all(&self.pool)
@@ -65,17 +67,22 @@ impl PgPlatformAuthStore {
             .into_iter()
             .map(|r| {
                 let uid: String = r.get("id");
+                let binding_exists = r.get::<Option<String>, _>("binding_user_id").is_some();
                 let raw_pr: Option<String> = r.get("platform_role");
+                let revoked_at: Option<i64> = r.get("platform_revoked_at_ms");
                 let memberships = by_user.remove(&uid).unwrap_or_default();
-                let pr = raw_pr
-                    .as_deref()
-                    .and_then(PlatformRoleDto::parse)
-                    .or_else(|| {
-                        memberships
-                            .iter()
-                            .any(|m| m.role == "superadmin")
-                            .then_some(PlatformRoleDto::PlatformSuperadmin)
-                    });
+                let pr = if binding_exists {
+                    if revoked_at.is_some() {
+                        None
+                    } else {
+                        raw_pr.as_deref().and_then(PlatformRoleDto::parse)
+                    }
+                } else {
+                    memberships
+                        .iter()
+                        .any(|m| m.role == "superadmin")
+                        .then_some(PlatformRoleDto::PlatformSuperadmin)
+                };
                 AdminUserDto {
                     id: uid,
                     email: r.get("email"),
@@ -385,14 +392,31 @@ impl PgPlatformAuthStore {
     }
 
     pub(crate) async fn pg_revoke_platform_role(&self, user_id: &str) -> GovernanceResult<bool> {
+        let now = now_ms();
         let res = sqlx::query(
             "UPDATE platform_role_bindings SET revoked_at_ms = $2 WHERE user_id = $1 AND revoked_at_ms IS NULL",
         )
         .bind(user_id)
-        .bind(now_ms())
+        .bind(now)
         .execute(&self.pool)
         .await
         .map_err(|e| pg_err("revoke platform role", e))?;
-        Ok(res.rows_affected() > 0)
+        if res.rows_affected() > 0 {
+            return Ok(true);
+        }
+        // If no explicit binding row existed yet, tombstone legacy `memberships.role = 'superadmin'`
+        // so revoking a bootstrap superadmin prevents fallback restoration.
+        let tombstone = sqlx::query(
+            "INSERT INTO platform_role_bindings (user_id, role, scope_json, granted_by, granted_at_ms, revoked_at_ms) \
+             SELECT $1, 'platform_superadmin', '{}'::jsonb, 'system:revoke', $2, $2 \
+             WHERE EXISTS (SELECT 1 FROM memberships WHERE user_id = $1 AND role = 'superadmin') \
+             ON CONFLICT (user_id) DO NOTHING",
+        )
+        .bind(user_id)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| pg_err("tombstone legacy superadmin platform role", e))?;
+        Ok(tombstone.rows_affected() > 0)
     }
 }

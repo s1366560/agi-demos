@@ -408,10 +408,7 @@ impl QuotaLedger for InMemoryQuotaLedger {
 
         if let Some(existing_id) = guard.idempotency_to_res.get(&input.idempotency_key) {
             if let Some(existing) = guard.reservations.get(existing_id) {
-                if existing.tenant_id != input.tenant_id
-                    || existing.dimension != input.dimension
-                    || existing.amount != input.amount
-                {
+                if !reservation_matches_input(existing, &input) {
                     return Err(GovernanceError::Conflict(
                         "idempotency_key already used with different reservation parameters".into(),
                     ));
@@ -578,6 +575,11 @@ impl QuotaLedger for InMemoryQuotaLedger {
             .lock()
             .map_err(|_| GovernanceError::Storage("quota lock poisoned".into()))?;
         if let Some(existing) = guard.idempotency_to_event.get(&input.idempotency_key) {
+            if !usage_event_matches_input(existing, &input) {
+                return Err(GovernanceError::Conflict(
+                    "idempotency_key already used with different usage parameters".into(),
+                ));
+            }
             return Ok(existing.clone());
         }
         let dto = UsageLedgerEventDto {
@@ -693,4 +695,29 @@ pub(crate) fn base_usage_for_dimension(
         | QuotaDimension::TenantClusterCpuMillis
         | QuotaDimension::TenantClusterMemoryMb => 0,
     }
+}
+
+pub(crate) fn reservation_matches_input(
+    existing: &QuotaReservationDto,
+    input: &ReserveQuotaInput,
+) -> bool {
+    existing.tenant_id == input.tenant_id
+        && existing.dimension == input.dimension
+        && existing.amount == input.amount
+        && existing.resource_ref == input.resource_ref
+}
+
+pub(crate) fn usage_event_matches_input(
+    existing: &UsageLedgerEventDto,
+    input: &RecordUsageInput,
+) -> bool {
+    existing.tenant_id == input.tenant_id
+        && existing.user_id == input.user_id
+        && existing.session_id == input.session_id
+        && existing.dimension == input.dimension
+        && existing.delta == input.delta
+        && existing.unit == input.unit
+        && existing.provider_id == input.provider_id
+        && existing.model_id == input.model_id
+        && existing.resource_ref == input.resource_ref
 }

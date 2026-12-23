@@ -35,6 +35,12 @@ struct MemUser {
     created_at_ms: i64,
 }
 
+#[derive(Clone)]
+enum MemPlatformRoleState {
+    Active(PlatformRoleBinding),
+    Revoked,
+}
+
 #[derive(Default)]
 struct MemAuthState {
     tenants: BTreeMap<String, MemTenant>,
@@ -42,7 +48,7 @@ struct MemAuthState {
     memberships: BTreeMap<(String, String), (String, i64)>,
     api_keys: BTreeMap<String, AdminApiKeyDto>,
     sessions: BTreeMap<String, AdminSessionSummaryDto>,
-    platform_roles: BTreeMap<String, PlatformRoleBinding>,
+    platform_roles: BTreeMap<String, MemPlatformRoleState>,
     cluster_bindings: BTreeMap<String, TenantClusterBindingDto>,
 }
 
@@ -99,13 +105,21 @@ impl InMemoryPlatformAuthStore {
                 created_at_ms: *created_at_ms,
             })
             .collect();
+        let platform_role = match g.platform_roles.get(&u.id) {
+            Some(MemPlatformRoleState::Active(b)) => Some(b.role),
+            Some(MemPlatformRoleState::Revoked) => None,
+            None => memberships
+                .iter()
+                .any(|m| m.role == "superadmin")
+                .then_some(PlatformRoleDto::PlatformSuperadmin),
+        };
         AdminUserDto {
             id: u.id.clone(),
             email: u.email.clone(),
             display_name: u.display_name.clone(),
             is_active: u.is_active,
             created_at_ms: u.created_at_ms,
-            platform_role: g.platform_roles.get(&u.id).map(|b| b.role),
+            platform_role,
             memberships,
         }
     }
@@ -115,13 +129,11 @@ impl InMemoryPlatformAuthStore {
         user_id: &str,
         tenant_role: &str,
     ) -> Option<PlatformRoleDto> {
-        if let Some(binding) = g.platform_roles.get(user_id) {
-            return Some(binding.role);
-        }
-        if tenant_role == "superadmin" {
-            Some(PlatformRoleDto::PlatformSuperadmin)
-        } else {
-            None
+        match g.platform_roles.get(user_id) {
+            Some(MemPlatformRoleState::Active(binding)) => Some(binding.role),
+            Some(MemPlatformRoleState::Revoked) => None,
+            None if tenant_role == "superadmin" => Some(PlatformRoleDto::PlatformSuperadmin),
+            None => None,
         }
     }
 }
@@ -709,7 +721,10 @@ impl PlatformAuthStore for InMemoryPlatformAuthStore {
             .state
             .read()
             .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        Ok(guard.platform_roles.get(user_id).cloned())
+        Ok(match guard.platform_roles.get(user_id) {
+            Some(MemPlatformRoleState::Active(b)) => Some(b.clone()),
+            _ => None,
+        })
     }
 
     async fn set_platform_role(
@@ -733,9 +748,10 @@ impl PlatformAuthStore for InMemoryPlatformAuthStore {
             granted_by: granted_by.to_string(),
             granted_at_ms: now_ms(),
         };
-        guard
-            .platform_roles
-            .insert(user_id.to_string(), binding.clone());
+        guard.platform_roles.insert(
+            user_id.to_string(),
+            MemPlatformRoleState::Active(binding.clone()),
+        );
         Ok(binding)
     }
 
@@ -744,6 +760,28 @@ impl PlatformAuthStore for InMemoryPlatformAuthStore {
             .state
             .write()
             .map_err(|_| GovernanceError::Storage("auth store lock poisoned".into()))?;
-        Ok(guard.platform_roles.remove(user_id).is_some())
+        match guard.platform_roles.get(user_id) {
+            Some(MemPlatformRoleState::Active(_)) => {
+                guard
+                    .platform_roles
+                    .insert(user_id.to_string(), MemPlatformRoleState::Revoked);
+                Ok(true)
+            }
+            Some(MemPlatformRoleState::Revoked) => Ok(false),
+            None => {
+                let is_legacy_super = guard
+                    .memberships
+                    .iter()
+                    .any(|((_, uid), (role, _))| uid == user_id && role == "superadmin");
+                if is_legacy_super {
+                    guard
+                        .platform_roles
+                        .insert(user_id.to_string(), MemPlatformRoleState::Revoked);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+        }
     }
 }

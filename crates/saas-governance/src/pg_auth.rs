@@ -39,17 +39,21 @@ impl PgPlatformAuthStore {
         tenant_role: &str,
     ) -> GovernanceResult<Option<PlatformRoleDto>> {
         let row = sqlx::query(
-            "SELECT role FROM platform_role_bindings WHERE user_id = $1 AND revoked_at_ms IS NULL",
+            "SELECT role, revoked_at_ms FROM platform_role_bindings WHERE user_id = $1",
         )
         .bind(user_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| pg_err("lookup platform role", e))?;
         if let Some(r) = row {
-            let raw: String = r.get("role");
-            if let Some(parsed) = PlatformRoleDto::parse(&raw) {
-                return Ok(Some(parsed));
+            // An explicit binding row (active or revoked) is authoritative and must
+            // never fall back to legacy `memberships.role = 'superadmin'`.
+            let revoked_at_ms: Option<i64> = r.get("revoked_at_ms");
+            if revoked_at_ms.is_some() {
+                return Ok(None);
             }
+            let raw: String = r.get("role");
+            return Ok(PlatformRoleDto::parse(&raw));
         }
         if tenant_role == "superadmin" {
             Ok(Some(PlatformRoleDto::PlatformSuperadmin))

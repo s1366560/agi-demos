@@ -9,11 +9,16 @@ ALTER TABLE attachments
     ADD COLUMN IF NOT EXISTS tenant_id TEXT;
 
 UPDATE attachments a
-SET tenant_id = sh.tenant_id
-FROM session_headers sh
+SET tenant_id = u.tenant_id
+FROM (
+    SELECT project_id, session_id, MIN(tenant_id) AS tenant_id
+    FROM session_headers
+    GROUP BY project_id, session_id
+    HAVING COUNT(DISTINCT tenant_id) = 1
+) u
 WHERE a.tenant_id IS NULL
-  AND a.project_id = sh.project_id
-  AND a.session_id = sh.session_id;
+  AND a.project_id = u.project_id
+  AND a.session_id = u.session_id;
 
 CREATE INDEX IF NOT EXISTS idx_attachments_tenant
     ON attachments (tenant_id, created_at_ms)
@@ -23,12 +28,17 @@ ALTER TABLE runtime_audit_events
     ADD COLUMN IF NOT EXISTS tenant_id TEXT;
 
 UPDATE runtime_audit_events r
-SET tenant_id = sh.tenant_id
-FROM session_headers sh
+SET tenant_id = u.tenant_id
+FROM (
+    SELECT project_id, session_id, MIN(tenant_id) AS tenant_id
+    FROM session_headers
+    GROUP BY project_id, session_id
+    HAVING COUNT(DISTINCT tenant_id) = 1
+) u
 WHERE r.tenant_id IS NULL
-  AND r.project_id = sh.project_id
+  AND r.project_id = u.project_id
   AND r.session_id IS NOT NULL
-  AND r.session_id = sh.session_id;
+  AND r.session_id = u.session_id;
 
 CREATE INDEX IF NOT EXISTS idx_runtime_audit_events_tenant
     ON runtime_audit_events (tenant_id, created_at_ms)
