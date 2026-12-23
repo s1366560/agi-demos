@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { lookupBotMessage } from './i18n';
 import { useRecoveryStore } from './recovery';
+import { resolveLocale, type BotClient } from './client';
 import type { BotEnvelope } from '@agistack/bot-contracts/generated/BotEnvelope';
 import type { BotAcpSelection } from '@agistack/bot-contracts/generated/BotAcpSelection';
 import type { BotMessage } from '@agistack/bot-contracts/generated/BotMessage';
-import type { BotClient } from './client';
 
 export type Draft = { text: string; reply?: string; nonce?: string; remember?: string };
 type Pending = { message: BotMessage; reselect?: 'workspace' | 'acp'; status: 'saving' | 'unsaved' | 'sending' | 'delivered' | 'checking' | 'unknown' | 'absent' };
@@ -103,8 +104,8 @@ export function useOutbox(client: BotClient, conversation: string, events?: BotE
 
   async function discard(id: string) {
     if (!await store.forget(id)) {
-      client.setError(document.documentElement.lang === 'zh-CN'
-        ? '未能移除本机的投递记录。' : 'Could not remove the local delivery record.');
+      const locale = client.getLocale?.() ?? resolveLocale();
+      client.setError(lookupBotMessage(locale, 'bot.error.localRemoveFailed'));
       return;
     }
     notices?.delivery(conversation,id,false,true);

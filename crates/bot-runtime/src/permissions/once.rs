@@ -3,6 +3,8 @@ use std::path::{Component, Path};
 
 pub(crate) struct Once {
     workspace: String,
+    pub(crate) canonical_root: String,
+    pub(crate) resolved_protected: BTreeMap<String, String>,
     bindings: BTreeMap<String, String>,
 }
 
@@ -36,6 +38,17 @@ impl Runtime {
         if root.is_empty() || (path.is_absolute() && workspace != root) {
             return Err("Workspace unavailable or not authorized".into());
         }
+        let target_bot_id = message.conversation_id.strip_prefix("bot:");
+        let (canonical_root, resolved_protected) = self
+            .resolve_account_workspaces(
+                Some(caller),
+                &caller.owner,
+                root,
+                false,
+                false,
+                target_bot_id,
+            )
+            .await?;
         let bindings = catalog["tools"]
             .as_array()
             .into_iter()
@@ -52,6 +65,8 @@ impl Runtime {
         }
         Ok(Some(Once {
             workspace: workspace.clone(),
+            canonical_root,
+            resolved_protected,
             bindings,
         }))
     }
@@ -134,6 +149,8 @@ fn temporary_access_is_read_only_pinned_and_revocable() {
     );
     let grant = Once {
         workspace: ".".into(),
+        canonical_root: ".".into(),
+        resolved_protected: BTreeMap::new(),
         bindings: BTreeMap::from([("read".into(), "original".into())]),
     };
     job.apply_once(Some(&grant)).unwrap();

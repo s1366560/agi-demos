@@ -398,3 +398,78 @@ async fn activity_read_is_owner_and_revision_scoped_and_never_consumes_chat() {
         .is_empty());
     assert!(rt.read_activity(&key, &id, revision).await.is_err());
 }
+
+#[tokio::test]
+async fn stream_event_page_allows_15s_wait_and_wakes_immediately_while_event_page_clamps_at_5s() {
+    assert_eq!(wakeups::EVENT_PAGE_MAX_WAIT_MS, 5_000);
+    assert_eq!(wakeups::STREAM_EVENT_PAGE_MAX_WAIT_MS, 15_000);
+
+    let store = sqlite::open(Path::new(":memory:")).unwrap();
+    let key = owner();
+    let rt = Runtime::new(store.clone(), Arc::new(Offline));
+    let rev = store.update(&key, |a| Ok(a.tick())).await.unwrap();
+
+    // Spawn stream_event_page first so its timer is actively polled before event_page starts.
+    let long_rt = rt.clone();
+    let long_key = key.clone();
+    let started = tokio::time::Instant::now();
+    let mut long =
+        tokio::spawn(async move { long_rt.stream_event_page(&long_key, rev, 15_000).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!long.is_finished(), "stream_event_page should be waiting");
+
+    // event_page clamps a 15_000ms wait at 5_000ms while the already-running
+    // stream_event_page must remain pending past 5_000ms of real elapsed wait.
+    let short_start = tokio::time::Instant::now();
+    let short_page = timeout(
+        Duration::from_millis(5_800),
+        rt.event_page(&key, rev, 15_000),
+    )
+    .await
+    .expect("event_page should clamp at 5000ms")
+    .unwrap();
+    assert_eq!(short_page.revision, rev);
+    assert!(
+        short_start.elapsed() >= Duration::from_millis(4_900),
+        "event_page should wait ~5000ms when idle"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(5_150),
+        "stream_event_page should have run concurrently for over 5000ms"
+    );
+    assert!(
+        timeout(Duration::from_millis(150), &mut long)
+            .await
+            .is_err(),
+        "stream_event_page should remain pending past 5000ms"
+    );
+    assert!(!long.is_finished());
+
+    // Updating the owner wakes stream_event_page immediately.
+    let next_rev = store.update(&key, |a| Ok(a.tick())).await.unwrap();
+    let woke = timeout(Duration::from_secs(1), long)
+        .await
+        .expect("stream_event_page should wake on update")
+        .unwrap()
+        .unwrap();
+    assert_eq!(woke.revision, next_rev);
+
+    // Zero wait returns immediately, and oversized wait_ms is clamped by max_wait_ms.
+    let immediate = timeout(
+        Duration::from_millis(500),
+        rt.stream_event_page(&key, next_rev, 0),
+    )
+    .await
+    .expect("zero wait should return immediately")
+    .unwrap();
+    assert_eq!(immediate.revision, next_rev);
+
+    let clamped = timeout(
+        Duration::from_secs(1),
+        rt.event_page_bounded(&key, next_rev, 60_000, 150),
+    )
+    .await
+    .expect("oversized wait_ms should be clamped by max_wait_ms")
+    .unwrap();
+    assert_eq!(clamped.revision, next_rev);
+}

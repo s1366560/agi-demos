@@ -7,15 +7,19 @@ mod controls;
 mod coordination;
 mod event_inbox;
 mod failure;
+mod group_work;
 mod history;
 mod inbox;
+mod inbox_view;
 mod legacy;
 mod library;
 mod memory;
+pub use memory::secret_filter;
 mod metering;
 mod mission;
 mod onboarding;
 mod permissions;
+pub mod privacy;
 mod publication;
 pub use agistack_runtime::ExecutionBinding;
 pub use publication::Publication;
@@ -24,10 +28,16 @@ mod reasoning;
 mod recovery;
 mod repository;
 mod review;
+mod roles;
+mod rooms;
 mod routines;
+mod search;
+mod sections;
+mod side;
 mod steering;
 mod store;
 mod templates;
+mod usage;
 mod worker;
 mod workspace;
 use agistack_bot_protocol::*;
@@ -137,6 +147,18 @@ pub trait Ports: Send + Sync {
     /// Best-effort invalidation only. All messages remain recoverable by cursor.
     async fn changed(&self, _caller: &Caller, _revision: i64) {}
 
+    /// Resolve a workspace path to its canonical host path for privacy overlap checks.
+    async fn resolve_folder(&self, caller: &Caller, path: &str) -> Option<String> {
+        let reply = self
+            .request(caller, "tools.catalog", json!({"workspace": path}))
+            .await
+            .ok()?;
+        reply["root"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+    }
+
     async fn request(&self, caller: &Caller, topic: &str, input: Value) -> Result<Value>;
 }
 
@@ -158,6 +180,14 @@ struct Account {
     approvals: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     memories: BTreeMap<String, memory::MemoryBook>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    group_memories: BTreeMap<String, memory::MemoryBook>,
+    #[serde(default, skip_serializing_if = "memory::MemoryBook::is_empty")]
+    team_memory: memory::MemoryBook,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    undone_memory_journal: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    memory_mutation_seq: BTreeMap<String, i64>,
     rooms: BTreeMap<String, BotRoom>,
     #[serde(default)]
     routines: BTreeMap<String, routines::Scheduled>,
@@ -177,6 +207,26 @@ struct Account {
     unread: Option<store::Unread>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     missions: BTreeMap<String, BotMissionLedger>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sections: Vec<BotSection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    private_archives: Vec<BotPrivateArchive>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    room_approvals: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    room_stagnation: BTreeMap<String, rooms::RoomStagnation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    room_goal_stagnant: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    room_goal_review: BTreeMap<String, group_work::RoomGoalReview>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    side_chat_counts: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    side_chat_seqs: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    deleted_side_chats: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    room_mission_cutoffs: BTreeMap<String, BTreeMap<String, u32>>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct BridgeOwner {
@@ -270,6 +320,20 @@ struct Job {
     coordinator_inbox: Vec<BotDomainEvent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     seen_event_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_peer: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    room_round_queue: Vec<String>,
+    #[serde(default)]
+    room_round_sequential: bool,
+    #[serde(default)]
+    room_unified_policy: bool,
+    #[serde(default)]
+    room_post_request: bool,
+    #[serde(default)]
+    room_goal_check: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cross_room_goal_rooms: Vec<String>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 enum Phase {
@@ -353,8 +417,20 @@ impl Runtime {
                 ..Default::default()
             });
         }
+        let inbox = a.project_inbox();
+        let unread_by_conversation = a
+            .unread
+            .as_ref()
+            .map(|u| u.by_conversation(&a))
+            .unwrap_or_default();
         let mut snap = BotSnapshot {
             activity_reads: Some(a.activity_reads),
+            sections: Some(a.sections),
+            inbox: Some(inbox),
+            unread_by_conversation: Some(unread_by_conversation),
+            missions: (!a.missions.is_empty()).then_some(a.missions),
+            private_archives: Some(a.private_archives),
+            side_chat_counts: Some(a.side_chat_counts),
             has_more: None,
             revision: a.seq,
             bots: a.bots.into_values().collect(),
@@ -408,12 +484,34 @@ impl Runtime {
     }
 }
 impl Account {
+    fn review_due(&self) -> Option<i64> {
+        let room_due = self.room_stagnation.values().filter_map(|t| {
+            if t.review_pending && !t.review_in_flight {
+                Some(0)
+            } else if t.review_in_flight && t.review_deadline > 0 {
+                Some(t.review_deadline)
+            } else {
+                None
+            }
+        });
+        let goal_due = self.room_goal_review.values().filter_map(|r| {
+            if r.review_pending && !r.review_in_flight {
+                Some(0)
+            } else if r.review_in_flight && r.review_deadline > 0 {
+                Some(r.review_deadline)
+            } else {
+                None
+            }
+        });
+        room_due.chain(goal_due).min()
+    }
     fn next_due(&self) -> Option<i64> {
         self.jobs
             .values()
             .filter(|j| j.runnable())
             .map(|j| j.due)
             .chain(self.routine_due())
+            .chain(self.review_due())
             .min()
     }
     fn tick(&mut self) -> i64 {
@@ -455,12 +553,14 @@ impl Account {
                 .find(|e| e.task_id == t.task_id)
                 .map(|e| e.message_id.clone())
         });
+        let room_mode = self.classify_room_mode(job, kind, from, to);
         self.events.push(BotEnvelope {
             version: VERSION.into(),
             message_id,
             kind,
             audience: Some(audience),
             visible: Some(visible),
+            room_mode,
             from: from.into(),
             to: to.into(),
             conversation_id: t.conversation_id.clone(),
@@ -514,6 +614,7 @@ impl Account {
         j.seq = self.tick();
         j.task.revision = Some(j.seq);
         j.task.updated_at = now();
+        let conv_id = j.task.conversation_id.clone();
         let parent = j
             .task
             .parent_task_id
@@ -526,6 +627,7 @@ impl Account {
             self.project_reviews(&mut owner);
             self.jobs.insert(owner.task.task_id.clone(), owner);
         }
+        self.sync_mission_tasks(&conv_id);
     }
 }
 impl Job {
@@ -554,6 +656,7 @@ impl Job {
         self.fence.clear();
         if s != BotState::WaitingApproval {
             self.task.approval = None;
+            self.pending_peer = None;
         } else if let Phase::Tool(call) = &self.phase {
             let file = self.task.changes.is_some();
             self.task.approval = Some(BotApproval {
@@ -639,6 +742,13 @@ impl Job {
             acp_selection: None,
             coordinator_inbox: vec![],
             seen_event_keys: vec![],
+            pending_peer: None,
+            room_round_queue: vec![],
+            room_round_sequential: false,
+            room_unified_policy: false,
+            room_post_request: false,
+            room_goal_check: false,
+            cross_room_goal_rooms: vec![],
         }
     }
 }

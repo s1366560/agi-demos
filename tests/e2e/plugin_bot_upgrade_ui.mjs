@@ -85,7 +85,7 @@ test('Bot pages keep their original UI and send work to the live version through
     async function checkUi(doc){
       await doc.page.bringToFront();
       const app=botSurfaces(doc.page).app;
-      await app.locator('.bot-top').getByText(botName,{exact:true}).first().waitFor();
+      await app.locator('.bt-island').getByText(botName,{exact:true}).first().waitFor();
       await assertGuestBoundary(app);
       assert.equal(await app.getAttribute('data-test-version'),doc.next?'0.3.1':null);
     }

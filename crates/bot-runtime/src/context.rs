@@ -173,7 +173,7 @@ impl Job {
         if self.task.memory_receipt.is_some() {
             return Err("Keep memory changes separate from requests to share information".into());
         }
-        if !self.context.guarded && item.get("excerpts").is_none() {
+        if !self.context.guarded && !self.is_strictly_guarded() && item.get("excerpts").is_none() {
             return item["objective"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty() && s.len() <= 65536)
@@ -295,7 +295,7 @@ impl Account {
         let isolated = j.task.memory_receipt.is_some() || j.check_prior_work();
         j.phase != Phase::Observe
             && self.targets(j).is_empty()
-            && (isolated || tools.is_empty() && self.active_context(j).is_empty())
+            && (isolated || (tools.is_empty() && self.active_context(j).is_empty()))
     }
 
     pub(crate) fn assemble_context(
@@ -330,16 +330,8 @@ impl Account {
         let tools=tools.iter().map(|t|json!({"name":t["name"],"description":t["description"],"parameters":t["parameters"]})).collect::<Vec<_>>();
         let direct = !observe && targets.is_empty() && tools.is_empty() && tasks.is_empty();
         let memories = self.memory_for(j);
-        let guarded = j.task.memory_receipt.is_some()
-            || !b.instructions.is_empty()
-            || !b.skills.is_empty()
-            || !history.is_empty()
-            || !memories.is_empty()
-            || !reference.is_empty()
-            || !tasks.is_empty()
-            || !j.input.is_empty()
-            || !j.reviews.is_empty()
-            || j.depth != 0;
+        let has_history = !history.is_empty();
+        let guarded = j.is_strictly_guarded();
         let generation = j.context.generation()?;
         let (instruction, base) = policy.unwrap_or_else(|| {
             (
@@ -351,7 +343,8 @@ impl Account {
         let (version, mut system, mut tool) = if recovery {
             templates::recovery()
         } else {
-            let (version, system) = templates::select(j, direct, guarded, generation, &instruction);
+            let (version, system) =
+                templates::select(j, direct, guarded, has_history, generation, &instruction);
             (
                 version,
                 system,
@@ -381,6 +374,7 @@ impl Account {
             history::offer_read(j, &mut tool);
         }
         j.restrict_decision(&mut tool, !tasks.is_empty());
+        self.restrict_team_action(j, &mut system, &mut tool, direct);
         if !recovery && repository::eligible(j, &tools) {
             repository::offer(&mut system, &mut tool);
         }
@@ -412,22 +406,25 @@ impl Account {
         let required_count = required_history.len();
         let fixed_updates = updates.len();
         let mut ctx = json!({
-            "identity":{"name":b.name,"purpose":b.description,"role":b.role,"instructions":b.instructions,"skills":b.skills,"memory":[]},
+            "identity":{"name":b.name,"purpose":b.description,"role":b.role,"instructions":b.instructions,"skills":b.skills,"memory":[],"is_main":b.is_main==Some(true),"private":b.private==Some(true)},
             "request":j.task.objective,"request_source":if j.depth>0 {"delegation"}else if j.task.routine_id.is_some() {"routine"}else{"user"},
             "message_id":j.context.origin,"requirements":requirements,"revision":j.context.revision,"mentions":j.mentions,
             "updates":updates,"history":required_history,"active_tasks":[],"targets":targets,"tools":tools,
             "review":j.phase==Phase::Review,"observe":observe,"routine":j.task.routine_id.is_some(),
             "output":"Call bot_decide exactly once."});
+        self.restrict_post_to_group(j, &mut ctx, &mut system, &mut tool, direct);
+        self.inject_room_context(j, &mut ctx, &mut system);
+        self.restrict_room_action(j, &mut ctx, &mut system, &mut tool, direct);
+        self.restrict_memory_action(j, &mut system, &mut tool, direct);
         if !recovery && !observe && !personal {
-            if j.autonomous() {
-                restrict_collaboration(&mut tool, &targets);
-                if !targets.is_empty()
-                    && tools
-                        .iter()
-                        .any(|t| matches!(t["name"].as_str(), Some("write" | "edit" | "patch")))
-                {
-                    system.push_str("\nVerify simple file changes using your own read-back. Never delegate a completed write for verification. For an independent review, share only a read-only objective and the permitted inputs.");
-                }
+            restrict_collaboration(&mut tool, &targets, &tools, j.autonomous());
+            if j.autonomous()
+                && !targets.is_empty()
+                && tools
+                    .iter()
+                    .any(|t| matches!(t["name"].as_str(), Some("write" | "edit" | "patch")))
+            {
+                system.push_str("\nVerify simple file changes using your own read-back. Never delegate a completed write for verification. For an independent review, share only a read-only objective and the permitted inputs.");
             }
             j.offer_workspace(&mut ctx, &mut system, &mut tool);
             if targets.iter().any(|t| t["target"] == "agent:default") {
@@ -553,7 +550,7 @@ impl Account {
                 measured += delta;
             }
         }
-        let mut add = |key: &str, item: Value, front: bool| {
+        let add = |ctx: &mut Value, measured: &mut usize, key: &str, item: Value, front: bool| {
             let bytes = item.to_string();
             let delta = meter.total(1, &bytes);
             if measured.saturating_add(delta) > optional_limit {
@@ -567,17 +564,18 @@ impl Account {
             let arr = items.as_array_mut().expect("context array");
             let at = if front { 0 } else { arr.len() };
             arr.insert(at, item);
-            measured += delta;
+            *measured += delta;
             true
         };
         for entry in optional.into_iter().rev() {
-            if !add("updates", entry, true) {
+            if !add(&mut ctx, &mut measured, "updates", entry, true) {
                 break;
             }
         }
         for memory in memories.into_iter().rev() {
-            add("memory", json!(memory), true);
+            add(&mut ctx, &mut measured, "memory", json!(memory), true);
         }
+        self.pack_scoped_memories(j, &mut ctx, &meter, &mut measured, optional_limit);
         // Keep a way back to older work even if long recent messages
         // exhaust the window. The host only honors selections it offered.
         let (anchors, recent): (Vec<_>, Vec<_>) = chat.into_iter().partition(|v| {
@@ -588,7 +586,9 @@ impl Account {
         });
         let mut truncated_history = 0;
         for mut message in anchors.into_iter().rev().chain(recent.into_iter().rev()) {
-            if add("history", message.clone(), true) || message["source"] == "index" {
+            if add(&mut ctx, &mut measured, "history", message.clone(), true)
+                || message["source"] == "index"
+            {
                 continue;
             }
             // An omitted receipt must remain distinguishable from a task that
@@ -596,12 +596,12 @@ impl Account {
             message.as_object_mut().and_then(|m| m.remove("reviews"));
             message["text"] = json!(clip(message["text"].as_str().unwrap_or(""), 96));
             message["truncated"] = json!(true);
-            if add("history", message, true) {
+            if add(&mut ctx, &mut measured, "history", message, true) {
                 truncated_history += 1;
             }
         }
         if j.depth == 0 {
-            if let Some(ledger) = self.mission_context(&j.task.conversation_id) {
+            if let Some(ledger) = self.mission_context_for(&j.task.conversation_id, &j.config.id) {
                 let delta = meter.total(1, &ledger.to_string());
                 if measured.saturating_add(delta) <= optional_limit {
                     ctx["mission_ledger"] = ledger;
@@ -670,9 +670,9 @@ impl Account {
     }
 }
 
-// Only expose actions supported by the current task's live collaborators.
-// The runtime independently rechecks membership when applying the proposal.
-fn restrict_collaboration(tool: &mut Value, targets: &[Value]) {
+// Only expose actions supported by the current task's live collaborators and tools.
+// The runtime independently rechecks membership and grants when applying the proposal.
+fn restrict_collaboration(tool: &mut Value, targets: &[Value], tools: &[Value], autonomous: bool) {
     let props = &mut tool["parameters"]["properties"];
     let has_bot = targets
         .iter()
@@ -681,17 +681,25 @@ fn restrict_collaboration(tool: &mut Value, targets: &[Value]) {
         actions.retain(|v| match v.as_str() {
             Some("message") => has_bot,
             Some("delegate") => !targets.is_empty(),
+            Some("tool") => !tools.is_empty(),
             _ => true,
         });
     }
-    if targets.is_empty() {
-        if let Some(fields) = props.as_object_mut() {
+    if let Some(fields) = props.as_object_mut() {
+        if targets.is_empty() {
             fields.remove("assignments");
             fields.remove("report_first");
         }
-    } else if let Some(assignments) = props.get_mut("assignments") {
-        assignments["items"]["properties"]["target"]["enum"] =
-            Value::Array(targets.iter().map(|t| t["target"].clone()).collect());
+        if tools.is_empty() {
+            fields.remove("tool");
+            fields.remove("arguments");
+        }
+    }
+    if autonomous && !targets.is_empty() {
+        if let Some(assignments) = props.get_mut("assignments") {
+            assignments["items"]["properties"]["target"]["enum"] =
+                Value::Array(targets.iter().map(|t| t["target"].clone()).collect());
+        }
     }
 }
 
@@ -717,7 +725,8 @@ fn decision_tool(j: &Job, mut tool: Value, direct: bool, guarded: bool, referenc
                 .unwrap()
                 .push(json!("propose_memory"));
             props["locale"] = json!({"type":"string","enum":["zh","en"],"description":"Language for a private preference confirmation."});
-            props["memory"]["description"]=json!("For propose_memory, supply the exact user preference from request, omitting surrounding instructions, trailing punctuation and temporary information. The UI handles confirmation.");
+            props["memory"]["description"] =
+                json!("For propose_memory: exact user preference excerpt from request.");
         }
         if j.context.template_generation == Some(2) && (j.steps == 0 || j.context.pending_reminder)
         {
@@ -752,6 +761,11 @@ fn decision_tool(j: &Job, mut tool: Value, direct: bool, guarded: bool, referenc
 impl Source {
     pub(super) fn user_revision(&self) -> Option<u32> {
         (self.kind == Kind::User).then_some(self.revision)
+    }
+    pub(super) fn user_ref(&self) -> Option<&str> {
+        (self.kind == Kind::User)
+            .then_some(self.reference.as_deref())
+            .flatten()
     }
     pub(super) fn peer_or_status(&self) -> bool {
         matches!(self.kind, Kind::Peer | Kind::Status)

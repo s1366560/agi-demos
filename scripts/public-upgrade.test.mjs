@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -79,8 +79,8 @@ test('cloud probes check stable Desktop identity and active Sandbox provider', a
 });
 
 function fixture(t) {
-  const dir = mkdtempDisposableSync(join(tmpdir(), 'release-review-'));
-  t.after(() => dir.remove());
+  const dir = mkdtempSync(join(tmpdir(), 'release-review-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sent = [];
   const report = {
     id:pkg.id, version:pkg.version, signer_key_id:pkg.signer, trusted:true, entries_valid:true,
@@ -101,8 +101,8 @@ function fixture(t) {
     },
     async pollPluginTask() { return {status:'done', needs_restart:false}; },
   };
-  const api = publicHost({t, host, profile:'desktop', dataDir:dir.path});
-  return {api, host, report, sent, root:dir.path};
+  const api = publicHost({t, host, profile:'desktop', dataDir:dir});
+  return {api, host, report, sent, root:dir};
 }
 
 test('public upgrades pass the exact signed review only when upgrading across the runtime skills change', async t => {
@@ -207,6 +207,54 @@ test('Skills adds just the settings view when upgrading from the single-tool rel
   report.update_review.missing_permissions.push('event:handle:tools.invoke.skill');
   await assert.rejects(api.update(target));
   assert.equal(sent.length, 1);
+});
+
+test('Bot 0.3.0 -> 0.4.0 reviews only the exact 14 new route grants', async t => {
+  const {api, report, sent} = fixture(t);
+  const id = 'agistack.bot';
+  const target = {id, version:'0.4.0', signer:pkg.signer, spec:id+'@0.4.0'};
+  const added = [
+    'route:register:/bootstrap',
+    'route:register:/sections',
+    'route:register:/privacy/release',
+    'route:register:/rooms/stop',
+    'route:register:/rooms/todos',
+    'route:register:/rooms/tasks',
+    'route:register:/rooms/goal',
+    'route:register:/memories/journal',
+    'route:register:/memories/undo',
+    'route:register:/search',
+    'route:register:/side',
+    'route:register:/side/{id}',
+    'route:register:/usage',
+    'route:register:/bots/batch-model',
+  ];
+  Object.assign(report, {
+    id,
+    version: target.version,
+    installed_version: '0.3.0',
+    added_permissions: added.toSorted(),
+    removed_permissions: [],
+  });
+  Object.assign(report.update_review, {
+    plugin_id: id,
+    current_version: '0.3.0',
+    target_version: target.version,
+    missing_permissions: [...added],
+  });
+  await api.update(target);
+  assert.ok(sent[0].approved_review === report.update_review);
+
+  report.added_permissions.push('sandbox:exec');
+  report.update_review.missing_permissions.push('sandbox:exec');
+  await assert.rejects(api.update(target));
+  assert.equal(sent.length, 1);
+
+  report.installed_version = '0.4.0';
+  report.added_permissions = [];
+  report.update_review = undefined;
+  await api.update(target);
+  assert.ok(!('approved_review' in sent[1]));
 });
 
 test('public upgrade baselines isolate obsolete guest contracts and verify Browser gains a UI', async () => {

@@ -6,6 +6,7 @@ import { createTestUiSdk } from '@agistack/plugin-testkit/ui';
 import { combine, draftBot, useBotClient } from './client';
 import { message, task } from './fixtures';
 import { useTimeline } from './timeline';
+import { useOutbox } from './useOutbox';
 
 import type { BotSnapshot } from '@agistack/bot-contracts/generated/BotSnapshot';
 
@@ -182,6 +183,59 @@ it('streams incremental snapshots via routes.eventSource without polling /events
   view.unmount();
 });
 
+it('triggers memoryUpdatedAt on incoming SSE Memory updated progress envelopes without firing on initial snapshot', async () => {
+  const historicalMemoryNotice = {
+    ...message,
+    seq: 1,
+    message_id: 'mem-old',
+    type: 'task.progress' as const,
+    visible: false,
+    audience: 'activity' as const,
+    payload: { progress_code: 'memory_updated', text: 'Memory updated', objective: '', deliverables: [] },
+  };
+  const fetch = vi.fn(async (path: string) => {
+    if (path === '/snapshot') {
+      return { revision: 1, bots: [], rooms: [], tasks: [], messages: [historicalMemoryNotice] };
+    }
+    throw new Error('Unexpected poll: ' + path);
+  });
+  let pushFrame: ((value: unknown) => void) | undefined;
+  const eventSource = vi.fn(function () {
+    return {
+      async *[Symbol.asyncIterator]() {
+        const frame = await new Promise<unknown>((resolve) => {
+          pushFrame = resolve;
+        });
+        yield frame;
+        await new Promise(() => {});
+      },
+    };
+  });
+  const sdk = { routes: { fetch, eventSource } } as unknown as Parameters<typeof useBotClient>[0];
+  const view = renderHook(() => useBotClient(sdk));
+  await waitFor(() => expect(view.result.current.data?.revision).toBe(1));
+  expect(view.result.current.memoryUpdatedAt).toBe(0);
+
+  await waitFor(() => expect(eventSource).toHaveBeenCalledTimes(1));
+  await act(async () => {
+    pushFrame?.({
+      revision: 2,
+      bots: [],
+      rooms: [],
+      tasks: [],
+      messages: [
+        {
+          ...historicalMemoryNotice,
+          seq: 2,
+          message_id: 'mem-new',
+        },
+      ],
+    });
+  });
+  await waitFor(() => expect(view.result.current.memoryUpdatedAt).toBeGreaterThan(0));
+  view.unmount();
+});
+
 it('keeps one Bot stream across tabs, polls without waiting and takes over at its own cursor', async () => {
   let busy = false;
   const request = vi.fn(async (_name: string, options: LockOptions, run: LockGrantedCallback<void>) => {
@@ -248,3 +302,73 @@ it('falls back to /events long-polling when /stream returns 404', async () => {
   view.unmount();
 });
 
+it('merges saveBot and saveRoom directly without calling /snapshot while SSE /stream is active', async () => {
+  const initialBot = { ...draftBot(), id: 'b1', version: 1, name: 'Alpha' };
+  const updatedBot = { ...initialBot, version: 2, name: 'Alpha Updated' };
+  const initialRoom = { id: 'r1', name: 'Room One', host_id: 'b1', members: ['b1'], version: 1, archived: false };
+  const updatedRoom = { ...initialRoom, version: 2, name: 'Room Renamed' };
+  const fetch = vi.fn(async (path: string) => {
+    if (path === '/snapshot') {
+      return { revision: 1, bots: [initialBot], rooms: [initialRoom], tasks: [], messages: [] };
+    }
+    if (path === '/bots') return updatedBot;
+    if (path === '/rooms') return updatedRoom;
+    throw new Error('Unexpected fetch: ' + path);
+  });
+  const eventSource = vi.fn((_path: string, { signal }: { signal?: AbortSignal }) => ({
+    async *[Symbol.asyncIterator]() {
+      await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+    },
+  }));
+  const { sdk } = createTestUiSdk('agistack.bot', { scope: { locale: 'en' } });
+  sdk.routes.fetch = fetch as unknown as typeof sdk.routes.fetch;
+  sdk.routes.eventSource = eventSource as unknown as typeof sdk.routes.eventSource;
+  const view = renderHook(() => useBotClient(sdk));
+  await waitFor(() => expect(view.result.current.data?.revision).toBe(1));
+  await waitFor(() => expect(eventSource).toHaveBeenCalledTimes(1));
+
+  await act(async () => {
+    await view.result.current.saveBot(initialBot);
+  });
+  expect(view.result.current.data?.bots[0]).toEqual(updatedBot);
+
+  await act(async () => {
+    await view.result.current.saveRoom(initialRoom);
+  });
+  expect(view.result.current.data?.rooms[0]).toEqual(updatedRoom);
+
+  const snapshotCalls = fetch.mock.calls.filter(([path]) => path === '/snapshot');
+  expect(snapshotCalls).toHaveLength(1);
+  expect(eventSource).toHaveBeenCalledTimes(1);
+  view.unmount();
+});
+
+it('uses sdk.scope locale instead of document.documentElement.lang for control and outbox errors', async () => {
+  const prevLang = document.documentElement.lang;
+  document.documentElement.lang = 'en';
+  try {
+    const fetch = vi.fn(async (path: string) => {
+      if (path === '/snapshot') return snapshot;
+      if (path === '/control') throw Object.assign(new Error('Forbidden'), { status: 403 });
+      return snapshot;
+    });
+    const { sdk } = createTestUiSdk('agistack.bot', { scope: { locale: 'zh-CN' }, fetch });
+    const view = renderHook(() => {
+      const client = useBotClient(sdk);
+      const outbox = useOutbox(client, 'bot:host', client.data?.messages);
+      return { client, outbox };
+    });
+    await waitFor(() => expect(view.result.current.client.data?.revision).toBe(1));
+    await act(async () => {
+      await view.result.current.client.control({ task_id: 't1', action: 'read_activity' });
+    });
+    expect(view.result.current.client.error).toBe('没有访问权限，请检查授权。');
+    await act(async () => {
+      await view.result.current.outbox.discard('missing-id');
+    });
+    expect(view.result.current.client.error).toBe('未能移除本机的投递记录。');
+    view.unmount();
+  } finally {
+    document.documentElement.lang = prevLang;
+  }
+});

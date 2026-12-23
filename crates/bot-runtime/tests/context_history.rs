@@ -107,7 +107,7 @@ async fn followup_includes_peer_return_without_promoting_it_to_a_current_review(
     let calls = port.0.lock().unwrap();
     let last = calls.last().unwrap();
     assert!(last["reviews"].is_null());
-    assert_eq!(last["restricted_sharing"], true);
+    assert!(last["restricted_sharing"].is_null());
     let answer = last["history"]
         .as_array()
         .unwrap()

@@ -23,7 +23,7 @@ function toggle(list: string[], id: string) {
 export function Connections({ value, patch, catalog, bots, suggested, moved, permissions }: Props) {
   const { bt } = useBotI18n();
   const available = new Set([
-    ...bots.filter(b => !b.disabled && !b.archived && b.id !== value.id).map(b => 'bot:' + b.id),
+    ...bots.filter(b => !b.disabled && !b.archived && !b.private && b.id !== value.id).map(b => 'bot:' + b.id),
     ...catalog?.targets.filter(t => !t.startsWith('bot:')) ?? [],
   ]);
   available.delete('bot:' + value.id);

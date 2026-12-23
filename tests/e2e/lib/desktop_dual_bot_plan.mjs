@@ -19,10 +19,11 @@ const botEdits = [
   ['backend/src/policy.rs', 'matches!(*kind, "bot" | "room")', '*kind == "bot"'],
   ['ui/src/BotWorkspace.tsx', /^[\s\S]+$/, source => source
     .replace('data?.rooms.filter(r => !r.archived)', 'data?.rooms.filter(() => false)')
-    .replace('<main className="bot-main"', '<main data-dual="next" className="bot-main"')
-    .replace('onClick={createRoom} disabled={!data.bots.some(b => !b.disabled && !b.archived)}',
-      'onClick={createRoom} disabled')
-    .replace('[...data.bots, ...data.rooms].map', 'data.bots.map')],
+    .replace('<main className="bot-main"', '<main data-dual="next" className="bot-main"')],
+  ['ui/src/sidebarModel.ts', 'data.rooms.filter((r) => !r.archived)', 'data.rooms.filter(() => false)'],
+  ['ui/src/TeamSidebar.tsx',
+    'disabled: !data || !model.hasActiveBots, onSelect: () => onCreateRoom()',
+    'disabled: true, onSelect: () => onCreateRoom()'],
 ];
 
 export async function botTurn({ get, post, mock, gates }, message) {
@@ -90,11 +91,11 @@ async function probeBot(ctx) {
 
 async function verifyBot(root, next) {
   const main = root.locator('.bot-main');
-  const direct = root.locator('.bot-switch[title="' + botName + '"]');
+  const direct = root.locator('.bt-sidebar button[title="' + botName + '"]');
   await direct.waitFor();
   assert.equal(await main.getAttribute('data-dual'), next ? 'next' : null);
   assert.equal(await direct.getAttribute('aria-current'), 'true');
-  assert.equal(await root.locator('.bot-switch[title="' + roomName + '"]').count(), next ? 0 : 1);
+  assert.equal(await root.locator('.bt-sidebar button[title="' + roomName + '"]').count(), next ? 0 : 1);
   return direct;
 }
 

@@ -136,7 +136,43 @@ async fn desktop_upgrade_accepts_only_the_original_polling_bot_contracts() {
     let temp = tempfile::tempdir().unwrap();
     let manager = boot_packaged_profile(HostProfile::Desktop, temp.path()).await;
     let kernel = manager.kernel();
-    let mut bot = agistack_bot::manifest();
+    let v0_4_0_routes = [
+        "/bootstrap",
+        "/sections",
+        "/privacy/release",
+        "/rooms/stop",
+        "/rooms/todos",
+        "/rooms/tasks",
+        "/rooms/goal",
+        "/memories/journal",
+        "/memories/undo",
+        "/search",
+        "/side",
+        "/side/{id}",
+        "/usage",
+        "/bots/batch-model",
+    ];
+    let mut bot_v0_3 = agistack_bot::manifest();
+    bot_v0_3
+        .routes
+        .retain(|route| !v0_4_0_routes.contains(&route.path.as_str()));
+    bot_v0_3.permissions.required.retain(|cap| {
+        cap.strip_prefix("route:register:")
+            .is_none_or(|path| !v0_4_0_routes.contains(&path))
+    });
+    for version in [
+        "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5", "0.3.6",
+    ] {
+        bot_v0_3.version = version.into();
+        kernel.preflight_guest_service(&bot_v0_3).unwrap();
+        let mut invalid = bot_v0_3.clone();
+        invalid.permissions.required.push("sandbox:exec".into());
+        assert!(kernel.preflight_guest_service(&invalid).is_err());
+    }
+    bot_v0_3.version = "0.3.7".into();
+    assert!(kernel.preflight_guest_service(&bot_v0_3).is_err());
+
+    let mut bot = bot_v0_3;
     bot.routes.retain(|route| route.path != "/stream");
     bot.events
         .publishes

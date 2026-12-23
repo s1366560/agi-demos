@@ -64,6 +64,25 @@ impl Runtime {
             received=result.is_ok(),usage=result.as_ref().ok().and_then(|v|v["usage"].as_u64()),
             "Bot configuration draft");
         let response = result?;
+        let (input_tokens, output_tokens, total_tokens) = usage::extract_tokens(&response);
+        let (provider, model) =
+            usage::resolve_provider_model(&response, None, None, &draft.provider, &draft.model);
+        let _ = self
+            .record_standalone_usage(
+                &c.owner,
+                usage::UsageRecord {
+                    ts: now(),
+                    bot_id: draft.id.clone(),
+                    conversation_id: String::new(),
+                    provider,
+                    model,
+                    kind: BotUsageKind::Suggest,
+                    input_tokens,
+                    output_tokens,
+                    total_tokens,
+                },
+            )
+            .await;
         let d = &response["arguments"];
         Ok(BotDefinition {
             name: required(d, "name", 256)?,

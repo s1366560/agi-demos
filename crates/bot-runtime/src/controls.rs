@@ -30,6 +30,7 @@ impl Job {
                             | "tool"
                             | "schedule"
                             | "propose_memory"
+                            | "memory_action"
                             | "draft"
                             | "answer"
                     )

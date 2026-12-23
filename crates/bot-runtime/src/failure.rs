@@ -122,6 +122,7 @@ impl Job {
                 | "NO_DECISION_CALL"
                 | "MULTIPLE_DECISION_CALLS"
                 | "MODEL_BINDING_CHANGED"
+                | "MODEL_UNAVAILABLE"
                 | "PROVIDER_UNAVAILABLE"
                 | "PROVIDER_REQUEST_REJECTED"
                 | "PROVIDER_STREAM_REJECTED"
