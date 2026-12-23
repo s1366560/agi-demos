@@ -204,11 +204,46 @@ function buildLockIndex(repoRoot) {
   return { byName };
 }
 
-function resolveExternalLockSubgraph(lockIndex, workspaceCrateNames, externalRoots) {
+function resolveExternalLockSubgraph(
+  lockIndex,
+  workspaceCrateNames,
+  externalRoots,
+  activeWorkspaceCrates = [],
+) {
   if (!lockIndex) return [];
+  const externalRootSet = new Set(externalRoots);
   const seen = new Set();
-  const stack = [...externalRoots];
+  const stack = [];
   const entries = [];
+  const seededNames = new Set();
+
+  // Seed from active workspace crates' resolved Cargo.lock dependency edges (preserving
+  // exact version disambiguators when multiple versions of an external crate are retained)
+  for (const wsName of [...new Set(activeWorkspaceCrates)].sort()) {
+    const wsPkg = (lockIndex.byName.get(wsName) ?? []).find((p) => !p.source);
+    if (!wsPkg) continue;
+    const resolvedExtDeps = [];
+    for (const depSpec of wsPkg.dependencies) {
+      const depName = depSpec.split(/\s+/)[0];
+      if (workspaceCrateNames.has(depName) || !externalRootSet.has(depName)) continue;
+      resolvedExtDeps.push(depSpec);
+      seededNames.add(depName);
+      stack.push(depSpec);
+    }
+    if (resolvedExtDeps.length > 0) {
+      entries.push({
+        name: `workspace:${wsName}`,
+        version: 'workspace',
+        checksum: null,
+        dependencies: [...new Set(resolvedExtDeps)].sort(),
+      });
+    }
+  }
+
+  for (const ext of externalRoots) {
+    if (!seededNames.has(ext)) stack.push(ext);
+  }
+
   while (stack.length > 0) {
     const depSpec = stack.pop();
     const parts = depSpec.split(/\s+/);
@@ -369,7 +404,18 @@ export function resolvePluginGraph(repoRoot, inventory) {
       : [];
     if (usesUiBundler) watchedExactFiles.push('.node-version');
 
-    const lockSubgraph = resolveExternalLockSubgraph(lockIndex, workspaceCrateNames, externalRoots);
+    const activeWorkspaceCrates = [];
+    if (plugin.backendPackageName) activeWorkspaceCrates.push(plugin.backendPackageName);
+    for (const dir of workspaceCrateDirs) {
+      const info = crates.byDir.get(dir);
+      if (info?.name) activeWorkspaceCrates.push(info.name);
+    }
+    const lockSubgraph = resolveExternalLockSubgraph(
+      lockIndex,
+      workspaceCrateNames,
+      externalRoots,
+      activeWorkspaceCrates,
+    );
     const uiLockSubgraph = usesUiBundler
       ? resolveUiLockSubgraph(pnpmLock, `${plugin.dir}/ui`, {
         externalModules: SHARED_UI_EXTERNAL_MODULES,

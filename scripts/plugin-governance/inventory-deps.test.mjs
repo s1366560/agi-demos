@@ -231,6 +231,37 @@ test('input_digest ignores non-packaged tests and unrelated Cargo.lock entries, 
   assert.notEqual(assetNode3.contentDigest, assetNode2.contentDigest);
   assert.equal(affectedPluginsForFiles(assetGraph1, ['plugins/agistack.alpha/docs/tests/example.json']).has('agistack.alpha'), true);
   assert.equal(affectedPluginsForFiles(assetGraph1, ['plugins/agistack.alpha/docs/__tests__/spec.json']).has('agistack.alpha'), true);
+
+  // Workspace crate switching between two retained external versions in Cargo.lock MUST change contentDigest
+  const dualSerdeLock = (sdkSerdeSpec) => [
+    'version = 4',
+    '[[package]]',
+    'name = "agistack-alpha"',
+    'version = "0.3.0"',
+    'dependencies = ["agistack-plugin-sdk"]',
+    '[[package]]',
+    'name = "agistack-plugin-sdk"',
+    'version = "0.2.0"',
+    `dependencies = ["${sdkSerdeSpec}"]`,
+    '[[package]]',
+    'name = "agistack-unrelated"',
+    'version = "0.2.0"',
+    'dependencies = ["serde 1.0.200", "serde 2.0.0"]',
+    '[[package]]',
+    'name = "serde"',
+    'version = "1.0.200"',
+    `checksum = "${'1'.repeat(64)}"`,
+    '[[package]]',
+    'name = "serde"',
+    'version = "2.0.0"',
+    `checksum = "${'3'.repeat(64)}"`,
+  ].join('\n');
+  write('Cargo.lock', dualSerdeLock('serde 1.0.200'));
+  const edge1 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  write('Cargo.lock', dualSerdeLock('serde 2.0.0'));
+  const edge2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  assert.notEqual(edge2.contentDigest, edge1.contentDigest);
+  assert.notEqual(edge2.inputDigest, edge1.inputDigest);
 });
 
 test('uiLockSubgraph captures resolved non-external pnpm UI dependencies and detects pnpm-lock.yaml changes in digests', (t) => {
