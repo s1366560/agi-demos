@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { loadBaseline } from './baseline.mjs';
+import { TRUSTED_KEY_ID, UNTRUSTED_KEY_ID, createSyntheticWorkspace } from './fixtures.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
+const CLI = path.join(REPO_ROOT, 'scripts/plugin-governance/cli.mjs');
+
+function runCli(args, opts = {}) {
+  return execFileSync(process.execPath, [CLI, ...args], {
+    cwd: opts.cwd ?? REPO_ROOT,
+    encoding: 'utf8',
+    env: { ...process.env, PLUGIN_SIGNING_KEY_B64: '', MARKET_SIGNING_KEY_B64: '' },
+  });
+}
+
+test('loadBaseline normalizes both release-state.json and DSH v1 market index.json formats', (t) => {
+  const fx = createSyntheticWorkspace(t);
+  const statePath = path.join(fx.root, 'release-state.json');
+  writeFileSync(statePath, JSON.stringify(fx.buildBaseline(), null, 2));
+  const fromState = loadBaseline(statePath);
+  assert.equal(fromState.trusted_publisher_key_id, TRUSTED_KEY_ID);
+  assert.equal(fromState.packages['agistack.agent-runtime'].latest_stable_version, '0.3.13');
+
+  // DSH v1 index.json format produced by `agistack-host plugin index-gen`
+  const indexPath = path.join(fx.root, 'index.json');
+  writeFileSync(indexPath, JSON.stringify({
+    version: 1,
+    title: 'AGI Stack Official Market',
+    packages: [
+      {
+        id: 'agistack.agent-runtime',
+        version: '0.3.13',
+        versions: [
+          {
+            version: '0.4.0-rc.1',
+            prerelease: true,
+            signer_key_id: TRUSTED_KEY_ID,
+            sha256: 'c'.repeat(64),
+          },
+          {
+            version: '0.3.13',
+            prerelease: false,
+            signer_key_id: TRUSTED_KEY_ID,
+            sha256: 'd'.repeat(64),
+          },
+        ],
+      },
+      {
+        id: 'agistack.bot',
+        version: '0.3.6',
+        versions: [
+          {
+            version: '0.3.6',
+            prerelease: false,
+            signer_key_id: UNTRUSTED_KEY_ID,
+            sha256: 'e'.repeat(64),
+          },
+        ],
+      },
+    ],
+  }, null, 2));
+  const fromIndex = loadBaseline(indexPath, { trustedKeyIds: [TRUSTED_KEY_ID] });
+  assert.equal(fromIndex.packages['agistack.agent-runtime'].latest_stable_version, '0.3.13');
+  assert.equal(fromIndex.packages['agistack.agent-runtime'].latest_prerelease_version, '0.4.0-rc.1');
+  assert.equal(fromIndex.packages['agistack.agent-runtime'].trusted, true);
+  assert.equal(fromIndex.packages['agistack.bot'].trusted, false);
+});
+
+test('CLI inventory and deps commands work read-only against the real repository with zero secrets', () => {
+  const invOut = JSON.parse(runCli(['inventory', '--root', REPO_ROOT, '--json']));
+  assert.equal(invOut.official_count, 24);
+  assert.equal(invOut.curated_count, 4);
+  assert.equal(invOut.toolchain.rustChannel, '1.100.1');
+
+  const depsOut = JSON.parse(runCli([
+    'deps', '--root', REPO_ROOT, '--changed-files', 'crates/plugin-abi/src/manifest.rs', '--json',
+  ]));
+  assert.equal(depsOut.affected_count, 22);
+  assert.ok(depsOut.affected['agistack.agent-runtime']);
+  assert.equal(depsOut.affected['agistack.browser'], undefined);
+});
+
+test('CLI precheck and plan succeed on clean dev PR and exit non-zero on real signer/corruption blockers', (t) => {
+  const fx = createSyntheticWorkspace(t);
+  const baselinePath = path.join(fx.root, 'baseline.json');
+  writeFileSync(baselinePath, JSON.stringify(fx.buildBaseline(), null, 2));
+
+  // Dev PR changes agistack.agent-runtime without claiming a formal version
+  fx.write('plugins/agistack.agent-runtime/backend/src/lib.rs', 'pub fn run_agent() -> u32 { 55 }\n');
+  fx.writeChangeset('dev-pr.json', {
+    schema_version: 1,
+    id: 'dev-pr',
+    summary: 'Update agent runtime',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+
+  const precheckJson = JSON.parse(runCli([
+    'precheck', '--root', fx.root, '--baseline', baselinePath, '--format', 'json',
+  ]));
+  assert.equal(precheckJson.status, 'PR_PRECHECK_OK');
+  assert.equal(precheckJson.items.find((i) => i.plugin_id === 'agistack.agent-runtime').to_version, '0.3.14');
+
+  const planMd = runCli(['plan', '--root', fx.root, '--baseline', baselinePath, '--format', 'markdown']);
+  assert.match(planMd, /0\.3\.13 -> 0\.3\.14/);
+
+  // Inject untrusted signer into baseline -> CLI MUST exit non-zero (hard block)
+  const badBaselinePath = path.join(fx.root, 'bad-baseline.json');
+  writeFileSync(badBaselinePath, JSON.stringify(fx.buildBaseline({
+    'agistack.bot': { signer_key_id: UNTRUSTED_KEY_ID, trusted: false },
+  }), null, 2));
+  assert.throws(
+    () => runCli(['plan', '--root', fx.root, '--baseline', badBaselinePath, '--format', 'json']),
+    (err) => err.status === 1 && String(err.stdout).includes('BLOCK_SIGNER_MISMATCH'),
+  );
+
+  // DSH v1 index.json baseline (without stored input_digest) must NOT false-trigger BLOCK_FROZEN_CURATED_DRIFT
+  const indexBaselinePath = path.join(fx.root, 'dsh-index.json');
+  writeFileSync(indexBaselinePath, JSON.stringify({
+    version: 1,
+    title: 'Test Market',
+    packages: [
+      { id: 'agistack.agent-runtime', version: '0.3.13', versions: [{ version: '0.3.13', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'a'.repeat(64) }] },
+      { id: 'agistack.bot', version: '0.3.6', versions: [{ version: '0.3.6', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'b'.repeat(64) }] },
+      { id: 'agistack.lsp', version: '0.3.6', versions: [{ version: '0.3.6', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'c'.repeat(64) }] },
+      { id: 'agistack-plugin-json-tools', version: '2.0.0', versions: [{ version: '2.0.0', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'd'.repeat(64) }] },
+    ],
+  }, null, 2));
+  const fromIdxPlan = JSON.parse(runCli([
+    'precheck', '--root', fx.root, '--baseline', indexBaselinePath, '--format', 'json',
+  ]));
+  assert.equal(fromIdxPlan.status, 'PR_PRECHECK_OK');
+  assert.equal(fromIdxPlan.items.find((i) => i.plugin_id === 'agistack-plugin-json-tools').verdict, 'REUSE_PUBLISHED');
+  assert.equal(fromIdxPlan.items.find((i) => i.plugin_id === 'agistack.agent-runtime').to_version, '0.3.14');
+});

@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { loadWorkspaceInventory } from './inventory.mjs';
+import {
+  MULTI_PLATFORM_TARGETS,
+  affectedPluginsForFiles,
+  resolvePluginGraph,
+} from './dependency-graph.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
+
+test('loadWorkspaceInventory discovers all 24 official plugins and 4 curated packages on real repo', () => {
+  const inv = loadWorkspaceInventory(REPO_ROOT);
+  assert.equal(inv.officialPlugins.length, 24);
+  assert.equal(inv.curatedPlugins.length, 4);
+  assert.equal(inv.toolchain.rustChannel, '1.100.1');
+  assert.equal(inv.toolchain.nodeVersion, '26.15.1');
+  assert.equal(inv.toolchain.hostApiVersion, '0.2.0');
+  assert.deepEqual(inv.trustedPublisherKeyIds, ['59bd41e38fbcfd96a988853575e5a3e8']);
+
+  const agent = inv.byId.get('agistack.agent-runtime');
+  assert.equal(agent.kind, 'wasm_module');
+  assert.equal(agent.hasUi, true);
+  assert.deepEqual(agent.versionParityErrors, []);
+
+  const browser = inv.byId.get('agistack.browser');
+  assert.equal(browser.kind, 'mcp');
+  assert.deepEqual(browser.mcpPrograms, ['agistack-browser-mcp']);
+  assert.equal(browser.hasUi, true);
+
+  const jsonTools = inv.byId.get('agistack-plugin-json-tools');
+  assert.equal(jsonTools.origin, 'curated');
+  assert.deepEqual(jsonTools.exportedVersions, ['2.0.0', '2.0.1']);
+});
+
+test('resolvePluginGraph matches exact real-repo wasm32 and native MCP workspace dependency matrix', () => {
+  const inv = loadWorkspaceInventory(REPO_ROOT);
+  const graph = resolvePluginGraph(REPO_ROOT, inv);
+
+  // Verify exact blast radius for shared crates measured during audit
+  const abiImpact = affectedPluginsForFiles(graph, ['crates/plugin-abi/src/manifest.rs']);
+  assert.equal(abiImpact.size, 22);
+  assert.equal(abiImpact.has('agistack.browser'), false);
+  assert.equal(abiImpact.has('agistack.lsp'), false);
+  assert.equal(abiImpact.has('agistack.agent-runtime'), true);
+
+  const bundlerImpact = affectedPluginsForFiles(graph, ['packages/plugin-bundler/src/index.mjs']);
+  assert.equal(bundlerImpact.size, 18);
+  assert.equal(bundlerImpact.has('agistack.browser'), true);
+  assert.equal(bundlerImpact.has('agistack.lsp'), false);
+
+  const coreImpact = affectedPluginsForFiles(graph, ['crates/core/src/lib.rs']);
+  assert.deepEqual(
+    [...coreImpact.keys()].sort(),
+    ['agistack.browser', 'agistack.llm-router', 'agistack.lsp', 'agistack.ptc-wasm', 'agistack.subagent-team'],
+  );
+
+  const agentContractsImpact = affectedPluginsForFiles(graph, ['plugins/agistack.agent-runtime/contracts/src/lib.rs']);
+  assert.deepEqual(
+    [...agentContractsImpact.keys()].sort(),
+    [
+      'agistack.agent-runtime',
+      'agistack.deliverables',
+      'agistack.memory-graph',
+      'agistack.orchestration',
+      'agistack.plan-todo',
+      'agistack.ptc-wasm',
+      'agistack.subagent-team',
+      'agistack.workflows',
+    ],
+  );
+
+  // Unrelated crates and test-only files must have zero plugin blast radius
+  assert.equal(affectedPluginsForFiles(graph, ['apps/operator/src/main.rs']).size, 0);
+  assert.equal(affectedPluginsForFiles(graph, ['crates/storage-pg/src/lib.rs']).size, 0);
+  assert.equal(affectedPluginsForFiles(graph, ['plugins/agistack.agent-runtime/tests/e2e.mjs']).size, 0);
+  assert.equal(affectedPluginsForFiles(graph, ['plugins/agistack.agent-runtime/ui/src/App.test.tsx']).size, 0);
+
+  // Path-only Cargo.lock change conservatively flags plugins with Cargo lock subgraphs
+  const lockImpact = affectedPluginsForFiles(graph, ['Cargo.lock']);
+  assert.equal(lockImpact.size, 24);
+  assert.equal(lockImpact.has('agistack.agent-runtime'), true);
+  assert.equal(lockImpact.has('agistack.browser'), true);
+
+  // Multi-platform MCP plugins declare all 6 native platform targets
+  assert.deepEqual(graph.nodes.get('agistack.browser').targetVariants, [...MULTI_PLATFORM_TARGETS]);
+  assert.deepEqual(graph.nodes.get('agistack.lsp').targetVariants, [...MULTI_PLATFORM_TARGETS]);
+  assert.deepEqual(graph.nodes.get('agistack.agent-runtime').targetVariants, ['portable']);
+
+  // Cross-check static workspace crate closure against real cargo tree for representative plugins
+  const treeOut = execFileSync(
+    'cargo',
+    ['tree', '--locked', '-p', 'agistack-subagent-team-plugin', '--no-default-features', '--target', 'wasm32-unknown-unknown', '-e', 'normal', '--prefix', 'none'],
+    { cwd: REPO_ROOT, encoding: 'utf8' },
+  );
+  const cargoWsDirs = new Set();
+  for (const line of treeOut.split(/\r?\n/)) {
+    for (const m of line.matchAll(/\(([^)]+)\)/g)) {
+      if (!path.isAbsolute(m[1])) continue;
+      const rel = path.relative(REPO_ROOT, m[1]).split(path.sep).join('/');
+      if (!rel.startsWith('..') && rel !== 'plugins/agistack.subagent-team/backend') {
+        cargoWsDirs.add(rel);
+      }
+    }
+  }
+  const graphWsDirs = new Set(graph.nodes.get('agistack.subagent-team').workspaceCrateDirs);
+  assert.deepEqual([...graphWsDirs].sort(), [...cargoWsDirs].sort());
+});
+
+test('input_digest ignores non-packaged tests and unrelated Cargo.lock entries, but reacts to linked lock entries', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gov-graph-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const write = (rel, content) => {
+    const full = path.join(dir, rel);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  };
+
+  write('rust-toolchain.toml', '[toolchain]\nchannel = "1.100.1"\n');
+  write('.node-version', '26.15.1\n');
+  write('market/trusted-publishers.json', JSON.stringify({
+    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: { public_key_ed25519: 'AAAA', label: 'Test' },
+  }));
+  write('Cargo.toml', [
+    '[workspace]',
+    'members = ["crates/plugin-sdk", "plugins/agistack.alpha/backend", "apps/unrelated"]',
+    '[workspace.package]',
+    'version = "0.2.0"',
+    '[profile.release]',
+    'opt-level = "z"',
+  ].join('\n'));
+  write('crates/plugin-sdk/Cargo.toml', '[package]\nname = "agistack-plugin-sdk"\nversion = "0.2.0"\n[dependencies]\nserde = "1"\n');
+  write('crates/plugin-sdk/src/lib.rs', 'pub fn sdk() {}\n');
+  write('apps/unrelated/Cargo.toml', '[package]\nname = "agistack-unrelated"\nversion = "0.2.0"\n[dependencies]\nkube = "1"\n');
+  write('apps/unrelated/src/main.rs', 'fn main() {}\n');
+  write('plugins/agistack.alpha/agistack-plugin.toml', [
+    'schema_version = "2.1"',
+    'id = "agistack.alpha"',
+    'name = "Alpha"',
+    'version = "0.3.0"',
+    '[compatibility]',
+    'host_api = "^0.2.0"',
+    '[runtime]',
+    'kind = "wasm_module"',
+    'entry = "backend/plugin.wasm"',
+  ].join('\n'));
+  write('plugins/agistack.alpha/backend/Cargo.toml', [
+    '[package]',
+    'name = "agistack-alpha"',
+    'version = "0.3.0"',
+    '[dependencies]',
+    'agistack-plugin-sdk = { path = "../../../crates/plugin-sdk" }',
+  ].join('\n'));
+  write('plugins/agistack.alpha/backend/src/lib.rs', 'pub fn run() -> u32 { 1 }\n');
+  write('plugins/agistack.alpha/tests/smoke.mjs', '// test v1\n');
+  const lockBase = (kubeVer, serdeVer) => [
+    'version = 4',
+    '[[package]]',
+    'name = "agistack-alpha"',
+    'version = "0.3.0"',
+    'dependencies = ["agistack-plugin-sdk"]',
+    '[[package]]',
+    'name = "agistack-plugin-sdk"',
+    'version = "0.2.0"',
+    'dependencies = ["serde"]',
+    '[[package]]',
+    'name = "agistack-unrelated"',
+    'version = "0.2.0"',
+    'dependencies = ["kube"]',
+    '[[package]]',
+    'name = "serde"',
+    `version = "${serdeVer}"`,
+    `checksum = "${'1'.repeat(64)}"`,
+    '[[package]]',
+    'name = "kube"',
+    `version = "${kubeVer}"`,
+    `checksum = "${'2'.repeat(64)}"`,
+  ].join('\n');
+  write('Cargo.lock', lockBase('1.0.0', '1.0.200'));
+
+  const digest0 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha').inputDigest;
+
+  // Edit test file + unrelated Cargo.lock package: inputDigest MUST stay identical!
+  write('plugins/agistack.alpha/tests/smoke.mjs', '// test v2\n');
+  write('Cargo.lock', lockBase('1.0.1', '1.0.200'));
+  const digest1 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha').inputDigest;
+  assert.equal(digest1, digest0);
+
+  // Edit linked external crate serde in Cargo.lock: inputDigest MUST change!
+  write('Cargo.lock', lockBase('1.0.1', '1.0.201'));
+  const digest2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha').inputDigest;
+  assert.notEqual(digest2, digest0);
+});

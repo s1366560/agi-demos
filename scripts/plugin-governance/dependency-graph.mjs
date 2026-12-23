@@ -1,0 +1,441 @@
+// Feature-aware Cargo, UI, curated, toolchain, and lockfile dependency graph
+// computing canonical reproducible Layer-1 input digests per plugin.
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { parseCargoLock, parseToml } from './toml.mjs';
+
+export const MULTI_PLATFORM_TARGETS = Object.freeze([
+  'linux-x86_64',
+  'linux-aarch64',
+  'macos-x86_64',
+  'macos-aarch64',
+  'windows-x86_64',
+  'windows-aarch64',
+]);
+
+export const SHARED_UI_EXTERNAL_MODULES = Object.freeze([
+  'react',
+  'react-dom',
+  'react/jsx-runtime',
+  'zustand',
+  'zustand/react/shallow',
+  '@agistack/plugin-ui-sdk',
+  '@agistack/ui-primitives',
+]);
+
+const EXCLUDED_DIRS = new Set(['node_modules', 'target', 'dist', '.git', '__tests__']);
+const PACKAGED_ASSET_DIRS = ['locale', 'docs', 'skills', 'workflows', 'rules'];
+const PACKAGED_ROOT_FILES = ['agistack-plugin.toml', 'README.md', 'LICENSE', 'icon.svg'];
+const PACKAGER_FILES = [
+  'crates/plugins/src/agipkg/mod.rs',
+  'crates/plugins/src/agipkg/codec.rs',
+  'crates/plugins/src/program.rs',
+  'apps/host/src/plugin_cli.rs',
+  'apps/host/src/plugin_cli/project.rs',
+  'apps/host/src/plugin_cli/project/toolchain.rs',
+];
+const CURATED_FILES = [
+  'crates/plugins/src/builtin_catalog.rs',
+  'crates/plugins/examples/export_curated.rs',
+  'crates/plugins/src/execution/wasm_host.rs',
+  'crates/plugins/src/execution/wasm_host/plugin_host.js',
+  'crates/plugins/src/execution/wasm_host/plugin_driver.js',
+  'crates/ptc-wasm',
+];
+
+function toPosix(rel) {
+  return rel.split(path.sep).join('/');
+}
+
+function sha256Text(text) {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+function sha256File(absPath) {
+  return createHash('sha256').update(readFileSync(absPath)).digest('hex');
+}
+
+function isTestOnlyFile(relPosix) {
+  const base = path.posix.basename(relPosix);
+  return /(?:^|\/)(?:tests|__tests__)\//.test(relPosix)
+    || /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/.test(base);
+}
+
+function walkFiles(root, relDir, out = [], filter = () => true) {
+  const absDir = path.join(root, relDir);
+  if (!existsSync(absDir)) return out;
+  const st = statSync(absDir);
+  if (st.isFile()) {
+    const p = toPosix(relDir);
+    if (filter(p)) out.push(p);
+    return out;
+  }
+  for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.') || EXCLUDED_DIRS.has(entry.name)) continue;
+    const nextRel = relDir ? `${relDir}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      walkFiles(root, nextRel, out, filter);
+    } else if (entry.isFile()) {
+      const p = toPosix(nextRel);
+      if (filter(p)) out.push(p);
+    }
+  }
+  return out;
+}
+
+function loadWorkspaceCrates(repoRoot, workspaceMembers) {
+  const byDir = new Map();
+  const byName = new Map();
+  for (const member of workspaceMembers) {
+    const manifestPath = path.join(repoRoot, member, 'Cargo.toml');
+    if (!existsSync(manifestPath)) continue;
+    const toml = parseToml(readFileSync(manifestPath, 'utf8'));
+    const name = toml?.package?.name;
+    if (!name) continue;
+    const info = { dir: toPosix(member), name, toml };
+    byDir.set(info.dir, info);
+    byName.set(name, info);
+  }
+  return { byDir, byName };
+}
+
+function resolveCargoClosure(repoRoot, crates, startDir, { defaultFeatures, initialFeatures = [] }) {
+  const visitedStates = new Set();
+  const wsDirs = new Set();
+  const externalRoots = new Set();
+
+  function visit(crateDir, useDefaults, extraFeatures) {
+    const crate = crates.byDir.get(crateDir);
+    if (!crate) return;
+    const featsTable = crate.toml.features ?? {};
+    const activeFeats = new Set();
+    const activeOptionalDeps = new Set();
+    const depExtraFeats = new Map();
+
+    const addDepFeat = (depKey, featName) => {
+      if (!depExtraFeats.has(depKey)) depExtraFeats.set(depKey, new Set());
+      depExtraFeats.get(depKey).add(featName);
+    };
+
+    const queue = [...extraFeatures];
+    if (useDefaults && Array.isArray(featsTable.default)) queue.push(...featsTable.default);
+
+    const allDeps = { ...(crate.toml.dependencies ?? {}), ...(crate.toml['build-dependencies'] ?? {}) };
+    while (queue.length > 0) {
+      const item = queue.pop();
+      if (typeof item !== 'string' || !item) continue;
+      if (item.startsWith('dep:')) {
+        activeOptionalDeps.add(item.slice(4));
+        continue;
+      }
+      const slash = item.indexOf('/');
+      if (slash > 0) {
+        const rawDep = item.slice(0, slash);
+        const feat = item.slice(slash + 1);
+        const weak = rawDep.endsWith('?');
+        const depKey = weak ? rawDep.slice(0, -1) : rawDep;
+        if (!weak && allDeps[depKey]?.optional === true) activeOptionalDeps.add(depKey);
+        addDepFeat(depKey, feat);
+        continue;
+      }
+      if (activeFeats.has(item)) continue;
+      activeFeats.add(item);
+      if (Array.isArray(featsTable[item])) {
+        queue.push(...featsTable[item]);
+      } else if (allDeps[item]?.optional === true) {
+        activeOptionalDeps.add(item);
+      }
+    }
+
+    const stateKey = `${crateDir}|${useDefaults ? 1 : 0}|${[...activeFeats].sort().join(',')}|${[...activeOptionalDeps].sort().join(',')}`;
+    if (visitedStates.has(stateKey)) return;
+    visitedStates.add(stateKey);
+    if (crateDir !== startDir) wsDirs.add(crateDir);
+
+    for (const [depKey, spec] of Object.entries(allDeps)) {
+      const isObj = spec && typeof spec === 'object';
+      if (isObj && spec.optional === true && !activeOptionalDeps.has(depKey)) continue;
+      const pkgName = (isObj && typeof spec.package === 'string') ? spec.package : depKey;
+      if (isObj && typeof spec.path === 'string') {
+        const resolved = toPosix(path.relative(repoRoot, path.resolve(repoRoot, crateDir, spec.path)));
+        const childDefaults = spec['default-features'] !== false;
+        const childFeats = [
+          ...(Array.isArray(spec.features) ? spec.features : []),
+          ...(depExtraFeats.get(depKey) ?? []),
+        ];
+        visit(resolved, childDefaults, childFeats);
+      } else {
+        externalRoots.add(pkgName);
+      }
+    }
+  }
+
+  visit(startDir, defaultFeatures, initialFeatures);
+  return {
+    workspaceCrateDirs: [...wsDirs].sort(),
+    externalRoots: [...externalRoots].sort(),
+  };
+}
+
+function buildLockIndex(repoRoot) {
+  const lockPath = path.join(repoRoot, 'Cargo.lock');
+  if (!existsSync(lockPath)) return null;
+  const lock = parseCargoLock(readFileSync(lockPath, 'utf8'));
+  const byName = new Map();
+  for (const pkg of lock.packages) {
+    if (!byName.has(pkg.name)) byName.set(pkg.name, []);
+    byName.get(pkg.name).push(pkg);
+  }
+  return { byName };
+}
+
+function resolveExternalLockSubgraph(lockIndex, workspaceCrateNames, externalRoots) {
+  if (!lockIndex) return [];
+  const seen = new Set();
+  const stack = [...externalRoots];
+  const entries = [];
+  while (stack.length > 0) {
+    const depSpec = stack.pop();
+    const parts = depSpec.split(/\s+/);
+    const name = parts[0];
+    const verFilter = parts[1] ?? null;
+    if (workspaceCrateNames.has(name)) continue;
+    const candidates = (lockIndex.byName.get(name) ?? []).filter((p) => !verFilter || p.version === verFilter);
+    for (const pkg of candidates) {
+      const key = `${pkg.name}@${pkg.version}@${pkg.checksum ?? ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({ name: pkg.name, version: pkg.version, checksum: pkg.checksum ?? null });
+      for (const child of pkg.dependencies) stack.push(child);
+    }
+  }
+  entries.sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`));
+  return entries;
+}
+
+function stripSelfVersion(relPath, content) {
+  if (relPath.endsWith('/agistack-plugin.toml') || relPath.endsWith('/backend/Cargo.toml')) {
+    return content.replace(/^version\s*=\s*"[^"]*"/m, 'version = "<SELF_VERSION>"');
+  }
+  if (relPath.endsWith('/ui/package.json')) {
+    return content.replace(/"version"\s*:\s*"[^"]*"/, '"version": "<SELF_VERSION>"');
+  }
+  return content;
+}
+
+function hashFileList(repoRoot, relPaths, { stripVersion = false } = {}) {
+  const unique = [...new Set(relPaths)].sort();
+  const h = createHash('sha256');
+  for (const rel of unique) {
+    const abs = path.join(repoRoot, rel);
+    if (!existsSync(abs)) continue;
+    h.update(rel);
+    h.update('\0');
+    if (stripVersion) {
+      const text = readFileSync(abs, 'utf8');
+      h.update(sha256Text(stripSelfVersion(rel, text)));
+    } else {
+      h.update(sha256File(abs));
+    }
+    h.update('\n');
+  }
+  return h.digest('hex');
+}
+
+function collectOwnPackagedFiles(repoRoot, plugin) {
+  if (plugin.origin === 'curated') return [];
+  const files = [];
+  for (const name of PACKAGED_ROOT_FILES) {
+    const rel = `${plugin.dir}/${name}`;
+    if (existsSync(path.join(repoRoot, rel))) files.push(rel);
+  }
+  for (const dirName of PACKAGED_ASSET_DIRS) {
+    walkFiles(repoRoot, `${plugin.dir}/${dirName}`, files, (p) => !isTestOnlyFile(p));
+  }
+  if (plugin.kind === 'wasm_module' || plugin.kind === 'wasm_js') {
+    walkFiles(repoRoot, `${plugin.dir}/backend`, files, (p) => !isTestOnlyFile(p));
+  }
+  if (plugin.hasUi) {
+    walkFiles(repoRoot, `${plugin.dir}/ui`, files, (p) => !isTestOnlyFile(p));
+  }
+  return [...new Set(files)].sort();
+}
+
+function resolveUiContractDirs(repoRoot, plugin, allOfficialPlugins) {
+  if (!plugin.hasUi) return [];
+  const dirs = [];
+  const byPkgName = new Map();
+  for (const other of allOfficialPlugins) {
+    const pkgPath = path.join(repoRoot, other.dir, 'contracts/package.json');
+    if (!existsSync(pkgPath)) continue;
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    if (pkg.name) byPkgName.set(pkg.name, `${other.dir}/contracts`);
+  }
+  for (const dep of plugin.uiDependencies) {
+    if (SHARED_UI_EXTERNAL_MODULES.includes(dep)) continue;
+    if (byPkgName.has(dep)) dirs.push(byPkgName.get(dep));
+  }
+  return [...new Set(dirs)].sort();
+}
+
+export function resolvePluginGraph(repoRoot, inventory) {
+  const root = path.resolve(repoRoot);
+  const crates = loadWorkspaceCrates(root, inventory.workspaceMembers);
+  const workspaceCrateNames = new Set(crates.byName.keys());
+  const lockIndex = buildLockIndex(root);
+  const nodes = new Map();
+
+  for (const plugin of inventory.allPlugins) {
+    const ownFiles = collectOwnPackagedFiles(root, plugin);
+    let workspaceCrateDirs = [];
+    let externalRoots = [];
+    const extraDirs = [];
+    const watchedExactFiles = [];
+
+    if (plugin.origin === 'curated') {
+      for (const rel of CURATED_FILES) {
+        if (existsSync(path.join(root, rel))) extraDirs.push(rel);
+      }
+      watchedExactFiles.push('Cargo.toml');
+    } else if (plugin.kind === 'wasm_module') {
+      const backendDir = `${plugin.dir}/backend`;
+      const closure = resolveCargoClosure(root, crates, backendDir, { defaultFeatures: false });
+      workspaceCrateDirs = closure.workspaceCrateDirs;
+      externalRoots = closure.externalRoots;
+      watchedExactFiles.push('rust-toolchain.toml', 'Cargo.toml');
+    } else if (plugin.kind === 'mcp') {
+      const wsSet = new Set();
+      const extSet = new Set();
+      for (const prog of plugin.mcpPrograms) {
+        const progCrate = crates.byName.get(prog);
+        if (!progCrate) continue;
+        wsSet.add(progCrate.dir);
+        const closure = resolveCargoClosure(root, crates, progCrate.dir, { defaultFeatures: true });
+        for (const d of closure.workspaceCrateDirs) wsSet.add(d);
+        for (const e of closure.externalRoots) extSet.add(e);
+      }
+      workspaceCrateDirs = [...wsSet].sort();
+      externalRoots = [...extSet].sort();
+      watchedExactFiles.push(
+        'rust-toolchain.toml',
+        'Cargo.toml',
+        'scripts/plugin-programs.mjs',
+        '.github/workflows/plugin-programs.yml',
+      );
+    }
+
+    const usesUiBundler = plugin.origin === 'official' && plugin.hasUi;
+    const uiContractDirs = usesUiBundler ? resolveUiContractDirs(root, plugin, inventory.officialPlugins) : [];
+    const uiBundlerDirs = usesUiBundler
+      ? ['packages/plugin-bundler', 'apps/host/src/plugin_cli/project/build.mjs']
+      : [];
+    if (usesUiBundler) watchedExactFiles.push('.node-version');
+
+    const lockSubgraph = resolveExternalLockSubgraph(lockIndex, workspaceCrateNames, externalRoots);
+    const depFiles = [];
+    for (const dir of [...workspaceCrateDirs, ...uiContractDirs, ...uiBundlerDirs, ...extraDirs]) {
+      walkFiles(root, dir, depFiles, (p) => !isTestOnlyFile(p));
+    }
+    for (const rel of [...PACKAGER_FILES, ...watchedExactFiles]) {
+      if (existsSync(path.join(root, rel))) depFiles.push(rel);
+    }
+
+    const components = {
+      own: hashFileList(root, ownFiles, { stripVersion: false }),
+      ownWithoutVersion: hashFileList(root, ownFiles, { stripVersion: true }),
+      dependencies: hashFileList(root, depFiles),
+      lockSubgraph: sha256Text(JSON.stringify(lockSubgraph)),
+      toolchain: sha256Text(JSON.stringify(inventory.toolchain)),
+    };
+    const inputDigest = sha256Text(JSON.stringify({
+      own: components.own,
+      dependencies: components.dependencies,
+      lockSubgraph: components.lockSubgraph,
+      toolchain: components.toolchain,
+    }));
+    const contentDigest = sha256Text(JSON.stringify({
+      own: components.ownWithoutVersion,
+      dependencies: components.dependencies,
+      lockSubgraph: components.lockSubgraph,
+      toolchain: components.toolchain,
+    }));
+
+    const targetVariants = plugin.kind === 'mcp' && plugin.mcpPrograms.length > 0
+      ? [...MULTI_PLATFORM_TARGETS]
+      : ['portable'];
+
+    nodes.set(plugin.id, {
+      id: plugin.id,
+      origin: plugin.origin,
+      kind: plugin.kind,
+      dir: plugin.dir,
+      targetVariants,
+      workspaceCrateDirs,
+      uiContractDirs,
+      uiBundlerDirs,
+      extraDirs,
+      watchedExactFiles: [...new Set([...PACKAGER_FILES, ...watchedExactFiles])].sort(),
+      lockSubgraph,
+      components,
+      inputDigest,
+      contentDigest,
+    });
+  }
+
+  return { repoRoot: root, nodes };
+}
+
+function matchesPrefixOrFile(filePosix, prefixOrFile) {
+  return filePosix === prefixOrFile || filePosix.startsWith(`${prefixOrFile}/`);
+}
+
+export function affectedPluginsForFiles(graph, changedFiles) {
+  const impacts = new Map();
+  const add = (id, reason) => {
+    if (!impacts.has(id)) impacts.set(id, new Set());
+    impacts.get(id).add(reason);
+  };
+
+  for (const rawFile of changedFiles) {
+    const file = toPosix(rawFile).replace(/^\.\//, '');
+    if (!file || isTestOnlyFile(file)) continue;
+
+    for (const node of graph.nodes.values()) {
+      if (node.origin === 'official' && matchesPrefixOrFile(file, node.dir)) {
+        const sub = file.slice(node.dir.length + 1);
+        if (
+          PACKAGED_ROOT_FILES.includes(sub)
+          || PACKAGED_ASSET_DIRS.some((d) => matchesPrefixOrFile(sub, d))
+          || ((node.kind === 'wasm_module' || node.kind === 'wasm_js') && matchesPrefixOrFile(sub, 'backend'))
+          || (node.uiBundlerDirs.length > 0 && matchesPrefixOrFile(sub, 'ui'))
+        ) {
+          add(node.id, `direct:${file}`);
+        }
+      }
+      for (const crateDir of node.workspaceCrateDirs) {
+        if (matchesPrefixOrFile(file, crateDir)) add(node.id, `shared_crate:${crateDir}`);
+      }
+      for (const contractDir of node.uiContractDirs) {
+        if (matchesPrefixOrFile(file, contractDir)) add(node.id, `ui_contract:${contractDir}`);
+      }
+      for (const bundlerDir of node.uiBundlerDirs) {
+        if (matchesPrefixOrFile(file, bundlerDir)) add(node.id, `ui_bundler:${bundlerDir}`);
+      }
+      for (const extra of node.extraDirs) {
+        if (matchesPrefixOrFile(file, extra)) add(node.id, `curated_input:${extra}`);
+      }
+      if (node.watchedExactFiles.includes(file)) {
+        add(node.id, `global_input:${file}`);
+      }
+      if (file === 'Cargo.lock' && node.lockSubgraph.length > 0) {
+        add(node.id, 'lockfile:Cargo.lock');
+      }
+      if (file === 'pnpm-lock.yaml' && node.uiBundlerDirs.length > 0) {
+        add(node.id, 'lockfile:pnpm-lock.yaml');
+      }
+    }
+  }
+
+  return new Map([...impacts.entries()].map(([id, set]) => [id, [...set].sort()]));
+}

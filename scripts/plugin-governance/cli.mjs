@@ -1,0 +1,201 @@
+#!/usr/bin/env node
+// Read-only CLI entrypoint for AGI Stack plugin version governance:
+//   inventory | deps | snapshot-baseline | precheck | plan
+// Requires zero signing keys and performs zero repository or market mutations.
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildSnapshotBaseline, loadBaseline } from './baseline.mjs';
+import { loadChangesets } from './changesets.mjs';
+import { detectChanges } from './change-detector.mjs';
+import { affectedPluginsForFiles, resolvePluginGraph } from './dependency-graph.mjs';
+import { loadWorkspaceInventory } from './inventory.mjs';
+import { parseToml } from './toml.mjs';
+import { buildReleasePlan, formatPlanMarkdown } from './version-planner.mjs';
+
+const USAGE = `Usage: node scripts/plugin-governance/cli.mjs <command> [options]
+  inventory         [--root <dir>] [--json]
+  deps              [--root <dir>] [--plugin <id>] [--changed-files <a,b>] [--json]
+  snapshot-baseline [--root <dir>]
+  precheck          [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--format json|markdown] [--strict-no-manual-bump]
+  plan              [--root <dir>] [--baseline <file>] [--changed-files <a,b>] [--source-sha <sha>] [--format json|markdown]`;
+
+function parseFlags(args) {
+  const opts = {};
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i];
+    if (!tok.startsWith('--')) throw new Error(`Unexpected positional argument: ${tok}`);
+    const eq = tok.indexOf('=');
+    if (eq > 0) {
+      opts[tok.slice(2, eq)] = tok.slice(eq + 1);
+      continue;
+    }
+    const key = tok.slice(2);
+    const next = args[i + 1];
+    if (next !== undefined && !next.startsWith('--')) {
+      opts[key] = next;
+      i += 1;
+    } else {
+      opts[key] = true;
+    }
+  }
+  return opts;
+}
+
+function runInventory(root, opts) {
+  const inv = loadWorkspaceInventory(root);
+  const payload = {
+    repo_root: inv.repoRoot,
+    toolchain: inv.toolchain,
+    trusted_publisher_key_ids: inv.trustedPublisherKeyIds,
+    official_count: inv.officialPlugins.length,
+    curated_count: inv.curatedPlugins.length,
+    plugins: inv.allPlugins.map((p) => ({
+      id: p.id,
+      origin: p.origin,
+      version: p.version,
+      exported_versions: p.exportedVersions,
+      schema_version: p.schemaVersion,
+      kind: p.kind,
+      has_ui: p.hasUi,
+      mcp_programs: p.mcpPrograms,
+      version_parity_errors: p.versionParityErrors,
+    })),
+  };
+  if (opts.json) {
+    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+    return 0;
+  }
+  process.stdout.write(
+    `Official plugins: ${payload.official_count}, Curated plugins: ${payload.curated_count}, `
+    + `Rust ${inv.toolchain.rustChannel}, Node ${inv.toolchain.nodeVersion}, Host API ${inv.toolchain.hostApiVersion}\n`,
+  );
+  for (const p of payload.plugins) {
+    process.stdout.write(`  - ${p.id}@${p.version} [${p.origin}/${p.kind}]\n`);
+  }
+  return 0;
+}
+
+function runDeps(root, opts) {
+  const inv = loadWorkspaceInventory(root);
+  const graph = resolvePluginGraph(root, inv);
+  if (opts['changed-files']) {
+    const files = String(opts['changed-files']).split(',').map((s) => s.trim()).filter(Boolean);
+    const impacts = affectedPluginsForFiles(graph, files);
+    const affected = Object.fromEntries([...impacts.entries()].sort(([a], [b]) => a.localeCompare(b)));
+    const payload = { changed_files: files, affected_count: impacts.size, affected };
+    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+    return 0;
+  }
+  const selected = opts.plugin ? [graph.nodes.get(opts.plugin)].filter(Boolean) : [...graph.nodes.values()];
+  if (opts.plugin && selected.length === 0) throw new Error(`Unknown plugin '${opts.plugin}'`);
+  const payload = selected.map((n) => ({
+    id: n.id,
+    origin: n.origin,
+    kind: n.kind,
+    target_variants: n.targetVariants,
+    workspace_crates: n.workspaceCrateDirs,
+    ui_contracts: n.uiContractDirs,
+    lock_crates_count: n.lockSubgraph.length,
+    input_digest: n.inputDigest,
+    content_digest: n.contentDigest,
+  }));
+  process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+  return 0;
+}
+
+function readBaseRefVersions(root, baseRef, officialPlugins) {
+  const baseVersions = {};
+  for (const plugin of officialPlugins) {
+    try {
+      const raw = execFileSync('git', ['show', `${baseRef}:${plugin.dir}/agistack-plugin.toml`], {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const parsed = parseToml(raw);
+      if (typeof parsed.version === 'string') baseVersions[plugin.id] = parsed.version;
+    } catch {
+      // Brand-new plugin not yet present on baseRef
+    }
+  }
+  return baseVersions;
+}
+
+function runPlanMode(root, opts, mode) {
+  const inv = loadWorkspaceInventory(root);
+  const graph = resolvePluginGraph(root, inv);
+  const baseline = opts.baseline
+    ? loadBaseline(path.resolve(root, String(opts.baseline)), { trustedKeyIds: inv.trustedPublisherKeyIds })
+    : buildSnapshotBaseline(inv, graph);
+  const changesets = loadChangesets(root, { knownPluginIds: new Set(inv.byId.keys()) });
+  const changedFilesImpact = opts['changed-files']
+    ? affectedPluginsForFiles(graph, String(opts['changed-files']).split(',').map((s) => s.trim()).filter(Boolean))
+    : null;
+  const baseVersions = typeof opts['base-ref'] === 'string'
+    ? readBaseRefVersions(root, opts['base-ref'], inv.officialPlugins)
+    : null;
+  const detections = detectChanges({
+    inventory: inv,
+    graph,
+    baseline,
+    changesets,
+    baseVersions,
+    changedFilesImpact,
+    mode,
+  });
+  const plan = buildReleasePlan({
+    inventory: inv,
+    graph,
+    baseline,
+    changesets,
+    detections,
+    mode,
+    sourceSha: typeof opts['source-sha'] === 'string' ? opts['source-sha'] : null,
+    strictNoManualVersionBump: opts['strict-no-manual-bump'] === true,
+  });
+  const format = opts.format === 'markdown' ? 'markdown' : 'json';
+  if (format === 'markdown') {
+    process.stdout.write(formatPlanMarkdown(plan));
+  } else {
+    process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+  }
+  return plan.status === 'BLOCKED' ? 1 : 0;
+}
+
+export function runCli(argv) {
+  const [command, ...rest] = argv;
+  if (!command || command === '--help' || command === '-h') {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
+  const opts = parseFlags(rest);
+  const root = opts.root ? path.resolve(String(opts.root)) : process.cwd();
+  switch (command) {
+    case 'inventory':
+      return runInventory(root, opts);
+    case 'deps':
+      return runDeps(root, opts);
+    case 'snapshot-baseline': {
+      const inv = loadWorkspaceInventory(root);
+      const graph = resolvePluginGraph(root, inv);
+      process.stdout.write(`${JSON.stringify(buildSnapshotBaseline(inv, graph), null, 2)}\n`);
+      return 0;
+    }
+    case 'precheck':
+      return runPlanMode(root, opts, 'pr-precheck');
+    case 'plan':
+      return runPlanMode(root, opts, 'plan');
+    default:
+      throw new Error(`Unknown command '${command}'.\n${USAGE}`);
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    process.exitCode = runCli(process.argv.slice(2));
+  } catch (err) {
+    process.stderr.write(`ERROR: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 1;
+  }
+}
