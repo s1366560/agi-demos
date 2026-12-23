@@ -117,7 +117,10 @@ function loadWorkspaceCrates(repoRoot, workspaceMembers) {
     byDir.set(info.dir, info);
     byName.set(name, info);
   }
-  return { byDir, byName };
+  const rootCargoPath = path.join(repoRoot, 'Cargo.toml');
+  const rootCargo = existsSync(rootCargoPath) ? parseToml(readFileSync(rootCargoPath, 'utf8')) : {};
+  const workspaceDeps = rootCargo?.workspace?.dependencies ?? {};
+  return { byDir, byName, workspaceDeps };
 }
 
 function resolveCargoClosureForTarget(
@@ -189,7 +192,11 @@ function resolveCargoClosureForTarget(
       const crate = crates.byDir.get(crateDir);
       if (!crate) continue;
       const featsTable = crate.toml.features ?? {};
-      const { normalDeps, buildDeps } = collectApplicableCargoDepsByKind(crate.toml, profile);
+      const { normalDeps, buildDeps } = collectApplicableCargoDepsByKind(crate.toml, profile, {
+        workspaceDeps: crates.workspaceDeps,
+        repoRoot,
+        crateDir,
+      });
       const isOptionalDep = (depKey) => normalDeps[depKey]?.optional === true || buildDeps[depKey]?.optional === true;
 
       while (state.pending.length > 0) {
@@ -246,8 +253,12 @@ function resolveCargoClosureForTarget(
           const isObj = spec && typeof spec === 'object';
           if (isObj && spec.optional === true && !state.activeOptionalDeps.has(depKey)) continue;
           const pkgName = (isObj && typeof spec.package === 'string') ? spec.package : depKey;
-          if (isObj && typeof spec.path === 'string') {
-            const resolved = toPosix(path.relative(repoRoot, path.resolve(repoRoot, crateDir, spec.path)));
+          const resolved = isObj && typeof spec.resolvedPath === 'string'
+            ? spec.resolvedPath
+            : (isObj && typeof spec.path === 'string'
+              ? toPosix(path.relative(repoRoot, path.resolve(repoRoot, crateDir, spec.path)))
+              : null);
+          if (resolved !== null) {
             const childCrate = crates.byDir.get(resolved);
             const isProcMacro = childCrate?.toml?.lib?.['proc-macro'] === true;
             const childDefaults = spec['default-features'] !== false;
