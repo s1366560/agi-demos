@@ -140,18 +140,25 @@ test('captureAudioPlayback validates PCM16, enforces lease exclusivity, keeps mi
     );
     assert.ok(genHijack.error, 'cross-generation capture.audio_play must fail closed');
 
-    // 4. Stale drained IPC generation is ignored; matching drained IPC clears playback and destroys idle window.
+    // 4. Stale drained IPC generation or chunkSeq is ignored; matching drained IPC clears playback and destroys idle window.
     harness.ipcMain.emit(
       'capture:audio-playback-drained',
       { sender: { id: win.webContents.id }, senderFrame: win.webContents.mainFrame },
-      { generation: gen + 99 },
+      { generation: gen + 99, lastChunkSeq: playMsg.payload.chunkSeq },
     );
     assert.equal(controller.isAudioPlaying(), true, 'mismatched drain generation must be ignored');
 
     harness.ipcMain.emit(
       'capture:audio-playback-drained',
       { sender: { id: win.webContents.id }, senderFrame: win.webContents.mainFrame },
-      { generation: gen },
+      { generation: gen, lastChunkSeq: playMsg.payload.chunkSeq - 1 },
+    );
+    assert.equal(controller.isAudioPlaying(), true, 'stale lastChunkSeq must be ignored');
+
+    harness.ipcMain.emit(
+      'capture:audio-playback-drained',
+      { sender: { id: win.webContents.id }, senderFrame: win.webContents.mainFrame },
+      { generation: gen, lastChunkSeq: playMsg.payload.chunkSeq },
     );
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(controller.isAudioPlaying(), false);
@@ -166,6 +173,7 @@ test('captureAudioPlayback validates PCM16, enforces lease exclusivity, keeps mi
       LEASE_A,
     );
     assert.equal(playRes2.result.accepted, true);
+    assert.equal(typeof playRes2.result.generation, 'number');
     const win2 = harness.windows[1];
 
     const stopRes = await rpcCall(ws, 9, 'capture.audio_stop_playback', {}, LEASE_A);
@@ -248,7 +256,129 @@ test('captureAudioPlayback enforces bounded queue cap and cancels in-flight star
   await controller.destroy();
 });
 
-test('capturePreload PCM16 speaker playback decodes little-endian samples, schedules gaplessly, stops on barge-in, and emits drained', async () => {
+test('captureAudioPlayback serializes concurrent same-owner plays across pending loadURL and preserves shared window on recording cancel', async () => {
+  const loadDeferred = makeDeferred();
+  const harness = createFakeCaptureHarness(captureWindow, {
+    loadUrlHook: () => loadDeferred.promise,
+  });
+  const controller = new CaptureWindowController(harness.deps);
+
+  const pcmA = makePcm16Base64([1000, 2000]);
+  const pcmB = makePcm16Base64([3000, 4000]);
+
+  const p1 = controller.playAudioPcm(
+    { sample_rate_hz: 16000, channels: 1, pcm_base64: pcmA },
+    LEASE_A,
+  );
+  const p2 = controller.playAudioPcm(
+    { sample_rate_hz: 16000, channels: 1, pcm_base64: pcmB },
+    LEASE_A,
+  );
+  await Promise.resolve();
+  assert.equal(harness.windows.length, 1);
+  assert.equal(
+    harness.windows[0].sentMessages.filter((m) => m.channel === 'capture:audio-play').length,
+    0,
+    'no capture:audio-play IPC may be dispatched before loadURL settles',
+  );
+
+  loadDeferred.resolve();
+  const [res1, res2] = await Promise.all([p1, p2]);
+  assert.equal(res1.accepted, true);
+  assert.equal(res2.accepted, true);
+  assert.equal(res1.generation, res2.generation);
+
+  const playMsgs = harness.windows[0].sentMessages.filter((m) => m.channel === 'capture:audio-play');
+  assert.equal(playMsgs.length, 2, 'both concurrent same-owner chunks must dispatch cleanly');
+  assert.equal(playMsgs[0].payload.chunkSeq, 1);
+  assert.equal(playMsgs[1].payload.chunkSeq, 2);
+  assert.equal(Buffer.from(playMsgs[0].payload.pcm16).readInt16LE(0), 1000);
+  assert.equal(Buffer.from(playMsgs[1].payload.pcm16).readInt16LE(0), 3000);
+
+  // Cancelling a recording start (e.g. via a different plugin generation release) while speaker
+  // playback is active MUST NOT destroy the shared hidden capture window.
+  const sourcesDeferred = makeDeferred();
+  const recHarness = createFakeCaptureHarness(captureWindow);
+  const recController = new CaptureWindowController({
+    ...recHarness.deps,
+    getDesktopSources: () => sourcesDeferred.promise,
+  });
+  await recController.playAudioPcm(
+    { sample_rate_hz: 16000, channels: 1, pcm_base64: pcmA },
+    LEASE_A,
+  );
+  const sharedWin = recHarness.windows[0];
+  const recPromise = recController
+    .startRecording({ max_duration_ms: 5000 }, LEASE_B)
+    .then(() => ({ ok: true }), (err) => ({ ok: false, err }));
+  await Promise.resolve();
+  await recController.releaseGeneration(LEASE_B.plugin_id, LEASE_B.generation);
+  sourcesDeferred.resolve([{ id: 'screen:1', name: 'Main', display_id: '1' }]);
+  const recOutcome = await recPromise;
+  assert.equal(recOutcome.ok, false);
+  assert.equal(
+    sharedWin.isDestroyed(),
+    false,
+    'recording start cancellation must not destroy shared capture window while playback is active',
+  );
+  assert.equal(recController.isAudioPlaying(), true);
+
+  await recController.destroy();
+  await controller.destroy();
+});
+
+test('captureAudioPlayback re-arms fallback timer when audio remains queued and stops renderer on force-drain', async () => {
+  let fakeNow = 10_000;
+  const emitted = [];
+  const harness = createFakeCaptureHarness(captureWindow);
+  const controller = new CaptureWindowController({
+    ...harness.deps,
+    now: () => fakeNow,
+  });
+  controller.setBridgeEmitter((method, params) => {
+    emitted.push({ method, params });
+  });
+
+  // Queue a short 20ms chunk so the initial fallback timer is ~770ms, then enqueue a second
+  // chunk without advancing fakeNow; fallback must stop renderer & emit full metadata only once
+  // fakeNow passes scheduledEndMs.
+  const res = await controller.playAudioPcm(
+    { sample_rate_hz: 16000, channels: 1, pcm_base64: makePcm16Base64(new Array(320).fill(100)) },
+    LEASE_A,
+  );
+  assert.equal(res.accepted, true);
+  const win = harness.windows[0];
+
+  // Keep fakeNow pinned before scheduledEndMs so the first fallback tick must re-arm, not drain.
+  await new Promise((r) => setTimeout(r, 850));
+  assert.equal(
+    controller.isAudioPlaying(),
+    true,
+    'drain fallback must re-arm while fakeNow < scheduledEndMs',
+  );
+  assert.equal(emitted.length, 0);
+
+  // Advance fakeNow past scheduledEndMs so the re-armed fallback force-drains cleanly.
+  fakeNow += 2_000;
+  const deadline = Date.now() + 2_000;
+  while (emitted.length === 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].method, 'capture.audio_playback_drained');
+  assert.deepEqual(emitted[0].params, {
+    generation: res.generation,
+    plugin_id: LEASE_A.plugin_id,
+    lease_generation: LEASE_A.generation,
+  });
+  assert.ok(
+    win.sentMessages.some((m) => m.channel === 'capture:audio-stop-playback'),
+    'fallback force-drain must send capture:audio-stop-playback to silence renderer',
+  );
+  await controller.destroy();
+});
+
+test('capturePreload PCM16 speaker playback decodes little-endian samples, schedules gaplessly, stops on barge-in, handles resume rejection, and emits drained', async () => {
   const preloadPath = path.resolve(__dirname, '../dist/capturePreload.js');
   const ipcHandlers = new Map();
   const ipcSent = [];
@@ -266,6 +396,9 @@ test('capturePreload PCM16 speaker playback decodes little-endian samples, sched
   };
 
   const createdContexts = [];
+  let failNextResume = false;
+  let initialCurrentTime = 1.0;
+
   class FakeAudioBuffer {
     constructor(channels, length, sampleRate) {
       this.numberOfChannels = channels;
@@ -312,7 +445,7 @@ test('capturePreload PCM16 speaker playback decodes little-endian samples, sched
   class FakeAudioContext {
     constructor() {
       this.state = 'suspended';
-      this.currentTime = 1.0;
+      this.currentTime = initialCurrentTime;
       this.destination = { kind: 'speakers' };
       this.sources = [];
       this.resumed = 0;
@@ -329,6 +462,10 @@ test('capturePreload PCM16 speaker playback decodes little-endian samples, sched
     }
     async resume() {
       this.resumed += 1;
+      if (failNextResume) {
+        failNextResume = false;
+        throw new Error('NotAllowedError: audio output resume blocked');
+      }
       this.state = 'running';
     }
     async close() {
@@ -365,6 +502,7 @@ test('capturePreload PCM16 speaker playback decodes little-endian samples, sched
 
     emitIpc('capture:audio-play', {
       generation: 1,
+      chunkSeq: 1,
       sampleRateHz: 24000,
       channels: 1,
       pcm16: new Uint8Array(chunk1),
@@ -388,6 +526,7 @@ test('capturePreload PCM16 speaker playback decodes little-endian samples, sched
     const chunk2 = new Uint8Array(480 * 2);
     emitIpc('capture:audio-play', {
       generation: 1,
+      chunkSeq: 2,
       sampleRateHz: 24000,
       channels: 1,
       pcm16: chunk2,
@@ -399,21 +538,25 @@ test('capturePreload PCM16 speaker playback decodes little-endian samples, sched
       'second chunk must schedule gaplessly immediately after first chunk',
     );
 
-    // 2. When all active sources finish, context closes and drained event is emitted.
+    // 2. When all active sources finish, context closes and drained event reports generation + lastChunkSeq.
     s1.triggerEnded();
     assert.equal(ctx1.closed, 0, 'context stays open while second source is still playing');
     s2.triggerEnded();
     assert.equal(ctx1.closed, 1, 'context closes cleanly once playback queue drains');
     assert.ok(
       ipcSent.some(
-        (m) => m.channel === 'capture:audio-playback-drained' && m.payload.generation === 1,
+        (m) =>
+          m.channel === 'capture:audio-playback-drained' &&
+          m.payload.generation === 1 &&
+          m.payload.lastChunkSeq === 2,
       ),
-      'drained IPC must report generation 1',
+      'drained IPC must report generation 1 and lastChunkSeq 2',
     );
 
     // 3. Barge-in / stop_playback stops active sources immediately, closes context, and ignores stale generation.
     emitIpc('capture:audio-play', {
       generation: 2,
+      chunkSeq: 1,
       sampleRateHz: 16000,
       channels: 1,
       pcm16: new Uint8Array(320 * 2),
@@ -430,11 +573,44 @@ test('capturePreload PCM16 speaker playback decodes little-endian samples, sched
     // Stale frame from generation 2 must be ignored after generation 3 stop.
     emitIpc('capture:audio-play', {
       generation: 2,
+      chunkSeq: 2,
       sampleRateHz: 16000,
       channels: 1,
       pcm16: new Uint8Array(320 * 2),
     });
     assert.equal(createdContexts.length, 2, 'stale generation frame must not create new AudioContext');
+
+    // 4. Suspended AudioContext (currentTime = 0) with failing resume() deduplicates resume calls,
+    // tears down context, and reports capture:audio-playback-error instead of swallowing rejection.
+    initialCurrentTime = 0;
+    failNextResume = true;
+    emitIpc('capture:audio-play', {
+      generation: 4,
+      chunkSeq: 1,
+      sampleRateHz: 16000,
+      channels: 1,
+      pcm16: new Uint8Array(320 * 2),
+    });
+    emitIpc('capture:audio-play', {
+      generation: 4,
+      chunkSeq: 2,
+      sampleRateHz: 16000,
+      channels: 1,
+      pcm16: new Uint8Array(320 * 2),
+    });
+    const ctx4 = createdContexts[2];
+    assert.equal(ctx4.resumed, 1, 'concurrent suspended chunks must deduplicate context.resume()');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(ctx4.closed, 1, 'failed resume() must tear down AudioContext');
+    assert.ok(
+      ipcSent.some(
+        (m) =>
+          m.channel === 'capture:audio-playback-error' &&
+          m.payload.generation === 4 &&
+          String(m.payload.message).includes('NotAllowedError'),
+      ),
+      'failed resume() must emit capture:audio-playback-error',
+    );
   } finally {
     Module._load = origLoad;
     if (prevAudioContext === undefined) {

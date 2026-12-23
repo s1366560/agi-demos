@@ -35,6 +35,7 @@ const SETUP_GUIDANCE_MESSAGE: &str = "No Realtime multimodal model is configured
 struct ActiveVoiceSession {
     session_id: String,
     tenant_id: String,
+    principal: PrincipalContext,
     provider: String,
     model: String,
     sample_rate_hz: u32,
@@ -381,6 +382,7 @@ impl LiveVoiceController {
             *guard = Some(ActiveVoiceSession {
                 session_id,
                 tenant_id: principal.tenant_id.clone(),
+                principal: principal.clone(),
                 provider: provider.clone(),
                 model: model.clone(),
                 sample_rate_hz,
@@ -457,6 +459,7 @@ impl LiveVoiceController {
                 .filter(|s| s.tenant_id == tenant_id)
                 .map(|s| {
                     (
+                        s.principal.clone(),
                         s.session_id.clone(),
                         s.cmd_tx.clone(),
                         s.abort_handle.clone(),
@@ -464,8 +467,8 @@ impl LiveVoiceController {
                     )
                 })
         };
-        if let Some((sid, cmd_tx, abort_handle, done_rx)) = target {
-            self.stop_session_handle(state, Some(tenant_id), &sid, cmd_tx, abort_handle, done_rx)
+        if let Some((principal, sid, cmd_tx, abort_handle, done_rx)) = target {
+            self.stop_session_handle(state, &principal, &sid, cmd_tx, abort_handle, done_rx)
                 .await;
         }
     }
@@ -477,7 +480,7 @@ impl LiveVoiceController {
             let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
             guard.as_ref().map(|s| {
                 (
-                    s.tenant_id.clone(),
+                    s.principal.clone(),
                     s.session_id.clone(),
                     s.cmd_tx.clone(),
                     s.abort_handle.clone(),
@@ -485,8 +488,8 @@ impl LiveVoiceController {
                 )
             })
         };
-        if let Some((tenant_id, sid, cmd_tx, abort_handle, done_rx)) = target {
-            self.stop_session_handle(state, Some(&tenant_id), &sid, cmd_tx, abort_handle, done_rx)
+        if let Some((principal, sid, cmd_tx, abort_handle, done_rx)) = target {
+            self.stop_session_handle(state, &principal, &sid, cmd_tx, abort_handle, done_rx)
                 .await;
         }
     }
@@ -494,7 +497,7 @@ impl LiveVoiceController {
     async fn stop_session_handle(
         &self,
         state: &OpenskyState,
-        tenant_id: Option<&str>,
+        principal: &PrincipalContext,
         session_id: &str,
         cmd_tx: mpsc::Sender<VoiceLoopCommand>,
         abort_handle: AbortHandle,
@@ -512,7 +515,7 @@ impl LiveVoiceController {
             let _ = state
                 .host()
                 .desktop_audio_call(
-                    &PrincipalContext::local_desktop(),
+                    principal,
                     agistack_runtime::DesktopAudioRequest::StopPlayback,
                 )
                 .await;
@@ -522,18 +525,17 @@ impl LiveVoiceController {
             }
             drop(guard);
             state.set_activity(false, "idle");
-            if let Some(tid) = tenant_id {
-                state.emit_sse_for_tenant(
-                    tid,
-                    OpenskyStreamEvent::VoiceLevel {
-                        rms: 0.0,
-                        active: false,
-                        muted: false,
-                        timestamp_ms: now_ms(),
-                    },
-                );
-                state.broadcast_status_for_tenant(tid);
-            }
+            let tid = principal.tenant_id.as_str();
+            state.emit_sse_for_tenant(
+                tid,
+                OpenskyStreamEvent::VoiceLevel {
+                    rms: 0.0,
+                    active: false,
+                    muted: false,
+                    timestamp_ms: now_ms(),
+                },
+            );
+            state.broadcast_status_for_tenant(tid);
         }
     }
 

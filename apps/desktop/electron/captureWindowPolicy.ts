@@ -258,6 +258,7 @@ export interface AudioPlayParams {
 export interface AudioPlayResult {
   readonly ok: true;
   readonly accepted: boolean;
+  readonly generation?: number;
   readonly dropped?: 'queue_full';
   readonly sample_rate_hz: number;
   readonly channels: 1;

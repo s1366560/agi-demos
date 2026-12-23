@@ -245,7 +245,7 @@ pub(crate) async fn run_voice_loop(
                         let even_len = pcm_le.len() & !1;
                         if even_len > 0 {
                             for chunk in pcm_le[..even_len].chunks(MAX_PLAYBACK_PCM_BYTES) {
-                                if !ctx.is_valid() {
+                                if !ctx.is_valid() || !cmd_rx.is_empty() {
                                     break;
                                 }
                                 let _ = ctx.state.host().desktop_audio_call(

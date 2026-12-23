@@ -458,3 +458,165 @@ async fn live_voice_audio_out_stops_and_suppresses_when_approval_window_opens() 
     let stop = call_route(&kernel, "POST", "/voice", Some(json!({ "action": "stop" }))).await;
     assert_eq!(stop.status, 200);
 }
+
+struct BlockingSendSession {
+    send_entered: Arc<Notify>,
+    inbound_rx: mpsc::UnboundedReceiver<LlmResult<RealtimeServerEvent>>,
+}
+
+#[async_trait]
+impl RealtimeSession for BlockingSendSession {
+    async fn send(&mut self, frame: RealtimeClientFrame) -> LlmResult<()> {
+        if matches!(frame, RealtimeClientFrame::AudioPcm16 { .. }) {
+            self.send_entered.notify_waiters();
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+
+    async fn next_event(&mut self) -> Option<LlmResult<RealtimeServerEvent>> {
+        self.inbound_rx.recv().await
+    }
+
+    async fn close(&mut self) -> LlmResult<()> {
+        Ok(())
+    }
+}
+
+struct BlockingSendBroker {
+    send_entered: Arc<Notify>,
+    rx: Mutex<Option<mpsc::UnboundedReceiver<LlmResult<RealtimeServerEvent>>>>,
+}
+
+#[async_trait]
+impl RealtimeModelBroker for BlockingSendBroker {
+    fn provider(&self) -> &str {
+        "gemini"
+    }
+
+    fn model(&self) -> &str {
+        "gemini-2.5-flash-live"
+    }
+
+    async fn open_session(
+        &self,
+        _req: RealtimeSessionConfig,
+    ) -> LlmResult<Box<dyn RealtimeSession>> {
+        let rx = self
+            .rx
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| mpsc::unbounded_channel().1);
+        Ok(Box::new(BlockingSendSession {
+            send_entered: Arc::clone(&self.send_entered),
+            inbound_rx: rx,
+        }))
+    }
+}
+
+#[tokio::test]
+async fn force_abort_stop_dispatches_stop_playback_with_session_tenant_principal() {
+    let root = HostKernel::new("desktop");
+    let tenant_kernel = root
+        .open_scope(agistack_runtime::ScopePath::for_tenant("tenant-beta"))
+        .await
+        .expect("open tenant-beta scope");
+    tenant_kernel.attach_storage_port(Arc::new(InMemoryScopedStorage::new()));
+    let arbiter = Arc::new(DesktopHardwareArbiter::new());
+    let consent = Arc::new(ConsentTokenRegistry::new());
+    let driver = Arc::new(FakeDesktopDriver::new());
+    let bridge = Arc::new(FakeSurfaceBridge::new());
+    let port = Arc::new(DesktopControlPort::new(
+        arbiter,
+        consent,
+        driver as Arc<dyn DesktopNativeDriver>,
+        Arc::clone(&bridge) as Arc<dyn SurfaceBridgeTransport>,
+    ));
+    tenant_kernel.attach_desktop_port(Arc::clone(&port) as Arc<dyn ScopedDesktopPort>);
+
+    let factory = OpenskyFactory::new().with_image_store(Some(memory_image_store()));
+    let plugin = factory.build();
+    let mut grants = plugin.manifest().permissions.required.clone();
+    grants.push("llm:realtime".into());
+    tenant_kernel
+        .mount_plugin(plugin, None, Some(grants))
+        .await
+        .expect("mount opensky in tenant-beta");
+
+    let send_entered = Arc::new(Notify::new());
+    let (tx, rx) = mpsc::unbounded_channel();
+    let broker = Arc::new(BlockingSendBroker {
+        send_entered: Arc::clone(&send_entered),
+        rx: Mutex::new(Some(rx)),
+    });
+    tenant_kernel
+        .mount_plugin(
+            Arc::new(MockRealtimeBinderPlugin {
+                provider: "gemini".into(),
+                model: "gemini-2.5-flash-live".into(),
+                broker,
+            }),
+            None,
+            Some(vec!["llm:bind".into()]),
+        )
+        .await
+        .expect("mount realtime binder in tenant-beta");
+
+    let mut tenant_beta = agistack_runtime::PrincipalContext::local_desktop();
+    tenant_beta.tenant_id = "tenant-beta".into();
+    tenant_beta.user_id = "bob".into();
+
+    let start = support::call_route_as(
+        &tenant_kernel,
+        &tenant_beta,
+        "POST",
+        "/voice",
+        Some(json!({ "action": "start" })),
+    )
+    .await;
+    assert_eq!(start.status, 200);
+
+    // 1. Stream a valid AudioOut chunk and wait for PlayPcm to complete cleanly.
+    tx.send(Ok(RealtimeServerEvent::AudioOut {
+        sample_rate_hz: 24_000,
+        pcm_le: pattern_pcm16(960),
+    }))
+    .unwrap();
+    wait_for_bridge_count(&bridge, "capture.audio_play", 1, "tenant-beta speech").await;
+
+    // 2. Inject a mic frame so run_voice_loop blocks forever inside BlockingSendSession::send(),
+    // preventing graceful loop-exit StopPlayback and forcing stop_session_handle's timeout abort path.
+    let send_wait = send_entered.notified();
+    tokio::pin!(send_wait);
+    assert_eq!(
+        port.inject_inbound_audio_frame(None, 16_000, pattern_pcm16(640)),
+        1
+    );
+    tokio::time::timeout(Duration::from_secs(2), send_wait)
+        .await
+        .expect("voice loop blocked in session.send()");
+
+    // 3. Stop voice session: after VOICE_STOP_JOIN_TIMEOUT, force-abort MUST use tenant-beta's
+    // PrincipalContext (not PrincipalContext::local_desktop) to dispatch capture.audio_stop_playback.
+    let stop = support::call_route_as(
+        &tenant_kernel,
+        &tenant_beta,
+        "POST",
+        "/voice",
+        Some(json!({ "action": "stop" })),
+    )
+    .await;
+    assert_eq!(stop.status, 200);
+    assert_eq!(parse_json::<Value>(&stop)["active"], json!(false));
+
+    let stop_count = bridge
+        .recorded_calls()
+        .iter()
+        .filter(|c| c.method == "capture.audio_stop_playback")
+        .count();
+    assert!(
+        stop_count >= 1,
+        "force-abort stop under tenant-beta must dispatch capture.audio_stop_playback without PermissionDenied"
+    );
+}

@@ -11,15 +11,11 @@ import {
 
 const DRAIN_FALLBACK_BUFFER_MS = 750;
 
-interface StartingPlaybackAttempt {
-  readonly epoch: number;
-  readonly lease: SurfaceLeaseTag;
-}
-
 export interface AudioPlaybackHostCallbacks {
   readonly now: () => number;
   readonly isDisposed: () => boolean;
   readonly ensureWindow: () => Promise<CaptureWindowLike>;
+  readonly getReadyWindow: () => CaptureWindowLike | null;
   readonly getWindow: () => CaptureWindowLike | null;
   readonly cleanupWindowIfIdle: () => Promise<void>;
 }
@@ -31,16 +27,21 @@ function sameLeaseOwner(a: SurfaceLeaseTag, b: SurfaceLeaseTag): boolean {
 /**
  * Orchestrates hidden mono PCM16 speaker playback (`capture.audio_play`,
  * `capture.audio_stop_playback`) inside Electron's isolated capture window with
- * strict lease-owner exclusivity, bounded queue cap, generation-scoped drain
- * verification, and deterministic teardown across barge-in, approval mute,
- * release/revoke, or disconnect.
+ * strict lease-owner exclusivity, FIFO startup serialization, bounded queue cap,
+ * generation-scoped drain notifications, and deterministic teardown across
+ * barge-in, approval mute, release/revoke, or disconnect.
  */
 export class CaptureAudioPlaybackManager {
   private readonly host: AudioPlaybackHostCallbacks;
   private activeOwner: SurfaceLeaseTag | null = null;
-  private startingAttempt: StartingPlaybackAttempt | null = null;
-  private nextStartEpoch = 0;
+  private readonly pendingStarts = new Set<{
+    readonly epoch: number;
+    readonly lease: SurfaceLeaseTag;
+  }>();
+  private startEpoch = 0;
+  private startupTail: Promise<void> = Promise.resolve();
   private generation = 0;
+  private chunkSeq = 0;
   private scheduledEndMs = 0;
   private drainFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private bridgeEmitter: ((method: string, params: Record<string, unknown>) => void) | null = null;
@@ -56,11 +57,16 @@ export class CaptureAudioPlaybackManager {
   }
 
   isActive(): boolean {
-    return this.activeOwner !== null || this.startingAttempt !== null;
+    return this.activeOwner !== null || this.pendingStarts.size > 0;
   }
 
   isPlaying(): boolean {
     return this.activeOwner !== null;
+  }
+
+  private getPendingStartOwner(): SurfaceLeaseTag | null {
+    const first = this.pendingStarts.values().next().value;
+    return first ? first.lease : null;
   }
 
   async play(params: AudioPlayParams, lease: SurfaceLeaseTag): Promise<AudioPlayResult> {
@@ -81,7 +87,8 @@ export class CaptureAudioPlaybackManager {
     if (this.activeOwner && !sameLeaseOwner(this.activeOwner, lease)) {
       throw new Error('Desktop audio playback is owned by a different plugin or generation');
     }
-    if (this.startingAttempt && !sameLeaseOwner(this.startingAttempt.lease, lease)) {
+    const pendingOwner = this.getPendingStartOwner();
+    if (pendingOwner && !sameLeaseOwner(pendingOwner, lease)) {
       throw new Error(
         'Desktop audio playback startup is owned by a different plugin or generation',
       );
@@ -103,38 +110,65 @@ export class CaptureAudioPlaybackManager {
       };
     }
 
-    let win = this.host.getWindow();
+    // Serialize through startupTail whenever the capture window is not yet ready
+    // OR an earlier same-owner play() is still awaiting window readiness, preserving
+    // strict FIFO chunk order and preventing IPC dispatch to an unloaded window.
+    let win = this.pendingStarts.size === 0 ? this.host.getReadyWindow() : null;
     if (!win) {
-      const attempt: StartingPlaybackAttempt = {
-        epoch: ++this.nextStartEpoch,
-        lease,
+      const myEpoch = this.startEpoch;
+      const startToken = { epoch: myEpoch, lease };
+      this.pendingStarts.add(startToken);
+
+      const prevTail = this.startupTail;
+      let releaseTurn!: () => void;
+      const myTurnDone = new Promise<void>((resolve) => {
+        releaseTurn = resolve;
+      });
+      this.startupTail = prevTail.then(() => myTurnDone);
+
+      let released = false;
+      const releaseToken = (): void => {
+        if (!released) {
+          released = true;
+          this.pendingStarts.delete(startToken);
+          releaseTurn();
+        }
       };
-      this.startingAttempt = attempt;
+
       try {
-        win = await this.host.ensureWindow();
-        if (this.host.isDisposed() || this.startingAttempt !== attempt) {
-          if (this.startingAttempt === attempt) {
-            this.startingAttempt = null;
-          }
-          await this.host.cleanupWindowIfIdle();
+        await prevTail;
+        if (this.host.isDisposed() || this.startEpoch !== myEpoch) {
           throw new Error('Audio playback start cancelled by lifecycle teardown');
         }
-        this.startingAttempt = null;
-      } catch (err) {
-        if (this.startingAttempt === attempt) {
-          this.startingAttempt = null;
+        win = this.host.getReadyWindow();
+        if (!win) {
+          win = await this.host.ensureWindow();
         }
+        if (this.host.isDisposed() || this.startEpoch !== myEpoch) {
+          throw new Error('Audio playback start cancelled by lifecycle teardown');
+        }
+        return this.dispatchPlayToReadyWindow(win, lease, sampleRateHz, pcmBytes, durationMs);
+      } catch (err) {
+        releaseToken();
         await this.host.cleanupWindowIfIdle();
         throw err;
       } finally {
-        if (this.startingAttempt === attempt) {
-          this.startingAttempt = null;
-        }
+        releaseToken();
       }
     }
 
+    return this.dispatchPlayToReadyWindow(win, lease, sampleRateHz, pcmBytes, durationMs);
+  }
+
+  private dispatchPlayToReadyWindow(
+    win: CaptureWindowLike,
+    lease: SurfaceLeaseTag,
+    sampleRateHz: number,
+    pcmBytes: Uint8Array,
+    durationMs: number,
+  ): AudioPlayResult {
     if (this.host.isDisposed() || win.isDestroyed()) {
-      await this.host.cleanupWindowIfIdle();
+      void this.host.cleanupWindowIfIdle();
       throw new Error('Hidden capture window closed before playback could start');
     }
     if (this.activeOwner && !sameLeaseOwner(this.activeOwner, lease)) {
@@ -156,25 +190,46 @@ export class CaptureAudioPlaybackManager {
       };
     }
 
+    const prevOwner = this.activeOwner;
+    const prevGen = this.generation;
+    const prevChunkSeq = this.chunkSeq;
+    const prevScheduledEndMs = this.scheduledEndMs;
     if (!this.activeOwner) {
       this.generation += 1;
+      this.chunkSeq = 0;
       this.activeOwner = lease;
     }
     const gen = this.generation;
+    this.chunkSeq += 1;
+    const seq = this.chunkSeq;
     this.scheduledEndMs = Math.max(postAwaitNow, this.scheduledEndMs) + durationMs;
     const nextQueuedMs = Math.max(0, this.scheduledEndMs - postAwaitNow);
+
+    try {
+      win.webContents.send('capture:audio-play', {
+        generation: gen,
+        chunkSeq: seq,
+        sampleRateHz,
+        channels: 1,
+        pcm16: pcmBytes,
+      });
+    } catch (err) {
+      this.activeOwner = prevOwner;
+      this.generation = prevGen;
+      this.chunkSeq = prevChunkSeq;
+      this.scheduledEndMs = prevScheduledEndMs;
+      if (!prevOwner) {
+        this.clearDrainTimer();
+        void this.host.cleanupWindowIfIdle();
+      }
+      throw err;
+    }
+
     this.armDrainFallbackTimer(gen, nextQueuedMs + DRAIN_FALLBACK_BUFFER_MS);
-
-    win.webContents.send('capture:audio-play', {
-      generation: gen,
-      sampleRateHz,
-      channels: 1,
-      pcm16: pcmBytes,
-    });
-
     return {
       ok: true,
       accepted: true,
+      generation: gen,
       sample_rate_hz: sampleRateHz,
       channels: 1,
       byte_length: pcmBytes.byteLength,
@@ -184,7 +239,8 @@ export class CaptureAudioPlaybackManager {
   }
 
   async stopPlayback(lease: SurfaceLeaseTag): Promise<AudioStopPlaybackResult> {
-    if (this.startingAttempt && !sameLeaseOwner(this.startingAttempt.lease, lease)) {
+    const pendingOwner = this.getPendingStartOwner();
+    if (pendingOwner && !sameLeaseOwner(pendingOwner, lease)) {
       throw new Error(
         'Desktop audio playback startup is owned by a different plugin or generation',
       );
@@ -193,7 +249,7 @@ export class CaptureAudioPlaybackManager {
       throw new Error('Desktop audio playback is owned by a different plugin or generation');
     }
 
-    const hadActivity = this.activeOwner !== null || this.startingAttempt !== null;
+    const hadActivity = this.activeOwner !== null || this.pendingStarts.size > 0;
     this.clearStateAndAdvanceGeneration();
     this.sendStopToWindow(this.generation);
     await this.host.cleanupWindowIfIdle();
@@ -202,16 +258,23 @@ export class CaptureAudioPlaybackManager {
 
   handlePlaybackDrainedIpc(raw: unknown): void {
     if (!raw || typeof raw !== 'object') return;
-    const msg = raw as { generation?: unknown };
-    if (typeof msg.generation !== 'number' || msg.generation !== this.generation) {
+    const msg = raw as { generation?: unknown; lastChunkSeq?: unknown };
+    if (
+      typeof msg.generation !== 'number' ||
+      msg.generation !== this.generation ||
+      typeof msg.lastChunkSeq !== 'number' ||
+      msg.lastChunkSeq !== this.chunkSeq
+    ) {
       return;
     }
-    if (!this.activeOwner) return;
+    const owner = this.activeOwner;
+    if (!owner) return;
     const drainedGen = this.generation;
     this.clearDrainTimer();
     this.activeOwner = null;
+    this.chunkSeq = 0;
     this.scheduledEndMs = 0;
-    this.bridgeEmitter?.('capture.audio_playback_drained', { generation: drainedGen });
+    this.emitDrained(drainedGen, owner);
     void this.host.cleanupWindowIfIdle();
   }
 
@@ -221,32 +284,37 @@ export class CaptureAudioPlaybackManager {
     if (typeof msg.generation === 'number' && msg.generation !== this.generation) {
       return;
     }
-    if (!this.activeOwner) return;
+    const owner = this.activeOwner;
+    if (!owner) return;
     const failedGen = this.generation;
     this.clearDrainTimer();
     this.activeOwner = null;
+    this.chunkSeq = 0;
     this.scheduledEndMs = 0;
-    this.bridgeEmitter?.('capture.audio_playback_drained', { generation: failedGen });
+    this.emitDrained(failedGen, owner);
     void this.host.cleanupWindowIfIdle();
   }
 
   onWindowClosed(): void {
-    const hadActive = this.activeOwner !== null;
+    const owner = this.activeOwner;
     const gen = this.generation;
     this.clearStateAndAdvanceGeneration();
-    if (hadActive) {
-      this.bridgeEmitter?.('capture.audio_playback_drained', { generation: gen });
+    if (owner) {
+      this.emitDrained(gen, owner);
     }
   }
 
   async releaseGeneration(pluginId: string, generation: number): Promise<void> {
     let changed = false;
-    if (
-      this.startingAttempt &&
-      this.startingAttempt.lease.plugin_id === pluginId &&
-      this.startingAttempt.lease.generation === generation
-    ) {
-      this.startingAttempt = null;
+    let cancelledPending = false;
+    for (const token of [...this.pendingStarts]) {
+      if (token.lease.plugin_id === pluginId && token.lease.generation === generation) {
+        this.pendingStarts.delete(token);
+        cancelledPending = true;
+      }
+    }
+    if (cancelledPending) {
+      this.startEpoch += 1;
       changed = true;
     }
     if (
@@ -265,8 +333,15 @@ export class CaptureAudioPlaybackManager {
 
   async revokePlugin(pluginId: string): Promise<void> {
     let changed = false;
-    if (this.startingAttempt?.lease.plugin_id === pluginId) {
-      this.startingAttempt = null;
+    let cancelledPending = false;
+    for (const token of [...this.pendingStarts]) {
+      if (token.lease.plugin_id === pluginId) {
+        this.pendingStarts.delete(token);
+        cancelledPending = true;
+      }
+    }
+    if (cancelledPending) {
+      this.startEpoch += 1;
       changed = true;
     }
     if (this.activeOwner?.plugin_id === pluginId) {
@@ -280,11 +355,19 @@ export class CaptureAudioPlaybackManager {
   }
 
   stopAllForTeardown(): void {
-    const hadActive = this.activeOwner !== null || this.startingAttempt !== null;
+    const hadActive = this.activeOwner !== null || this.pendingStarts.size > 0;
     this.clearStateAndAdvanceGeneration();
     if (hadActive) {
       this.sendStopToWindow(this.generation);
     }
+  }
+
+  private emitDrained(gen: number, owner: SurfaceLeaseTag): void {
+    this.bridgeEmitter?.('capture.audio_playback_drained', {
+      generation: gen,
+      plugin_id: owner.plugin_id,
+      lease_generation: owner.generation,
+    });
   }
 
   private clearDrainTimer(): void {
@@ -296,18 +379,24 @@ export class CaptureAudioPlaybackManager {
 
   private armDrainFallbackTimer(expectedGeneration: number, delayMs: number): void {
     this.clearDrainTimer();
-    const clampedDelay = Math.max(50, Math.min(CAPTURE_MAX_PLAYBACK_QUEUE_MS + 2_000, delayMs));
+    const clampedDelay = Math.max(50, Math.min(30_000, Math.ceil(delayMs)));
     this.drainFallbackTimer = setTimeout(() => {
       this.drainFallbackTimer = null;
-      if (this.generation !== expectedGeneration || !this.activeOwner) {
+      const owner = this.activeOwner;
+      if (this.generation !== expectedGeneration || !owner) {
         return;
       }
-      if (this.host.now() < this.scheduledEndMs) {
+      const remainingMs = this.scheduledEndMs - this.host.now();
+      if (remainingMs > 0) {
+        this.armDrainFallbackTimer(expectedGeneration, remainingMs + DRAIN_FALLBACK_BUFFER_MS);
         return;
       }
       this.activeOwner = null;
+      this.chunkSeq = 0;
       this.scheduledEndMs = 0;
-      this.bridgeEmitter?.('capture.audio_playback_drained', { generation: expectedGeneration });
+      this.generation += 1;
+      this.sendStopToWindow(this.generation);
+      this.emitDrained(expectedGeneration, owner);
       void this.host.cleanupWindowIfIdle();
     }, clampedDelay);
     this.drainFallbackTimer.unref?.();
@@ -315,8 +404,10 @@ export class CaptureAudioPlaybackManager {
 
   private clearStateAndAdvanceGeneration(): void {
     this.clearDrainTimer();
-    this.startingAttempt = null;
+    this.startEpoch += 1;
+    this.pendingStarts.clear();
     this.activeOwner = null;
+    this.chunkSeq = 0;
     this.scheduledEndMs = 0;
     this.generation += 1;
   }

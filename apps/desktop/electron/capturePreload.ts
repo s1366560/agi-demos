@@ -585,6 +585,7 @@ ipcRenderer.on('capture:audio-stop', (_event, raw: unknown) => {
 
 interface AudioPlayPayload {
   readonly generation: number;
+  readonly chunkSeq?: number;
   readonly sampleRateHz: number;
   readonly channels: number;
   readonly pcm16: Uint8Array;
@@ -599,6 +600,8 @@ interface ActiveAudioPlayback {
   readonly context: AudioContext;
   readonly sources: Set<AudioBufferSourceNode>;
   nextStartTimeSec: number;
+  lastChunkSeq: number;
+  resumePending: boolean;
 }
 
 const MAX_PLAYBACK_QUEUE_SEC = 10;
@@ -656,12 +659,17 @@ function enqueuePcm16Playback(payload: AudioPlayPayload): void {
   if (payload.generation < playbackMinGeneration) {
     return;
   }
+  playbackMinGeneration = Math.max(playbackMinGeneration, payload.generation);
 
   if (activePlayback && activePlayback.generation !== payload.generation) {
     teardownActivePlayback(activePlayback);
   }
 
   let pb = activePlayback;
+  const chunkSeq =
+    typeof payload.chunkSeq === 'number' && Number.isFinite(payload.chunkSeq)
+      ? payload.chunkSeq
+      : 0;
   if (!pb) {
     let context: AudioContext;
     try {
@@ -678,8 +686,12 @@ function enqueuePcm16Playback(payload: AudioPlayPayload): void {
       context,
       sources: new Set(),
       nextStartTimeSec: 0,
+      lastChunkSeq: chunkSeq,
+      resumePending: false,
     };
     activePlayback = pb;
+  } else if (chunkSeq > pb.lastChunkSeq) {
+    pb.lastChunkSeq = chunkSeq;
   }
 
   const nowSec = Number.isFinite(pb.context.currentTime) ? pb.context.currentTime : 0;
@@ -724,13 +736,30 @@ function enqueuePcm16Playback(payload: AudioPlayPayload): void {
       }
       if (activePlayback === ownerPlayback && ownerPlayback.sources.size === 0) {
         const drainedGen = ownerPlayback.generation;
+        const lastSeq = ownerPlayback.lastChunkSeq;
         teardownActivePlayback(ownerPlayback);
-        ipcRenderer.send('capture:audio-playback-drained', { generation: drainedGen });
+        ipcRenderer.send('capture:audio-playback-drained', {
+          generation: drainedGen,
+          lastChunkSeq: lastSeq,
+        });
       }
     };
 
-    if (pb.context.state === 'suspended') {
-      void pb.context.resume().catch(() => undefined);
+    if (pb.context.state === 'suspended' && !pb.resumePending) {
+      pb.resumePending = true;
+      void pb.context
+        .resume()
+        .catch((err: unknown) => {
+          if (activePlayback !== ownerPlayback) return;
+          teardownActivePlayback(ownerPlayback);
+          ipcRenderer.send('capture:audio-playback-error', {
+            generation: ownerPlayback.generation,
+            message: err instanceof Error ? err.message : 'Failed to resume playback AudioContext',
+          });
+        })
+        .finally(() => {
+          ownerPlayback.resumePending = false;
+        });
     }
     source.start(startAtSec);
   } catch (err) {

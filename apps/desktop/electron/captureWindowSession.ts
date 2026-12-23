@@ -269,3 +269,61 @@ export function createHardenedCaptureSessionAndWindow(
 
   return { partition, session: isolatedSession, win };
 }
+
+export interface ManagedCaptureWindowLike {
+  readonly partition: string;
+  readonly session: CaptureSessionLike;
+  readonly win: CaptureWindowLike;
+  readonly readyPromise: Promise<void>;
+  ready: boolean;
+  cleanedUp: boolean;
+  cleanupPromise: Promise<void> | null;
+}
+
+/**
+ * Destroys the hidden capture window once and clears its ephemeral partition
+ * storage/cache/connections, assigning `cleanupPromise` BEFORE synchronous
+ * `win.destroy()` so re-entrant `'closed'` events share the exact same task.
+ */
+export function teardownManagedCaptureWindow(
+  entry: ManagedCaptureWindowLike,
+  pendingCleanups: Set<Promise<void>>,
+  onMarkCleaned: () => void,
+): Promise<void> {
+  if (entry.cleanupPromise) {
+    return entry.cleanupPromise;
+  }
+  entry.cleanedUp = true;
+  entry.ready = false;
+  onMarkCleaned();
+
+  let finish!: () => void;
+  const task = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  entry.cleanupPromise = task;
+  pendingCleanups.add(task);
+
+  if (!entry.win.isDestroyed()) {
+    try {
+      entry.win.destroy();
+    } catch {
+      // Ignore already-destroyed window errors
+    }
+  }
+
+  const safeCall = (fn: () => Promise<void> | void | undefined): Promise<void> =>
+    Promise.resolve().then(() => fn());
+  void Promise.allSettled([
+    safeCall(() => entry.session.protocol.unhandle?.('https')),
+    safeCall(() => entry.session.closeAllConnections?.()),
+    safeCall(() => entry.session.clearCache?.()),
+    safeCall(() => entry.session.clearStorageData?.()),
+    safeCall(() => entry.session.clearData?.()),
+  ]).finally(() => {
+    pendingCleanups.delete(task);
+    finish();
+  });
+
+  return task;
+}

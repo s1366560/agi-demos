@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 
 use crate::bridge_client::{SurfaceBridgeNotification, SurfaceBridgeTransport};
 use crate::consent::ConsentTokenRegistry;
+use crate::port::audio_playback::PlaybackOwnerState;
 use crate::port::DesktopControlPort;
 
 const AUDIO_STREAM_CHANNEL_CAPACITY: usize = 64;
@@ -66,7 +67,7 @@ pub(crate) fn compute_pcm16_rms(pcm_le: &[u8]) -> f32 {
 pub(crate) struct AudioStreamHub {
     streams: StdMutex<HashMap<String, ActiveAudioEntry>>,
     soft_muted_plugins: StdMutex<HashMap<String, bool>>,
-    pub(crate) playback_owner: StdMutex<Option<DesktopLeaseScope>>,
+    pub(crate) playback_owner: StdMutex<Option<PlaybackOwnerState>>,
     pump_task: StdMutex<Option<JoinHandle<()>>>,
 }
 
@@ -342,7 +343,7 @@ impl AudioStreamHub {
                 (Vec::new(), None)
             }
             "capture.audio_playback_drained" => {
-                let _ = self.take_any_playback_owner();
+                let _ = self.handle_playback_drained_notification(&notif.params);
                 (Vec::new(), None)
             }
             "epoch.bump" => {

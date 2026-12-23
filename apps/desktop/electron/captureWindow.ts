@@ -8,13 +8,17 @@ import {
   attachCaptureWindowToBridge,
   createElectronCaptureWindowController as createElectronCaptureWindowControllerImpl,
 } from './captureWindowFactory';
-import { createHardenedCaptureSessionAndWindow } from './captureWindowSession';
+import {
+  createHardenedCaptureSessionAndWindow,
+  teardownManagedCaptureWindow,
+  type ManagedCaptureWindowLike,
+} from './captureWindowSession';
 import {
   CAPTURE_ALLOWED_MIME_TYPE, CAPTURE_MAX_DURATION_MS, CAPTURE_MAX_ENCODED_BYTES, CAPTURE_WINDOW_URL,
   clampCaptureDurationMs, clampCaptureFps, RECORDING_ID_RE,
   type AudioPlayParams, type AudioPlayResult, type AudioStartParams, type AudioStartResult,
   type AudioStopParams, type AudioStopPlaybackResult, type AudioStopResult,
-  type CaptureAudioFrameListener, type CaptureBridgeEmitter, type CaptureSessionLike,
+  type CaptureAudioFrameListener, type CaptureBridgeEmitter,
   type CaptureWindowControllerDeps, type CaptureWindowLike,
   type RecordStartParams, type RecordStartResult, type RecordStopResult,
 } from './captureWindowPolicy';
@@ -57,15 +61,6 @@ interface FailedRecordingEntry {
   readonly expiresAtMs: number;
 }
 
-interface ManagedCaptureWindow {
-  readonly partition: string;
-  readonly session: CaptureSessionLike;
-  readonly win: CaptureWindowLike;
-  readonly readyPromise: Promise<void>;
-  cleanedUp: boolean;
-  cleanupPromise: Promise<void> | null;
-}
-
 export class CaptureWindowController {
   private readonly deps: CaptureWindowControllerDeps;
   private readonly preloadPath: string;
@@ -73,7 +68,7 @@ export class CaptureWindowController {
   private readonly nextUuid: () => string;
   private readonly stopFlushTimeoutMs: number;
   private readonly safetyGraceMs: number;
-  private managed: ManagedCaptureWindow | null = null;
+  private managed: ManagedCaptureWindowLike | null = null;
   private activeRecording: ActiveRecordingState | null = null;
   private startingLease: SurfaceLeaseTag | null = null;
   private startCancelled = false;
@@ -133,6 +128,10 @@ export class CaptureWindowController {
       this.managed && !this.managed.cleanedUp && !this.managed.win.isDestroyed()
         ? this.managed.win
         : null;
+    const getReadyWindow = (): CaptureWindowLike | null =>
+      this.managed && this.managed.ready && !this.managed.cleanedUp && !this.managed.win.isDestroyed()
+        ? this.managed.win
+        : null;
     const cleanupIfIdle = async (): Promise<void> => {
       if (
         this.managed &&
@@ -158,6 +157,7 @@ export class CaptureWindowController {
       now: this.now,
       isDisposed: () => this.disposed,
       ensureWindow: async () => (await this.ensureCaptureWindow()).win,
+      getReadyWindow,
       getWindow: getLiveWindow,
       cleanupWindowIfIdle: cleanupIfIdle,
     });
@@ -231,7 +231,7 @@ export class CaptureWindowController {
     }
   }
 
-  private async ensureCaptureWindow(): Promise<ManagedCaptureWindow> {
+  private async ensureCaptureWindow(): Promise<ManagedCaptureWindowLike> {
     while (this.managed && !this.managed.cleanedUp && !this.managed.win.isDestroyed()) {
       const existing = this.managed;
       await existing.readyPromise;
@@ -254,11 +254,12 @@ export class CaptureWindowController {
     );
 
     const readyPromise = win.loadURL(CAPTURE_WINDOW_URL);
-    const entry: ManagedCaptureWindow = {
+    const entry: ManagedCaptureWindowLike = {
       partition,
       session: isolatedSession,
       win,
       readyPromise,
+      ready: false,
       cleanedUp: false,
       cleanupPromise: null,
     };
@@ -280,6 +281,7 @@ export class CaptureWindowController {
       await this.cleanupWindow(entry);
       throw new Error('Hidden capture window closed before initialization finished');
     }
+    entry.ready = true;
     return entry;
   }
 
@@ -309,7 +311,8 @@ export class CaptureWindowController {
       if (
         (this.disposed || this.startCancelled || this.lifecycleEpoch !== startEpoch) &&
         this.managed &&
-        !this.audioManager.isActive()
+        !this.audioManager.isActive() &&
+        !this.playbackManager.isActive()
       ) {
         await this.cleanupWindow(this.managed);
       }
@@ -402,7 +405,7 @@ export class CaptureWindowController {
           'Timed out waiting for capture window to auto-stop WebM recording',
           true,
         );
-        if (this.managed) {
+        if (this.managed && !this.audioManager.isActive() && !this.playbackManager.isActive()) {
           void this.cleanupWindow(this.managed);
         }
       }, this.stopFlushTimeoutMs);
@@ -491,7 +494,7 @@ export class CaptureWindowController {
     } catch (err) {
       if (timedOut) {
         this.abortActiveRecording('Timed out waiting for capture window to flush WebM recording');
-        if (this.managed) {
+        if (this.managed && !this.audioManager.isActive() && !this.playbackManager.isActive()) {
           await this.cleanupWindow(this.managed);
         }
       }
@@ -744,46 +747,12 @@ export class CaptureWindowController {
     this.abortActiveRecording(message, true);
   }
 
-  private cleanupWindow(entry: ManagedCaptureWindow): Promise<void> {
-    if (entry.cleanupPromise) {
-      return entry.cleanupPromise;
-    }
-    entry.cleanedUp = true;
-    if (this.managed === entry) {
-      this.managed = null;
-    }
-
-    // Assign cleanupPromise BEFORE synchronous win.destroy() so a re-entrant
-    // 'closed' event shares this exact task instead of running partition clear twice.
-    let finish!: () => void;
-    const task = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    entry.cleanupPromise = task;
-    this.pendingCleanups.add(task);
-
-    if (!entry.win.isDestroyed()) {
-      try {
-        entry.win.destroy();
-      } catch {
-        // Ignore already-destroyed window errors
+  private cleanupWindow(entry: ManagedCaptureWindowLike): Promise<void> {
+    return teardownManagedCaptureWindow(entry, this.pendingCleanups, () => {
+      if (this.managed === entry) {
+        this.managed = null;
       }
-    }
-
-    const safeCall = (fn: () => Promise<void> | void | undefined): Promise<void> =>
-      Promise.resolve().then(() => fn());
-    void Promise.allSettled([
-      safeCall(() => entry.session.protocol.unhandle?.('https')),
-      safeCall(() => entry.session.closeAllConnections?.()),
-      safeCall(() => entry.session.clearCache?.()),
-      safeCall(() => entry.session.clearStorageData?.()),
-      safeCall(() => entry.session.clearData?.()),
-    ]).finally(() => {
-      this.pendingCleanups.delete(task);
-      finish();
     });
-
-    return task;
   }
 }
 
