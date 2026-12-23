@@ -310,7 +310,12 @@ export function auditPluginContractChange({ manifest, baselinePackage = null }) 
     || schemaUpgraded
     || hostApiChanged
     || addedCapabilities.length > 0
-    || (!baselinePackage && (Object.keys(declaredContracts).length > 0 || summary.requiredCapabilities.length > 0));
+    || (!baselinePackage && (
+      Object.keys(declaredContracts).length > 0
+      || summary.requiredCapabilities.length > 0
+      || Boolean(summary.hostApi)
+      || compareSchemaVersions(summary.schemaVersion, '2.0') > 0
+    ));
 
   return {
     blocked: false,

@@ -355,4 +355,18 @@ test('C6/C7 regression: shared multi-plugin changesets defer atomically and defe
   assert.equal(plan2.items.find((i) => i.plugin_id === 'agistack.bot').action, 'publish');
   assert.equal(plan2.items.find((i) => i.plugin_id === 'agistack.lsp').action, 'publish');
   assert.equal(plan2.items.find((i) => i.plugin_id === 'agistack.gpu-demo').action, 'publish');
+
+  // Initial Schema 2.2 plugin with no service contracts or capabilities MUST still require Client readiness.
+  const schema22Audit = auditPluginContractChange({
+    manifest: {
+      schema_version: '2.2',
+      id: 'agistack.schema22-demo',
+      name: 'Schema 2.2 Demo',
+      version: '0.1.0',
+      compatibility: { host_api: '^0.3.0', platforms: ['*'] },
+      runtime: { kind: 'declarative' },
+    },
+    baselinePackage: null,
+  });
+  assert.equal(schema22Audit.requiresClientFirst, true);
 });
