@@ -23,8 +23,9 @@ pub use config::{
 };
 pub use file_transfer::MULTIPART_PART_SIZE_BYTES;
 pub use plugin_artifact_store::{
-    validate_archive_sha256, PutPluginArtifact, S3PluginArtifactStore, StoredPluginArtifact,
-    MAX_PLUGIN_ARTIFACT_BYTES, PLUGIN_ARTIFACT_NAMESPACE,
+    validate_archive_sha256, validate_storage_generation, PluginArtifactKey, PutPluginArtifact,
+    S3PluginArtifactStore, StoredPluginArtifact, MAX_PLUGIN_ARTIFACT_BYTES,
+    PLUGIN_ARTIFACT_NAMESPACE,
 };
 pub use prepared_spill_objects::{PreparedSpillObjects, PutSpillObject};
 pub use spill_store::{

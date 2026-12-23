@@ -1,9 +1,15 @@
 //! Immutable content-addressed S3/MinIO object store for signed `.agipkg` plugin archives.
 //!
-//! Layout under the cluster S3 key prefix:
-//! `[<key_prefix>/]plugins/v1/artifacts/<archive_sha256>.agipkg`
+//! Layout under the cluster S3 key prefix (RFC 0001 v1.1 Section 5.2 & 5.4):
+//! `[<key_prefix>/]plugins/v1/projects/<project_id>/artifacts/<archive_sha256>.g<storage_generation>.agipkg`
 //!
-//! Security & durability invariants (RFC 0001 Section 5.2 & 7):
+//! Security & durability invariants:
+//! - Every store instance is bound to a single validated `project_id`, aligning S3 object-key
+//!   ownership 1:1 with PostgreSQL `plugin_artifacts(project_id, archive_sha256)` reference
+//!   accounting so GC in project A can never delete an object referenced by project B.
+//! - Every key includes a monotonic `storage_generation >= 1` allocated by PostgreSQL so GC
+//!   tombstones and delayed `DeleteObject` calls for `.g<old_gen>` can never delete a freshly
+//!   re-uploaded `.g<old_gen+1>` object.
 //! - Objects are written once with conditional `If-None-Match: "*"`; HTTP `412` succeeds
 //!   only after read-back confirms byte-for-byte and SHA-256 identity.
 //! - HTTP `409` or transient errors never fall back to unconditional overwrite.
@@ -16,11 +22,11 @@ use aws_sdk_s3::error::SdkError;
 use aws_sdk_s3::primitives::ByteStream;
 use sha2::{Digest, Sha256};
 
-use crate::config::validate_key_prefix;
+use crate::config::{validate_id, validate_key_prefix};
 use crate::S3ObjectStore;
 
-/// S3 sub-namespace reserved for immutable signed `.agipkg` plugin archives.
-pub const PLUGIN_ARTIFACT_NAMESPACE: &str = "plugins/v1/artifacts";
+/// Top-level S3 sub-namespace reserved for immutable signed `.agipkg` plugin archives.
+pub const PLUGIN_ARTIFACT_NAMESPACE: &str = "plugins/v1";
 
 /// Maximum signed `.agipkg` archive size (`64 MiB`, matching `agipkg::codec` ceiling and
 /// staying strictly below `AgiStackBackup`'s `512 MiB` per-object transfer limit).
@@ -39,19 +45,29 @@ pub enum PutPluginArtifact {
     Identical,
 }
 
+/// Canonical `(archive_sha256, storage_generation)` identity within a project prefix.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct PluginArtifactKey {
+    pub archive_sha256: String,
+    pub storage_generation: u64,
+}
+
 /// Verified metadata returned after storing an immutable `.agipkg` archive.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoredPluginArtifact {
     pub object_key: String,
+    pub project_id: String,
     pub archive_sha256: String,
+    pub storage_generation: u64,
     pub byte_len: u64,
     pub outcome: PutPluginArtifact,
 }
 
-/// Immutable S3/MinIO blob adapter for signed `.agipkg` plugin archives.
+/// Immutable S3/MinIO blob adapter scoped to a single validated `project_id`.
 #[derive(Clone)]
 pub struct S3PluginArtifactStore {
     backend: S3ObjectStore,
+    project_id: String,
     prefix: String,
     max_bytes: usize,
 }
@@ -78,6 +94,37 @@ pub fn validate_archive_sha256(digest: &str) -> CoreResult<()> {
     Ok(())
 }
 
+/// Validate a positive monotonic storage generation (`>= 1`).
+pub fn validate_storage_generation(storage_generation: u64) -> CoreResult<()> {
+    if storage_generation == 0 {
+        return Err(CoreError::Plan(
+            "invalid plugin artifact storage_generation: must be >= 1".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_canonical_artifact_filename(filename: &str) -> Option<PluginArtifactKey> {
+    if filename.contains('/') {
+        return None;
+    }
+    let stem = filename.strip_suffix(PLUGIN_ARTIFACT_SUFFIX)?;
+    let (digest, gen_str) = stem.split_once(".g")?;
+    validate_archive_sha256(digest).ok()?;
+    if gen_str.is_empty()
+        || gen_str.starts_with('0')
+        || !gen_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let storage_generation = gen_str.parse::<u64>().ok()?;
+    validate_storage_generation(storage_generation).ok()?;
+    Some(PluginArtifactKey {
+        archive_sha256: digest.to_string(),
+        storage_generation,
+    })
+}
+
 fn map_service_error_status(status: u16, dbg: &str, fallback: &str) -> CoreError {
     if status == 403 || dbg.contains("AccessDenied") {
         failure("S3 plugin artifact access denied (403)")
@@ -91,17 +138,26 @@ fn map_service_error_status(status: u16, dbg: &str, fallback: &str) -> CoreError
 }
 
 impl S3PluginArtifactStore {
-    /// Create a plugin artifact store under `[<key_prefix>/]plugins/v1/artifacts`.
-    pub fn new(backend: S3ObjectStore, key_prefix: Option<&str>) -> CoreResult<Self> {
+    /// Create a plugin artifact store bound strictly to
+    /// `[<key_prefix>/]plugins/v1/projects/<project_id>/artifacts`.
+    pub fn new(
+        backend: S3ObjectStore,
+        key_prefix: Option<&str>,
+        project_id: &str,
+    ) -> CoreResult<Self> {
+        validate_id(project_id).map_err(|_| {
+            CoreError::Plan(format!("invalid plugin artifact project_id '{project_id}'"))
+        })?;
         let prefix = match key_prefix {
             Some(raw) => {
                 let clean = validate_key_prefix(raw)?;
-                format!("{clean}/{PLUGIN_ARTIFACT_NAMESPACE}")
+                format!("{clean}/{PLUGIN_ARTIFACT_NAMESPACE}/projects/{project_id}/artifacts")
             }
-            None => PLUGIN_ARTIFACT_NAMESPACE.to_string(),
+            None => format!("{PLUGIN_ARTIFACT_NAMESPACE}/projects/{project_id}/artifacts"),
         };
         Ok(Self {
             backend,
+            project_id: project_id.to_string(),
             prefix,
             max_bytes: MAX_PLUGIN_ARTIFACT_BYTES,
         })
@@ -113,36 +169,51 @@ impl S3PluginArtifactStore {
         self
     }
 
+    pub fn project_id(&self) -> &str {
+        &self.project_id
+    }
+
     pub fn scope_prefix(&self) -> &str {
         &self.prefix
     }
 
-    /// Resolve the canonical S3 object key for a validated lowercase SHA-256 digest.
-    pub fn object_key(&self, archive_sha256: &str) -> CoreResult<String> {
+    /// Resolve the canonical S3 object key for a validated lowercase SHA-256 digest and
+    /// monotonic `storage_generation >= 1`.
+    pub fn object_key(&self, archive_sha256: &str, storage_generation: u64) -> CoreResult<String> {
         validate_archive_sha256(archive_sha256)?;
+        validate_storage_generation(storage_generation)?;
         Ok(format!(
-            "{}/{archive_sha256}{PLUGIN_ARTIFACT_SUFFIX}",
+            "{}/{archive_sha256}.g{storage_generation}{PLUGIN_ARTIFACT_SUFFIX}",
             self.prefix
         ))
     }
 
-    /// Upload a signed `.agipkg` archive immutably using `If-None-Match: *`.
+    /// Upload a signed `.agipkg` archive immutably at `storage_generation` using `If-None-Match: *`.
     ///
-    /// Computes `archive_sha256` from `bytes` and rejects empty or oversized payloads before
-    /// performing any network I/O.
-    pub async fn put_once(&self, bytes: &[u8]) -> CoreResult<StoredPluginArtifact> {
+    /// Computes `archive_sha256` from `bytes` and rejects empty, zero-generation, or oversized
+    /// payloads before performing any network I/O.
+    pub async fn put_once(
+        &self,
+        storage_generation: u64,
+        bytes: &[u8],
+    ) -> CoreResult<StoredPluginArtifact> {
+        validate_storage_generation(storage_generation)?;
         self.validate_payload_bounds(bytes)?;
         let digest = sha256_hex(bytes);
-        self.put_once_inner(&digest, bytes).await
+        self.put_once_inner(&digest, storage_generation, bytes)
+            .await
     }
 
-    /// Upload a signed `.agipkg` archive immutably after verifying `sha256(bytes) == expected_sha256`.
+    /// Upload a signed `.agipkg` archive immutably at `storage_generation` after verifying
+    /// `sha256(bytes) == expected_sha256`.
     pub async fn put_once_expected(
         &self,
         expected_sha256: &str,
+        storage_generation: u64,
         bytes: &[u8],
     ) -> CoreResult<StoredPluginArtifact> {
         validate_archive_sha256(expected_sha256)?;
+        validate_storage_generation(storage_generation)?;
         self.validate_payload_bounds(bytes)?;
         let actual = sha256_hex(bytes);
         if actual != expected_sha256 {
@@ -150,7 +221,8 @@ impl S3PluginArtifactStore {
                 "plugin artifact digest mismatch before upload: expected {expected_sha256}, computed {actual}"
             )));
         }
-        self.put_once_inner(expected_sha256, bytes).await
+        self.put_once_inner(expected_sha256, storage_generation, bytes)
+            .await
     }
 
     fn validate_payload_bounds(&self, bytes: &[u8]) -> CoreResult<()> {
@@ -172,9 +244,10 @@ impl S3PluginArtifactStore {
     async fn put_once_inner(
         &self,
         archive_sha256: &str,
+        storage_generation: u64,
         bytes: &[u8],
     ) -> CoreResult<StoredPluginArtifact> {
-        let key = self.object_key(archive_sha256)?;
+        let key = self.object_key(archive_sha256, storage_generation)?;
         match self
             .backend
             .client
@@ -189,7 +262,9 @@ impl S3PluginArtifactStore {
         {
             Ok(_) => Ok(StoredPluginArtifact {
                 object_key: key,
+                project_id: self.project_id.clone(),
                 archive_sha256: archive_sha256.to_string(),
+                storage_generation,
                 byte_len: bytes.len() as u64,
                 outcome: PutPluginArtifact::Created,
             }),
@@ -202,7 +277,9 @@ impl S3PluginArtifactStore {
                     {
                         Ok(StoredPluginArtifact {
                             object_key: key,
+                            project_id: self.project_id.clone(),
                             archive_sha256: archive_sha256.to_string(),
+                            storage_generation,
                             byte_len: bytes.len() as u64,
                             outcome: PutPluginArtifact::Identical,
                         })
@@ -223,12 +300,17 @@ impl S3PluginArtifactStore {
         }
     }
 
-    /// Download a stored `.agipkg` archive with strict size ceiling and SHA-256 verification.
+    /// Download a stored `.agipkg` archive at `storage_generation` with strict size ceiling
+    /// and SHA-256 verification.
     ///
     /// Returns `Ok(None)` only on `404 NoSuchKey`; `NoSuchBucket`, oversized streams, and
     /// digest mismatches fail closed with `Err`.
-    pub async fn get_verified(&self, archive_sha256: &str) -> CoreResult<Option<Vec<u8>>> {
-        let key = self.object_key(archive_sha256)?;
+    pub async fn get_verified(
+        &self,
+        archive_sha256: &str,
+        storage_generation: u64,
+    ) -> CoreResult<Option<Vec<u8>>> {
+        let key = self.object_key(archive_sha256, storage_generation)?;
         let Some(bytes) = self.read_key_bounded(&key).await? else {
             return Ok(None);
         };
@@ -241,9 +323,9 @@ impl S3PluginArtifactStore {
         Ok(Some(bytes))
     }
 
-    /// Check whether a validated `.agipkg` object exists via `HeadObject`.
-    pub async fn exists(&self, archive_sha256: &str) -> CoreResult<bool> {
-        let key = self.object_key(archive_sha256)?;
+    /// Check whether a validated `(archive_sha256, storage_generation)` object exists via `HeadObject`.
+    pub async fn exists(&self, archive_sha256: &str, storage_generation: u64) -> CoreResult<bool> {
+        let key = self.object_key(archive_sha256, storage_generation)?;
         match self
             .backend
             .client
@@ -278,16 +360,20 @@ impl S3PluginArtifactStore {
         }
     }
 
-    /// Delete an unreferenced `.agipkg` object strictly inside `{self.prefix}/`.
+    /// Delete an unreferenced retired generation `.agipkg` object strictly inside `{self.prefix}/`.
     ///
-    /// Callers MUST verify reference closure in PostgreSQL (and absence of active backup
-    /// pins) before invoking this method.
-    pub async fn delete_unreferenced(&self, archive_sha256: &str) -> CoreResult<()> {
-        let key = self.object_key(archive_sha256)?;
+    /// Callers MUST first commit the `'deleting'` tombstone and `plugin_s3_gc_queue` entry in
+    /// PostgreSQL (and verify absence of active `backup_snapshot` pins) before invoking this method.
+    pub async fn delete_unreferenced(
+        &self,
+        archive_sha256: &str,
+        storage_generation: u64,
+    ) -> CoreResult<()> {
+        let key = self.object_key(archive_sha256, storage_generation)?;
         let required_prefix = format!("{}/", self.prefix);
         if !key.starts_with(&required_prefix) {
             return Err(failure(
-                "refused to delete S3 plugin artifact outside namespace prefix",
+                "refused to delete S3 plugin artifact outside project namespace prefix",
             ));
         }
         match self
@@ -313,11 +399,11 @@ impl S3PluginArtifactStore {
         }
     }
 
-    /// List all canonical `<archive_sha256>.agipkg` digests stored strictly directly under
-    /// `{self.prefix}/`, sorted lexicographically.
-    pub async fn list_archive_sha256s(&self) -> CoreResult<Vec<String>> {
+    /// List all canonical `<archive_sha256>.g<storage_generation>.agipkg` entries stored strictly
+    /// directly under `{self.prefix}/`, sorted deterministically by `(archive_sha256, storage_generation)`.
+    pub async fn list_artifacts(&self) -> CoreResult<Vec<PluginArtifactKey>> {
         let required_prefix = format!("{}/", self.prefix);
-        let mut digests = Vec::new();
+        let mut keys = Vec::new();
         let mut continuation: Option<String> = None;
         loop {
             let mut req = self
@@ -345,12 +431,8 @@ impl S3PluginArtifactStore {
             for obj in out.contents() {
                 if let Some(key) = obj.key() {
                     if let Some(rest) = key.strip_prefix(&required_prefix) {
-                        if !rest.contains('/') {
-                            if let Some(digest) = rest.strip_suffix(PLUGIN_ARTIFACT_SUFFIX) {
-                                if validate_archive_sha256(digest).is_ok() {
-                                    digests.push(digest.to_string());
-                                }
-                            }
+                        if let Some(parsed) = parse_canonical_artifact_filename(rest) {
+                            keys.push(parsed);
                         }
                     }
                 }
@@ -364,9 +446,9 @@ impl S3PluginArtifactStore {
                 break;
             }
         }
-        digests.sort();
-        digests.dedup();
-        Ok(digests)
+        keys.sort();
+        keys.dedup();
+        Ok(keys)
     }
 
     async fn read_key_bounded(&self, key: &str) -> CoreResult<Option<Vec<u8>>> {
@@ -435,8 +517,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn archive_sha256_validator_accepts_only_canonical_lowercase_hex() {
-        assert!(validate_archive_sha256(&"0123456789abcdef".repeat(4)).is_ok());
+    fn archive_sha256_and_generation_validators_enforce_canonical_format() {
+        let valid = "0123456789abcdef".repeat(4);
+        assert!(validate_archive_sha256(&valid).is_ok());
+        assert!(validate_storage_generation(1).is_ok());
+        assert!(validate_storage_generation(0).is_err());
+
         for bad in [
             "",
             "0123456789abcdef",
@@ -446,6 +532,23 @@ mod tests {
             &"a".repeat(65),
         ] {
             assert!(validate_archive_sha256(bad).is_err());
+        }
+
+        assert_eq!(
+            parse_canonical_artifact_filename(&format!("{valid}.g1.agipkg")),
+            Some(PluginArtifactKey {
+                archive_sha256: valid.clone(),
+                storage_generation: 1,
+            })
+        );
+        for bad_name in [
+            format!("{valid}.agipkg"),
+            format!("{valid}.g0.agipkg"),
+            format!("{valid}.g01.agipkg"),
+            format!("{valid}.gabc.agipkg"),
+            format!("nested/{valid}.g1.agipkg"),
+        ] {
+            assert_eq!(parse_canonical_artifact_filename(&bad_name), None);
         }
     }
 }
