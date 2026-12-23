@@ -135,15 +135,8 @@ impl PluginManager {
         Ok((manifest, trust))
     }
 
-    /// Signed metadata only. Loading or running a package requires read_candidate.
-    pub(crate) fn read_package_metadata(
-        &self,
-        dir: &Path,
-    ) -> Result<(PluginManifestV2, PackageTrust), String> {
-        let (manifest, _, trust) = self.read_package_metadata_with_contracts(dir)?;
-        Ok((manifest, trust))
-    }
-
+    /// Signed metadata plus sidecar compatibility constraints only. Loading or
+    /// running a package requires `read_candidate`.
     pub(crate) fn read_package_metadata_with_contracts(
         &self,
         dir: &Path,
