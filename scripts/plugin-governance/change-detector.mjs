@@ -206,10 +206,7 @@ export function detectChanges({
   changedFilesImpact = null,
   mode = 'plan',
 }) {
-  const trustedKeyIds = new Set([
-    ...(inventory.trustedPublisherKeyIds ?? []),
-    ...(baseline?.trusted_publisher_key_id ? [baseline.trusted_publisher_key_id] : []),
-  ]);
+  const trustedKeyIds = new Set(inventory.trustedPublisherKeyIds ?? []);
   const baselinePackages = baseline?.packages ?? {};
   const results = new Map();
 

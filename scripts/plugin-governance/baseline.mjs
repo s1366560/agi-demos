@@ -37,7 +37,8 @@ function normalizeDshV1Index(doc, trustedKeyIds) {
     const corrupted = !activeEntry || (sha !== null && !SHA256_RE.test(sha));
     const trusted = typeof signer === 'string'
       && KEY_ID_RE.test(signer)
-      && (trustedSet.size === 0 || trustedSet.has(signer));
+      && trustedSet.size > 0
+      && trustedSet.has(signer);
 
     packages[pkg.id] = {
       kind: pkg.id.startsWith('agistack.') ? 'official' : 'curated',
@@ -77,6 +78,38 @@ export function loadBaseline(filePath, { trustedKeyIds = [] } = {}) {
     };
   }
   throw new Error(`Unsupported baseline format at ${filePath} (expected release-state schema_version=1 or DSH v1 index.json)`);
+}
+
+export function buildDigestlessBaseline(inventory, baseVersions = null) {
+  const packages = {};
+  const signer = inventory.trustedPublisherKeyIds[0] ?? null;
+  for (const plugin of inventory.allPlugins) {
+    let version = plugin.version;
+    if (baseVersions && plugin.origin === 'official') {
+      if (typeof baseVersions[plugin.id] !== 'string') continue;
+      version = baseVersions[plugin.id];
+    }
+    const pre = isPrerelease(version);
+    packages[plugin.id] = {
+      kind: plugin.origin,
+      latest_stable_version: pre ? null : version,
+      latest_prerelease_version: pre ? version : null,
+      exported_versions: plugin.origin === 'curated' ? plugin.exportedVersions : [version],
+      schema_version: plugin.schemaVersion,
+      input_digest: null,
+      content_digest: null,
+      checksums_sha256: null,
+      signer_key_id: signer,
+      trusted: signer !== null,
+      corrupted: false,
+    };
+  }
+  return {
+    schema_version: 1,
+    source_format: 'digestless_bootstrap',
+    trusted_publisher_key_id: signer,
+    packages,
+  };
 }
 
 export function buildSnapshotBaseline(inventory, graph) {

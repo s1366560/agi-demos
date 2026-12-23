@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { parsePnpmLock, resolveUiLockSubgraph } from './pnpm-lock.mjs';
 import { parseCargoLock, parseToml } from './toml.mjs';
 
 export const MULTI_PLATFORM_TARGETS = Object.freeze([
@@ -262,6 +263,12 @@ function collectOwnPackagedFiles(repoRoot, plugin) {
   return [...new Set(files)].sort();
 }
 
+function buildPnpmLockIndex(repoRoot) {
+  const lockPath = path.join(repoRoot, 'pnpm-lock.yaml');
+  if (!existsSync(lockPath)) return null;
+  return parsePnpmLock(readFileSync(lockPath, 'utf8'));
+}
+
 function resolveUiContractDirs(repoRoot, plugin, allOfficialPlugins) {
   if (!plugin.hasUi) return [];
   const dirs = [];
@@ -271,6 +278,11 @@ function resolveUiContractDirs(repoRoot, plugin, allOfficialPlugins) {
     if (!existsSync(pkgPath)) continue;
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
     if (pkg.name) byPkgName.set(pkg.name, `${other.dir}/contracts`);
+  }
+  const sharedContractsPkg = path.join(repoRoot, 'packages/plugin-contracts/package.json');
+  if (existsSync(sharedContractsPkg)) {
+    const pkg = JSON.parse(readFileSync(sharedContractsPkg, 'utf8'));
+    if (pkg.name) byPkgName.set(pkg.name, 'packages/plugin-contracts');
   }
   for (const dep of plugin.uiDependencies) {
     if (SHARED_UI_EXTERNAL_MODULES.includes(dep)) continue;
@@ -284,6 +296,7 @@ export function resolvePluginGraph(repoRoot, inventory) {
   const crates = loadWorkspaceCrates(root, inventory.workspaceMembers);
   const workspaceCrateNames = new Set(crates.byName.keys());
   const lockIndex = buildLockIndex(root);
+  const pnpmLock = buildPnpmLockIndex(root);
   const nodes = new Map();
 
   for (const plugin of inventory.allPlugins) {
@@ -333,6 +346,11 @@ export function resolvePluginGraph(repoRoot, inventory) {
     if (usesUiBundler) watchedExactFiles.push('.node-version');
 
     const lockSubgraph = resolveExternalLockSubgraph(lockIndex, workspaceCrateNames, externalRoots);
+    const uiLockSubgraph = usesUiBundler
+      ? resolveUiLockSubgraph(pnpmLock, `${plugin.dir}/ui`, {
+        externalModules: SHARED_UI_EXTERNAL_MODULES,
+      })
+      : [];
     const depFiles = [];
     for (const dir of [...workspaceCrateDirs, ...uiContractDirs, ...uiBundlerDirs, ...extraDirs]) {
       walkFiles(root, dir, depFiles, (p) => !isTestOnlyFile(p));
@@ -346,18 +364,21 @@ export function resolvePluginGraph(repoRoot, inventory) {
       ownWithoutVersion: hashFileList(root, ownFiles, { stripVersion: true }),
       dependencies: hashFileList(root, depFiles),
       lockSubgraph: sha256Text(JSON.stringify(lockSubgraph)),
+      uiLockSubgraph: sha256Text(JSON.stringify(uiLockSubgraph)),
       toolchain: sha256Text(JSON.stringify(inventory.toolchain)),
     };
     const inputDigest = sha256Text(JSON.stringify({
       own: components.own,
       dependencies: components.dependencies,
       lockSubgraph: components.lockSubgraph,
+      uiLockSubgraph: components.uiLockSubgraph,
       toolchain: components.toolchain,
     }));
     const contentDigest = sha256Text(JSON.stringify({
       own: components.ownWithoutVersion,
       dependencies: components.dependencies,
       lockSubgraph: components.lockSubgraph,
+      uiLockSubgraph: components.uiLockSubgraph,
       toolchain: components.toolchain,
     }));
 
@@ -377,6 +398,7 @@ export function resolvePluginGraph(repoRoot, inventory) {
       extraDirs,
       watchedExactFiles: [...new Set([...PACKAGER_FILES, ...watchedExactFiles])].sort(),
       lockSubgraph,
+      uiLockSubgraph,
       components,
       inputDigest,
       contentDigest,

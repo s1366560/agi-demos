@@ -13,6 +13,7 @@ function runCli(args, opts = {}) {
   return execFileSync(process.execPath, [CLI, ...args], {
     cwd: opts.cwd ?? REPO_ROOT,
     encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PLUGIN_SIGNING_KEY_B64: '', MARKET_SIGNING_KEY_B64: '' },
   });
 }
@@ -68,6 +69,10 @@ test('loadBaseline normalizes both release-state.json and DSH v1 market index.js
   assert.equal(fromIndex.packages['agistack.agent-runtime'].latest_prerelease_version, '0.4.0-rc.1');
   assert.equal(fromIndex.packages['agistack.agent-runtime'].trusted, true);
   assert.equal(fromIndex.packages['agistack.bot'].trusted, false);
+
+  // Empty trust allowlist MUST fail closed in normalizeDshV1Index as well
+  const fromIndexNoTrust = loadBaseline(indexPath, { trustedKeyIds: [] });
+  assert.equal(fromIndexNoTrust.packages['agistack.agent-runtime'].trusted, false);
 });
 
 test('CLI inventory and deps commands work read-only against the real repository with zero secrets', () => {
@@ -135,4 +140,38 @@ test('CLI precheck and plan succeed on clean dev PR and exit non-zero on real si
   assert.equal(fromIdxPlan.status, 'PR_PRECHECK_OK');
   assert.equal(fromIdxPlan.items.find((i) => i.plugin_id === 'agistack-plugin-json-tools').verdict, 'REUSE_PUBLISHED');
   assert.equal(fromIdxPlan.items.find((i) => i.plugin_id === 'agistack.agent-runtime').to_version, '0.3.14');
+});
+
+test('CLI plan and precheck never compare working tree against itself when --baseline is omitted', (t) => {
+  const fx = createSyntheticWorkspace(t);
+  fx.write('plugins/agistack.agent-runtime/backend/src/lib.rs', 'pub fn run_agent() -> u32 { 77 }\n');
+
+  // 1) Without --baseline, market/release-state.json, --base-ref, or --changed-files -> fail fast
+  assert.throws(
+    () => runCli(['plan', '--root', fx.root, '--format', 'json']),
+    (err) => err.status === 1 && /--baseline|release-state\.json/.test(String(err.stderr)),
+  );
+  assert.throws(
+    () => runCli(['precheck', '--root', fx.root, '--format', 'json']),
+    (err) => err.status === 1 && /--baseline|release-state\.json/.test(String(err.stderr)),
+  );
+
+  // 2) With --changed-files and no --baseline -> uses digest-less baseline so explicit changed-file impact takes effect
+  const planFromChanged = JSON.parse(runCli([
+    'plan', '--root', fx.root, '--changed-files', 'plugins/agistack.agent-runtime/backend/src/lib.rs', '--format', 'json',
+  ]));
+  assert.equal(planFromChanged.status, 'READY');
+  const agentItem = planFromChanged.items.find((i) => i.plugin_id === 'agistack.agent-runtime');
+  assert.equal(agentItem.verdict, 'PLAN_TRANSITIVE_PATCH');
+  assert.equal(agentItem.to_version, '0.3.14');
+  assert.equal(planFromChanged.items.find((i) => i.plugin_id === 'agistack.bot').verdict, 'REUSE_PUBLISHED');
+
+  // 3) When market/release-state.json exists in root -> plan auto-loads it without needing --baseline
+  const fxWithState = createSyntheticWorkspace(t);
+  fxWithState.write('market/release-state.json', JSON.stringify(fxWithState.buildBaseline(), null, 2));
+  fxWithState.write('plugins/agistack.bot/backend/src/lib.rs', 'pub fn run_bot() -> u32 { 88 }\n');
+  const autoPlan = JSON.parse(runCli(['plan', '--root', fxWithState.root, '--format', 'json']));
+  assert.equal(autoPlan.status, 'READY');
+  assert.equal(autoPlan.items.find((i) => i.plugin_id === 'agistack.bot').to_version, '0.3.7');
+  assert.equal(autoPlan.items.find((i) => i.plugin_id === 'agistack.agent-runtime').verdict, 'REUSE_PUBLISHED');
 });

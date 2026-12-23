@@ -3,9 +3,10 @@
 //   inventory | deps | snapshot-baseline | precheck | plan
 // Requires zero signing keys and performs zero repository or market mutations.
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildSnapshotBaseline, loadBaseline } from './baseline.mjs';
+import { buildDigestlessBaseline, buildSnapshotBaseline, loadBaseline } from './baseline.mjs';
 import { loadChangesets } from './changesets.mjs';
 import { detectChanges } from './change-detector.mjs';
 import { affectedPluginsForFiles, resolvePluginGraph } from './dependency-graph.mjs';
@@ -18,7 +19,8 @@ const USAGE = `Usage: node scripts/plugin-governance/cli.mjs <command> [options]
   deps              [--root <dir>] [--plugin <id>] [--changed-files <a,b>] [--json]
   snapshot-baseline [--root <dir>]
   precheck          [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--format json|markdown] [--strict-no-manual-bump]
-  plan              [--root <dir>] [--baseline <file>] [--changed-files <a,b>] [--source-sha <sha>] [--format json|markdown]`;
+  plan              [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--source-sha <sha>] [--format json|markdown]
+  (precheck/plan auto-load market/release-state.json if present; otherwise require --baseline, --base-ref, or --changed-files)`;
 
 function parseFlags(args) {
   const opts = {};
@@ -97,6 +99,7 @@ function runDeps(root, opts) {
     workspace_crates: n.workspaceCrateDirs,
     ui_contracts: n.uiContractDirs,
     lock_crates_count: n.lockSubgraph.length,
+    ui_lock_packages_count: n.uiLockSubgraph.length,
     input_digest: n.inputDigest,
     content_digest: n.contentDigest,
   }));
@@ -122,18 +125,61 @@ function readBaseRefVersions(root, baseRef, officialPlugins) {
   return baseVersions;
 }
 
+function readGitChangedFiles(root, baseRef) {
+  const files = new Set();
+  const diffOut = execFileSync('git', ['diff', '--name-only', baseRef], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  for (const line of diffOut.split(/\r?\n/)) {
+    if (line.trim()) files.add(line.trim());
+  }
+  const untrackedOut = execFileSync('git', ['ls-files', '--others', '--exclude-standard'], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  for (const line of untrackedOut.split(/\r?\n/)) {
+    if (line.trim()) files.add(line.trim());
+  }
+  return [...files].sort();
+}
+
 function runPlanMode(root, opts, mode) {
   const inv = loadWorkspaceInventory(root);
   const graph = resolvePluginGraph(root, inv);
-  const baseline = opts.baseline
-    ? loadBaseline(path.resolve(root, String(opts.baseline)), { trustedKeyIds: inv.trustedPublisherKeyIds })
-    : buildSnapshotBaseline(inv, graph);
-  const changesets = loadChangesets(root, { knownPluginIds: new Set(inv.byId.keys()) });
-  const changedFilesImpact = opts['changed-files']
-    ? affectedPluginsForFiles(graph, String(opts['changed-files']).split(',').map((s) => s.trim()).filter(Boolean))
-    : null;
   const baseVersions = typeof opts['base-ref'] === 'string'
     ? readBaseRefVersions(root, opts['base-ref'], inv.officialPlugins)
+    : null;
+  let changedFilesList = opts['changed-files']
+    ? String(opts['changed-files']).split(',').map((s) => s.trim()).filter(Boolean)
+    : null;
+  if (!changedFilesList && typeof opts['base-ref'] === 'string') {
+    changedFilesList = readGitChangedFiles(root, opts['base-ref']);
+  }
+
+  const defaultStatePath = path.join(root, 'market/release-state.json');
+  let baseline;
+  if (opts.baseline) {
+    baseline = loadBaseline(path.resolve(root, String(opts.baseline)), {
+      trustedKeyIds: inv.trustedPublisherKeyIds,
+    });
+  } else if (existsSync(defaultStatePath)) {
+    baseline = loadBaseline(defaultStatePath, {
+      trustedKeyIds: inv.trustedPublisherKeyIds,
+    });
+  } else if (changedFilesList !== null) {
+    baseline = buildDigestlessBaseline(inv, baseVersions);
+  } else {
+    throw new Error(
+      `Cannot run '${mode}' without a comparison baseline: pass --baseline <file>, create market/release-state.json, or supply --base-ref <ref> / --changed-files <a,b>.`,
+    );
+  }
+
+  const changesets = loadChangesets(root, { knownPluginIds: new Set(inv.byId.keys()) });
+  const changedFilesImpact = changedFilesList !== null
+    ? affectedPluginsForFiles(graph, changedFilesList)
     : null;
   const detections = detectChanges({
     inventory: inv,

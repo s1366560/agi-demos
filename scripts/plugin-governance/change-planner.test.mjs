@@ -101,6 +101,47 @@ test('shared SDK change bumps affected wasm_module plugins automatically while c
   assert.equal(noopRes.plan.items.find((i) => i.plugin_id === 'agistack.bot').verdict, VERDICT.REUSE_NOOP_DIFF);
 });
 
+test('pnpm-lock.yaml bundled UI dependency update triggers PLAN_TRANSITIVE_PATCH even with stored baseline digests', (t) => {
+  const fx = createSyntheticWorkspace(t);
+  fx.write('plugins/agistack.agent-runtime/ui/package.json', JSON.stringify({
+    name: '@agistack/agent-runtime-ui',
+    version: '0.3.13',
+    dependencies: { '@agistack/plugin-ui-sdk': 'workspace:*', 'lucide-react': '^0.511.0' },
+  }, null, 2));
+  const writePnpmLock = (lucideVer, integrity) => fx.write('pnpm-lock.yaml', [
+    "lockfileVersion: '9.0'",
+    'importers:',
+    '  plugins/agistack.agent-runtime/ui:',
+    '    dependencies:',
+    "      '@agistack/plugin-ui-sdk':",
+    '        specifier: workspace:*',
+    '        version: link:../../../packages/plugin-ui-sdk',
+    '      lucide-react:',
+    '        specifier: ^0.511.0',
+    `        version: ${lucideVer}(react@19.3.1)`,
+    'packages:',
+    `  lucide-react@${lucideVer}:`,
+    `    resolution: {integrity: ${integrity}}`,
+    'snapshots:',
+    `  lucide-react@${lucideVer}(react@19.3.1):`,
+    '    dependencies:',
+    '      react: 19.3.1',
+  ].join('\n'));
+
+  writePnpmLock('0.511.0', 'sha512-v1==');
+  const baseline = fx.buildBaseline();
+
+  // Only pnpm-lock.yaml updates lucide-react -> agent-runtime must plan a patch bump, bot/lsp reuse
+  writePnpmLock('0.511.1', 'sha512-v2==');
+  const { plan } = runPlan(fx.root, baseline);
+  assert.equal(plan.status, 'READY');
+  const agent = plan.items.find((i) => i.plugin_id === 'agistack.agent-runtime');
+  assert.equal(agent.verdict, VERDICT.PLAN_TRANSITIVE_PATCH);
+  assert.equal(agent.to_version, '0.3.14');
+  assert.equal(plan.items.find((i) => i.plugin_id === 'agistack.bot').verdict, VERDICT.REUSE_PUBLISHED);
+  assert.equal(plan.items.find((i) => i.plugin_id === 'agistack.lsp').verdict, VERDICT.REUSE_PUBLISHED);
+});
+
 test('multi-platform MCP change with unchanged single-host probe stays PENDING_MATRIX_VERIFY and never collapses to REUSE_NOOP_DIFF', (t) => {
   const fx = createSyntheticWorkspace(t);
   const baseline = fx.buildBaseline();
@@ -260,14 +301,24 @@ test('rebuild noise, signer mismatch, corrupted baseline, and frozen curated dri
   assert.equal(signerRes.plan.status, 'BLOCKED');
   assert.ok(signerRes.plan.blockers.some((b) => b.code === VERDICT.BLOCK_SIGNER_MISMATCH && b.plugin_id === 'agistack.agent-runtime'));
 
-  // 2b) Empty trusted-publishers allowlist MUST fail closed (never accept arbitrary key IDs)
+  // 2b) Removing a publisher from trusted-publishers.json MUST fail closed even if baseline still carries old trusted_publisher_key_id
   const fxEmptyTrust = createSyntheticWorkspace(t);
   const baseEmptyTrust = fxEmptyTrust.buildBaseline();
   fxEmptyTrust.write('market/trusted-publishers.json', '[]');
-  baseEmptyTrust.trusted_publisher_key_id = null;
   const emptyTrustRes = runPlan(fxEmptyTrust.root, baseEmptyTrust);
   assert.equal(emptyTrustRes.plan.status, 'BLOCKED');
   assert.ok(emptyTrustRes.plan.blockers.some((b) => b.code === VERDICT.BLOCK_SIGNER_MISMATCH));
+
+  // 2c) Rotating trusted-publishers.json to a different key MUST reject old baseline key even when baseline.trusted_publisher_key_id is set
+  const fxRotatedTrust = createSyntheticWorkspace(t);
+  const baseRotatedTrust = fxRotatedTrust.buildBaseline();
+  const NEW_TRUSTED_KEY_ID = '11111111111111111111111111111111';
+  fxRotatedTrust.write('market/trusted-publishers.json', JSON.stringify({
+    [NEW_TRUSTED_KEY_ID]: { public_key_ed25519: 'AAAA', label: 'Rotated Publisher' },
+  }, null, 2));
+  const rotatedRes = runPlan(fxRotatedTrust.root, baseRotatedTrust);
+  assert.equal(rotatedRes.plan.status, 'BLOCKED');
+  assert.ok(rotatedRes.plan.blockers.some((b) => b.code === VERDICT.BLOCK_SIGNER_MISMATCH && b.plugin_id === 'agistack.agent-runtime'));
 
   // 3) Corrupted historical artifact in baseline
   const fx3 = createSyntheticWorkspace(t);

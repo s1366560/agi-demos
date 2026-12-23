@@ -196,3 +196,117 @@ test('input_digest ignores non-packaged tests and unrelated Cargo.lock entries, 
   const digest2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha').inputDigest;
   assert.notEqual(digest2, digest0);
 });
+
+test('uiLockSubgraph captures resolved non-external pnpm UI dependencies and detects pnpm-lock.yaml changes in digests', (t) => {
+  // 1) Verify real repository resolved UI subgraphs
+  const realInv = loadWorkspaceInventory(REPO_ROOT);
+  const realGraph = resolvePluginGraph(REPO_ROOT, realInv);
+  const agentNode = realGraph.nodes.get('agistack.agent-runtime');
+  const devWsNode = realGraph.nodes.get('agistack.dev-workspace');
+  const lspNode = realGraph.nodes.get('agistack.lsp');
+
+  assert.ok(Array.isArray(agentNode.uiLockSubgraph));
+  assert.ok(agentNode.uiLockSubgraph.some((e) => e.name === 'lucide-react'));
+  assert.equal(agentNode.uiLockSubgraph.some((e) => e.name === '@xterm/xterm'), false);
+  assert.equal(agentNode.uiLockSubgraph.some((e) => e.name === 'react'), false);
+  assert.ok(devWsNode.uiLockSubgraph.some((e) => e.name === '@xterm/xterm'));
+  assert.ok(devWsNode.uiLockSubgraph.some((e) => e.name === '@xterm/addon-fit'));
+  assert.deepEqual(lspNode.uiLockSubgraph, []);
+
+  // 2) Synthetic workspace: changing bundled lucide-react in pnpm-lock.yaml MUST change inputDigest/contentDigest,
+  // while changing unrelated vitest or externalized react MUST NOT.
+  const dir = mkdtempSync(path.join(tmpdir(), 'gov-pnpm-lock-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (rel, content) => {
+    const full = path.join(dir, rel);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  };
+
+  write('rust-toolchain.toml', '[toolchain]\nchannel = "1.100.1"\n');
+  write('.node-version', '26.15.1\n');
+  write('market/trusted-publishers.json', JSON.stringify({
+    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: { public_key_ed25519: 'AAAA', label: 'Test' },
+  }));
+  write('Cargo.toml', '[workspace]\nmembers = ["plugins/agistack.alpha/backend"]\n[workspace.package]\nversion = "0.2.0"\n');
+  write('plugins/agistack.alpha/agistack-plugin.toml', [
+    'schema_version = "2.1"',
+    'id = "agistack.alpha"',
+    'name = "Alpha"',
+    'version = "0.3.0"',
+    '[compatibility]',
+    'host_api = "^0.2.0"',
+    '[runtime]',
+    'kind = "wasm_module"',
+    'entry = "backend/plugin.wasm"',
+    '[assets]',
+    'ui_dir = "ui"',
+  ].join('\n'));
+  write('plugins/agistack.alpha/backend/Cargo.toml', '[package]\nname = "agistack-alpha"\nversion = "0.3.0"\n');
+  write('plugins/agistack.alpha/backend/src/lib.rs', 'pub fn run() -> u32 { 1 }\n');
+  write('plugins/agistack.alpha/ui/package.json', JSON.stringify({
+    name: '@agistack/alpha-ui',
+    version: '0.3.0',
+    dependencies: { '@agistack/plugin-ui-sdk': 'workspace:*', 'lucide-react': '^0.511.0' },
+  }, null, 2));
+  write('plugins/agistack.alpha/ui/src/index.tsx', 'export const App = () => null;\n');
+  write('packages/plugin-bundler/src/index.mjs', 'export function pluginPreset() {}\n');
+
+  const pnpmLock = ({ lucideVer, lucideIntegrity, vitestVer, reactVer }) => [
+    "lockfileVersion: '9.0'",
+    'importers:',
+    '  packages/plugin-bundler:',
+    '    dependencies:',
+    '      postcss:',
+    '        specifier: ^8.5.0',
+    '        version: 8.5.34',
+    '  plugins/agistack.alpha/ui:',
+    '    dependencies:',
+    "      '@agistack/plugin-ui-sdk':",
+    '        specifier: workspace:*',
+    '        version: link:../../../packages/plugin-ui-sdk',
+    '      lucide-react:',
+    '        specifier: ^0.511.0',
+    `        version: ${lucideVer}(react@${reactVer})`,
+    '    devDependencies:',
+    '      vitest:',
+    '        specifier: ^3.1.4',
+    `        version: ${vitestVer}`,
+    'packages:',
+    `  lucide-react@${lucideVer}:`,
+    `    resolution: {integrity: ${lucideIntegrity}}`,
+    '  postcss@8.5.34:',
+    '    resolution: {integrity: sha512-postcssAAA==}',
+    `  react@${reactVer}:`,
+    '    resolution: {integrity: sha512-reactAAA==}',
+    `  vitest@${vitestVer}:`,
+    '    resolution: {integrity: sha512-vitestAAA==}',
+    'snapshots:',
+    `  lucide-react@${lucideVer}(react@${reactVer}):`,
+    '    dependencies:',
+    `      react: ${reactVer}`,
+    '  postcss@8.5.34: {}',
+    `  react@${reactVer}: {}`,
+    `  vitest@${vitestVer}: {}`,
+  ].join('\n');
+
+  write('pnpm-lock.yaml', pnpmLock({
+    lucideVer: '0.511.0', lucideIntegrity: 'sha512-lucideV1==', vitestVer: '3.2.7', reactVer: '19.3.1',
+  }));
+  const node0 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+
+  // Unrelated vitest bump + externalized react peer version bump: contentDigest MUST stay identical
+  write('pnpm-lock.yaml', pnpmLock({
+    lucideVer: '0.511.0', lucideIntegrity: 'sha512-lucideV1==', vitestVer: '3.2.8', reactVer: '19.3.2',
+  }));
+  const node1 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  assert.equal(node1.contentDigest, node0.contentDigest);
+
+  // Bundled lucide-react version bump: contentDigest AND inputDigest MUST change
+  write('pnpm-lock.yaml', pnpmLock({
+    lucideVer: '0.512.0', lucideIntegrity: 'sha512-lucideV2==', vitestVer: '3.2.8', reactVer: '19.3.2',
+  }));
+  const node2 = resolvePluginGraph(dir, loadWorkspaceInventory(dir)).nodes.get('agistack.alpha');
+  assert.notEqual(node2.contentDigest, node0.contentDigest);
+  assert.notEqual(node2.inputDigest, node0.inputDigest);
+});
