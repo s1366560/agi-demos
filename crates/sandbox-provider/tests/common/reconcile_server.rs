@@ -83,7 +83,7 @@ pub async fn spawn_reconcile_server() -> (String, u16, Arc<Mutex<ReconcileWireSt
         .route("/volumes", post(h_create_vol))
         .route("/volumes/{id}", delete(h_delete_vol))
         .route("/sandboxes", get(h_list_sbx).post(h_create_sbx))
-        .route("/sandboxes/{id}", delete(h_delete_sbx))
+        .route("/sandboxes/{id}", get(h_get_sbx).delete(h_delete_sbx))
         .route("/health", get(h_health))
         .route("/files", get(h_envd_read).post(h_envd_write))
         .with_state(Arc::clone(&state));
@@ -236,6 +236,29 @@ async fn h_create_sbx(
             "metadata": metadata,
         })),
     )
+}
+
+async fn h_get_sbx(
+    State(st): State<Arc<Mutex<ReconcileWireState>>>,
+    Path(id): Path<String>,
+) -> (StatusCode, Json<Value>) {
+    let g = st.lock().await;
+    match g.sandboxes.get(&id) {
+        Some(s) => (
+            StatusCode::OK,
+            Json(json!({
+                "sandboxID": s.sandbox_id,
+                "templateID": s.template_id,
+                "state": s.state,
+                "volumeMounts": s.mounts,
+                "metadata": s.metadata,
+            })),
+        ),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "message": "not found" })),
+        ),
+    }
 }
 
 async fn h_delete_sbx(

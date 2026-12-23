@@ -378,51 +378,18 @@ impl SessionSandboxManager {
 
         let existing = self.leases.read().ok().and_then(|g| g.get(key).cloned());
         if let Some(ref lease) = existing {
-            if lease.provider_id == provider.provider_id() {
-                let live_opt = if require_durable {
-                    match provider.get_sandbox(&lease.sandbox_id).await {
-                        Ok(v) => v,
-                        Err(err) => {
-                            self.rollback_writable_volume_reservations(key, &newly_reserved);
-                            return Err(err);
-                        }
-                    }
-                } else {
-                    provider.get_sandbox(&lease.sandbox_id).await.ok().flatten()
-                };
-                let mounts_compatible = !require_durable
-                    || live_opt
-                        .as_ref()
-                        .is_some_and(|live| Self::instance_matches_durable_mounts(live, &mounts));
-                if mounts_compatible {
-                    if lease.state == SandboxState::Paused
-                        && provider.capabilities().supports_pause_resume
-                    {
-                        let resumed = match provider.resume_sandbox(&lease.sandbox_id).await {
-                            Ok(r) => r,
-                            Err(err) => {
-                                self.rollback_writable_volume_reservations(key, &newly_reserved);
-                                return Err(err);
-                            }
-                        };
-                        let updated = SessionSandboxLease::from(&resumed);
-                        if let Ok(mut leases) = self.leases.write() {
-                            leases.insert(key.clone(), updated.clone());
-                        }
-                        return Ok(updated);
-                    }
-                    if live_opt
-                        .as_ref()
-                        .is_some_and(|live| live.state == SandboxState::Running)
-                    {
-                        let mut updated = lease.clone();
-                        updated.last_used_at_ms = now_ms();
-                        if let Ok(mut leases) = self.leases.write() {
-                            leases.insert(key.clone(), updated.clone());
-                        }
-                        return Ok(updated);
-                    }
-                }
+            if let Some(reused) = self
+                .try_reuse_or_resume_existing_lease(
+                    key,
+                    lease,
+                    provider,
+                    require_durable,
+                    &mounts,
+                    &newly_reserved,
+                )
+                .await?
+            {
+                return Ok(reused);
             }
         }
 
@@ -672,7 +639,12 @@ impl SessionSandboxManager {
                     combine_dual_failure_error(&primary_id, &primary_err, &fallback_id, &fb_err)
                 })
             }
-            Err(err) => Err(err),
+            Err(err) => {
+                if matches!(err, SandboxProviderError::NotFound(_)) {
+                    self.sync_lease_state(&key, &lease.sandbox_id, SandboxState::Unknown);
+                }
+                Err(err)
+            }
         }
     }
 
@@ -742,7 +714,12 @@ impl SessionSandboxManager {
                     combine_dual_failure_error(&primary_id, &primary_err, &fallback_id, &fb_err)
                 })
             }
-            Err(err) => Err(err),
+            Err(err) => {
+                if matches!(err, SandboxProviderError::NotFound(_)) {
+                    self.sync_lease_state(&key, &lease.sandbox_id, SandboxState::Unknown);
+                }
+                Err(err)
+            }
         }
     }
 

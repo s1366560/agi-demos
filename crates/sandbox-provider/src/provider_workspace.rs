@@ -401,6 +401,45 @@ pub fn ensure_durable_workdir_mount(
     Ok(())
 }
 
+/// Verify that a sandbox's actual reported `volume_mounts` strictly satisfy the requested
+/// durable creation contract (valid mounts, covers `workdir`, exact set match on `volume_id`,
+/// normalized `mount_path`, and `read_only`).
+pub fn verify_durable_volume_mounts_contract(
+    actual: &[VolumeMountSpec],
+    expected: &[VolumeMountSpec],
+    workdir: &str,
+) -> SandboxProviderResult<Vec<VolumeMountSpec>> {
+    let norm_expected = validate_volume_mounts(expected).map_err(|e| {
+        SandboxProviderError::DurabilityViolation(format!("invalid expected durable mounts: {e}"))
+    })?;
+    if norm_expected.is_empty() {
+        return Err(SandboxProviderError::DurabilityViolation(
+            "durable sandbox contract requires at least one expected persistent volume mount"
+                .into(),
+        ));
+    }
+    if actual.is_empty() {
+        return Err(SandboxProviderError::DurabilityViolation(
+            "provider returned empty volumeMounts for durable sandbox creation; refusing to assume persistence".into(),
+        ));
+    }
+    let norm_actual = validate_volume_mounts(actual).map_err(|e| {
+        SandboxProviderError::DurabilityViolation(format!(
+            "provider returned invalid durable volumeMounts: {e}"
+        ))
+    })?;
+    ensure_durable_workdir_mount(&norm_actual, workdir)?;
+    if norm_actual.len() != norm_expected.len()
+        || !norm_expected.iter().all(|m| norm_actual.contains(m))
+    {
+        return Err(SandboxProviderError::DurabilityViolation(format!(
+            "provider returned volumeMounts {:?} which do not match requested durable contract {:?}",
+            norm_actual, norm_expected
+        )));
+    }
+    Ok(norm_actual)
+}
+
 fn contains_forbidden_secret_key_in_json(val: &serde_json::Value) -> Option<&'static str> {
     match val {
         serde_json::Value::Object(map) => {

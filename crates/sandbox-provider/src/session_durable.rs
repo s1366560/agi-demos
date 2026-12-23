@@ -9,10 +9,11 @@ use tokio::sync::Mutex;
 
 use crate::provider::{
     now_ms, CloudSandboxProvider, SandboxCreateSpec, SandboxInstance, SandboxProviderError,
-    SandboxProviderRegistry, SandboxProviderResult,
+    SandboxProviderRegistry, SandboxProviderResult, SandboxState,
 };
 use crate::provider_workspace::{
-    ensure_durable_workdir_mount, validate_volume_mounts, VolumeMountSpec, WorkspacePersistenceMode,
+    ensure_durable_workdir_mount, validate_volume_mounts, verify_durable_volume_mounts_contract,
+    VolumeMountSpec, WorkspacePersistenceMode,
 };
 use crate::session_fallback::{
     FallbackCircuitState, SandboxLifecycleMode, SessionSandboxConfig, SessionSandboxLease,
@@ -92,12 +93,48 @@ impl SessionSandboxManager {
             .unwrap_or_else(|e| *e.into_inner())
     }
 
+    pub(crate) fn sync_lease_state(
+        &self,
+        key: &(String, String),
+        sandbox_id: &str,
+        state: SandboxState,
+    ) {
+        if let Ok(mut leases) = self.leases.write() {
+            if let Some(entry) = leases.get_mut(key) {
+                if entry.sandbox_id == sandbox_id {
+                    entry.state = state;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn session_owns_writable_mounts(
+        &self,
+        key: &(String, String),
+        mounts: &[VolumeMountSpec],
+    ) -> bool {
+        let Ok(owners) = self.writable_volume_owners.read() else {
+            return false;
+        };
+        mounts
+            .iter()
+            .filter(|m| !m.read_only)
+            .all(|m| owners.get(&m.volume_id) == Some(key))
+    }
+
     pub(crate) fn instance_matches_durable_mounts(
         inst: &SandboxInstance,
         expected: &[VolumeMountSpec],
     ) -> bool {
-        ensure_durable_workdir_mount(&inst.volume_mounts, &inst.workdir).is_ok()
-            && expected.iter().all(|m| inst.volume_mounts.contains(m))
+        let Ok(norm_actual) = validate_volume_mounts(&inst.volume_mounts) else {
+            return false;
+        };
+        let Ok(norm_expected) = validate_volume_mounts(expected) else {
+            return false;
+        };
+        !norm_expected.is_empty()
+            && ensure_durable_workdir_mount(&norm_actual, &inst.workdir).is_ok()
+            && norm_expected.iter().all(|m| norm_actual.contains(m))
     }
 
     /// Atomically reserve writer ownership for every writable volume in `mounts` for `key`.
@@ -484,6 +521,76 @@ impl SessionSandboxManager {
         }
     }
 
+    pub(crate) async fn try_reuse_or_resume_existing_lease(
+        &self,
+        key: &(String, String),
+        lease: &SessionSandboxLease,
+        provider: &Arc<dyn CloudSandboxProvider>,
+        require_durable: bool,
+        mounts: &[VolumeMountSpec],
+        newly_reserved: &[String],
+    ) -> SandboxProviderResult<Option<SessionSandboxLease>> {
+        if lease.provider_id != provider.provider_id() {
+            return Ok(None);
+        }
+        let live_opt = if require_durable {
+            match provider.get_sandbox(&lease.sandbox_id).await {
+                Ok(v) => v,
+                Err(err) => {
+                    self.sync_lease_state(key, &lease.sandbox_id, SandboxState::Unknown);
+                    self.rollback_writable_volume_reservations(key, newly_reserved);
+                    return Err(err);
+                }
+            }
+        } else {
+            provider.get_sandbox(&lease.sandbox_id).await.ok().flatten()
+        };
+        match live_opt {
+            Some(ref live) => {
+                if live.state != lease.state {
+                    self.sync_lease_state(key, &lease.sandbox_id, live.state);
+                }
+            }
+            None => {
+                self.sync_lease_state(key, &lease.sandbox_id, SandboxState::Unknown);
+            }
+        }
+        let Some(live) = live_opt else {
+            return Ok(None);
+        };
+        let mounts_compatible =
+            !require_durable || Self::instance_matches_durable_mounts(&live, mounts);
+        let identity_ok = live.tenant_id == key.0
+            && (!require_durable || live.session_id.is_empty() || live.session_id == key.1);
+        if !mounts_compatible || !identity_ok {
+            return Ok(None);
+        }
+        if live.state == SandboxState::Paused && provider.capabilities().supports_pause_resume {
+            let resumed = match provider.resume_sandbox(&lease.sandbox_id).await {
+                Ok(r) => r,
+                Err(err) => {
+                    self.rollback_writable_volume_reservations(key, newly_reserved);
+                    return Err(err);
+                }
+            };
+            let updated = SessionSandboxLease::from(&resumed);
+            if let Ok(mut leases) = self.leases.write() {
+                leases.insert(key.clone(), updated.clone());
+            }
+            return Ok(Some(updated));
+        }
+        if live.state == SandboxState::Running {
+            let mut updated = lease.clone();
+            updated.state = SandboxState::Running;
+            updated.last_used_at_ms = now_ms();
+            if let Ok(mut leases) = self.leases.write() {
+                leases.insert(key.clone(), updated.clone());
+            }
+            return Ok(Some(updated));
+        }
+        Ok(None)
+    }
+
     pub(crate) async fn ensure_durable_provisioning_ready_locked(
         &self,
         key: &(String, String),
@@ -558,6 +665,56 @@ impl SessionSandboxManager {
 
         match provider.create_sandbox(spec.clone()).await {
             Ok(created) => {
+                // Defense-in-depth: verify the returned durable sandbox actually reports
+                // Running state and volume mounts matching the requested durable contract.
+                let contract_err = if created.state != SandboxState::Running {
+                    Some(format!(
+                        "durable sandbox '{}' created in non-Running state {:?}",
+                        created.sandbox_id, created.state
+                    ))
+                } else {
+                    verify_durable_volume_mounts_contract(
+                        &created.volume_mounts,
+                        &spec.volume_mounts,
+                        &created.workdir,
+                    )
+                    .err()
+                    .map(|e| e.to_string())
+                };
+                if let Some(reason) = contract_err {
+                    let cleaned = if provider.destroy_sandbox(&created.sandbox_id).await.is_ok() {
+                        match provider.list_remote_sandboxes().await {
+                            Ok(remote) => remote.iter().all(|s| s.sandbox_id != created.sandbox_id),
+                            Err(SandboxProviderError::Unsupported(_, _)) => {
+                                matches!(provider.get_sandbox(&created.sandbox_id).await, Ok(None))
+                            }
+                            Err(_) => false,
+                        }
+                    } else {
+                        false
+                    };
+                    if cleaned {
+                        if let Ok(mut guard) = self.pending_durable_creates.write() {
+                            if guard
+                                .get(key)
+                                .is_some_and(|p| p.intent.intent_id == intent_id)
+                            {
+                                guard.remove(key);
+                            }
+                        }
+                        if self.leases.read().is_ok_and(|g| !g.contains_key(key)) {
+                            self.release_unused_writable_volumes_for_session(key, &[]);
+                        }
+                        return Err(SandboxProviderError::DurabilityViolation(reason));
+                    }
+                    return Err(SandboxProviderError::Unavailable(
+                        provider.provider_id().to_string(),
+                        format!(
+                            "durable sandbox '{}' violated post-create contract ({reason}) and could not be confirmed terminated; reconciliation required",
+                            created.sandbox_id
+                        ),
+                    ));
+                }
                 if let Ok(mut guard) = self.pending_durable_creates.write() {
                     if guard
                         .get(key)

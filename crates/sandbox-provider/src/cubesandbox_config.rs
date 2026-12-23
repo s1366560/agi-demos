@@ -171,7 +171,7 @@ pub(crate) fn parse_cube_sandbox_state(raw: Option<&str>) -> SandboxState {
         Some("failed") => SandboxState::Failed,
         Some("starting") | Some("creating") => SandboxState::Starting,
         Some("unknown") => SandboxState::Unknown,
-        None => SandboxState::Running,
+        None => SandboxState::Unknown,
         Some(_) => SandboxState::Unknown,
     }
 }
