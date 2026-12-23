@@ -249,22 +249,29 @@ function resolveExternalLockSubgraph(
     const parts = depSpec.split(/\s+/);
     const name = parts[0];
     const verFilter = parts[1] ?? null;
+    const rawSource = parts[2] ?? null;
+    const sourceFilter = rawSource && rawSource.startsWith('(') && rawSource.endsWith(')')
+      ? rawSource.slice(1, -1)
+      : null;
     if (workspaceCrateNames.has(name)) continue;
-    const candidates = (lockIndex.byName.get(name) ?? []).filter((p) => !verFilter || p.version === verFilter);
+    const candidates = (lockIndex.byName.get(name) ?? []).filter(
+      (p) => (!verFilter || p.version === verFilter) && (!sourceFilter || p.source === sourceFilter),
+    );
     for (const pkg of candidates) {
-      const key = `${pkg.name}@${pkg.version}@${pkg.checksum ?? ''}`;
+      const key = `${pkg.name}@${pkg.version}@${pkg.source ?? ''}@${pkg.checksum ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
       entries.push({
         name: pkg.name,
         version: pkg.version,
+        source: pkg.source ?? null,
         checksum: pkg.checksum ?? null,
         dependencies: [...pkg.dependencies].sort(),
       });
       for (const child of pkg.dependencies) stack.push(child);
     }
   }
-  entries.sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`));
+  entries.sort((a, b) => `${a.name}@${a.version}@${a.source ?? ''}`.localeCompare(`${b.name}@${b.version}@${b.source ?? ''}`));
   return entries;
 }
 
