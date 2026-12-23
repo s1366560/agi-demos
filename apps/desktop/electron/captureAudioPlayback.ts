@@ -281,7 +281,7 @@ export class CaptureAudioPlaybackManager {
   handlePlaybackErrorIpc(raw: unknown): void {
     if (!raw || typeof raw !== 'object') return;
     const msg = raw as { generation?: unknown };
-    if (typeof msg.generation === 'number' && msg.generation !== this.generation) {
+    if (typeof msg.generation !== 'number' || msg.generation !== this.generation) {
       return;
     }
     const owner = this.activeOwner;
@@ -291,6 +291,8 @@ export class CaptureAudioPlaybackManager {
     this.activeOwner = null;
     this.chunkSeq = 0;
     this.scheduledEndMs = 0;
+    this.generation += 1;
+    this.sendStopToWindow(this.generation);
     this.emitDrained(failedGen, owner);
     void this.host.cleanupWindowIfIdle();
   }

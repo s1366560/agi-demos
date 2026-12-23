@@ -20,17 +20,32 @@ pub(crate) const MAX_PLAYBACK_BASE64_LEN: usize = MAX_PLAYBACK_PCM_BYTES.div_cei
 const PLAYBACK_RPC_TIMEOUT: Duration = Duration::from_secs(3);
 const PLAYBACK_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[derive(Debug, Default)]
+pub(crate) struct PlaybackHubState {
+    pub(crate) next_epoch: u64,
+    pub(crate) owner: Option<PlaybackOwnerState>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PlaybackOwnerState {
+    pub(crate) epoch: u64,
     pub(crate) scope: DesktopLeaseScope,
     pub(crate) bridge_generation: Option<u64>,
+    pub(crate) pending_drained_gen: Option<u64>,
     pub(crate) confirmed_accepted: bool,
     pub(crate) in_flight_plays: usize,
 }
 
 pub(crate) enum ClaimPlaybackOutcome {
     MutedByConsent,
-    Claimed,
+    Claimed { epoch: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FinishPlayOutcome {
+    Active,
+    RevokedNeedsStop,
+    RevokedSuperseded,
 }
 
 fn same_owner(a: &DesktopLeaseScope, b: &DesktopLeaseScope) -> bool {
@@ -42,6 +57,7 @@ impl AudioStreamHub {
         self.playback_owner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .owner
             .is_some()
     }
 
@@ -54,14 +70,14 @@ impl AudioStreamHub {
         consent: &ConsentTokenRegistry,
         mute_epoch: u64,
     ) -> Result<ClaimPlaybackOutcome, String> {
-        let mut guard = self
+        let mut hub = self
             .playback_owner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if consent.audio_muted() || consent.audio_mute_epoch() != mute_epoch {
             return Ok(ClaimPlaybackOutcome::MutedByConsent);
         }
-        if let Some(existing) = guard.as_mut() {
+        if let Some(existing) = hub.owner.as_mut() {
             if !same_owner(&existing.scope, scope) {
                 return Err(format!(
                     "desktop audio playback is already owned by {}:{}",
@@ -69,73 +85,102 @@ impl AudioStreamHub {
                 ));
             }
             existing.in_flight_plays = existing.in_flight_plays.saturating_add(1);
-            return Ok(ClaimPlaybackOutcome::Claimed);
+            return Ok(ClaimPlaybackOutcome::Claimed {
+                epoch: existing.epoch,
+            });
         }
-        *guard = Some(PlaybackOwnerState {
+        hub.next_epoch = hub.next_epoch.saturating_add(1);
+        let epoch = hub.next_epoch;
+        hub.owner = Some(PlaybackOwnerState {
+            epoch,
             scope: scope.clone(),
             bridge_generation: None,
+            pending_drained_gen: None,
             confirmed_accepted: false,
             in_flight_plays: 1,
         });
-        Ok(ClaimPlaybackOutcome::Claimed)
+        Ok(ClaimPlaybackOutcome::Claimed { epoch })
     }
 
     /// Finalizes a completed `capture.audio_play` RPC, tracking Electron's
-    /// monotonic playback generation and clearing unconfirmed ownership when
-    /// no chunks were accepted and no sibling play calls remain in flight.
+    /// monotonic playback generation and detecting mid-flight ownership
+    /// revocation (`escape_hotkey`, `tray_stop`, `StopPlayback`, release/revoke).
     pub(crate) fn finish_play_pcm_ok(
         &self,
         scope: &DesktopLeaseScope,
+        claim_epoch: u64,
         bridge_gen: Option<u64>,
         accepted: bool,
-    ) {
-        let mut guard = self
+    ) -> FinishPlayOutcome {
+        let mut hub = self
             .playback_owner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let Some(existing) = guard.as_mut() else {
-            return;
-        };
-        if !same_owner(&existing.scope, scope) {
-            return;
-        }
-        existing.in_flight_plays = existing.in_flight_plays.saturating_sub(1);
-        if accepted {
-            existing.confirmed_accepted = true;
-            if let Some(gen) = bridge_gen {
-                existing.bridge_generation =
-                    Some(existing.bridge_generation.map_or(gen, |cur| cur.max(gen)));
+        match hub.owner.as_mut() {
+            Some(existing)
+                if existing.epoch == claim_epoch && same_owner(&existing.scope, scope) =>
+            {
+                existing.in_flight_plays = existing.in_flight_plays.saturating_sub(1);
+                if accepted {
+                    existing.confirmed_accepted = true;
+                    existing.pending_drained_gen = None;
+                    if let Some(gen) = bridge_gen {
+                        existing.bridge_generation =
+                            Some(existing.bridge_generation.map_or(gen, |cur| cur.max(gen)));
+                    }
+                } else if existing.in_flight_plays == 0
+                    && (!existing.confirmed_accepted
+                        || (existing.pending_drained_gen.is_some()
+                            && existing.pending_drained_gen == existing.bridge_generation))
+                {
+                    hub.owner = None;
+                }
+                FinishPlayOutcome::Active
             }
-        } else if existing.in_flight_plays == 0 && !existing.confirmed_accepted {
-            *guard = None;
+            Some(other) if same_owner(&other.scope, scope) => FinishPlayOutcome::RevokedSuperseded,
+            _ => FinishPlayOutcome::RevokedNeedsStop,
         }
     }
 
     /// Finalizes an errored, timed-out, consent-muted, or cancelled `PlayPcm` call.
-    /// When `force_clear` is true (because a bridge stop will silence Electron),
-    /// any matching owner state is cleared immediately; otherwise ownership is only
-    /// cleared if no prior chunk was confirmed accepted and no sibling plays remain.
-    pub(crate) fn finish_play_pcm_abort(&self, scope: &DesktopLeaseScope, force_clear: bool) {
-        let mut guard = self
+    /// Returns `true` when the caller should issue a bridge stop for `scope` (never
+    /// returning `true` if the same `(plugin_id, generation)` has already advanced
+    /// to a newer `claim_epoch`).
+    pub(crate) fn finish_play_pcm_abort(
+        &self,
+        scope: &DesktopLeaseScope,
+        claim_epoch: u64,
+        force_clear: bool,
+    ) -> bool {
+        let mut hub = self
             .playback_owner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let Some(existing) = guard.as_mut() else {
-            return;
-        };
-        if !same_owner(&existing.scope, scope) {
-            return;
-        }
-        existing.in_flight_plays = existing.in_flight_plays.saturating_sub(1);
-        if force_clear || (existing.in_flight_plays == 0 && !existing.confirmed_accepted) {
-            *guard = None;
+        match hub.owner.as_mut() {
+            Some(existing)
+                if existing.epoch == claim_epoch && same_owner(&existing.scope, scope) =>
+            {
+                existing.in_flight_plays = existing.in_flight_plays.saturating_sub(1);
+                let drained_while_inflight = existing.pending_drained_gen.is_some()
+                    && existing.pending_drained_gen == existing.bridge_generation;
+                if force_clear
+                    || (existing.in_flight_plays == 0
+                        && (!existing.confirmed_accepted || drained_while_inflight))
+                {
+                    hub.owner = None;
+                }
+                force_clear
+            }
+            Some(other) if same_owner(&other.scope, scope) => false,
+            _ => force_clear,
         }
     }
 
     /// Clears `playback_owner` ONLY when no `PlayPcm` RPC is in flight and the
     /// Electron notification's `(generation, plugin_id, lease_generation)` matches
-    /// the current owner's active playback generation (fail-closed against stale
-    /// notifications racing a newly started chunk).
+    /// the current owner's active playback generation. If a sibling `PlayPcm` is
+    /// currently in flight for the matching generation, records `pending_drained_gen`
+    /// so an immediate bridge error on that sibling does not strand ownership.
     pub(crate) fn handle_playback_drained_notification(&self, params: &Value) -> bool {
         let Some(notif_gen) = params.get("generation").and_then(Value::as_u64) else {
             return false;
@@ -146,21 +191,24 @@ impl AudioStreamHub {
         let Some(notif_lease_gen) = params.get("lease_generation").and_then(Value::as_u64) else {
             return false;
         };
-        let mut guard = self
+        let mut hub = self
             .playback_owner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let Some(state) = guard.as_ref() else {
+        let Some(state) = hub.owner.as_mut() else {
             return false;
         };
-        if state.in_flight_plays > 0
-            || state.scope.plugin_id != notif_plugin_id
+        if state.scope.plugin_id != notif_plugin_id
             || state.scope.generation != notif_lease_gen
             || state.bridge_generation != Some(notif_gen)
         {
             return false;
         }
-        *guard = None;
+        if state.in_flight_plays > 0 {
+            state.pending_drained_gen = Some(notif_gen);
+            return false;
+        }
+        hub.owner = None;
         true
     }
 
@@ -169,17 +217,17 @@ impl AudioStreamHub {
         &self,
         scope: &DesktopLeaseScope,
     ) -> Result<bool, String> {
-        let mut guard = self
+        let mut hub = self
             .playback_owner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        match guard.as_ref() {
+        match hub.owner.as_ref() {
             Some(existing) if !same_owner(&existing.scope, scope) => Err(format!(
                 "desktop audio playback is owned by {}:{}",
                 existing.scope.plugin_id, existing.scope.generation
             )),
             Some(_) => {
-                *guard = None;
+                hub.owner = None;
                 Ok(true)
             }
             None => Ok(false),
@@ -191,29 +239,30 @@ impl AudioStreamHub {
         plugin_id: &str,
         generation: u64,
     ) -> Option<DesktopLeaseScope> {
-        let mut guard = self
+        let mut hub = self
             .playback_owner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if guard.as_ref().is_some_and(|cur| {
+        if hub.owner.as_ref().is_some_and(|cur| {
             cur.scope.plugin_id == plugin_id && cur.scope.generation == generation
         }) {
-            guard.take().map(|state| state.scope)
+            hub.owner.take().map(|state| state.scope)
         } else {
             None
         }
     }
 
     pub(crate) fn clear_playback_plugin(&self, plugin_id: &str) -> Option<DesktopLeaseScope> {
-        let mut guard = self
+        let mut hub = self
             .playback_owner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if guard
+        if hub
+            .owner
             .as_ref()
             .is_some_and(|cur| cur.scope.plugin_id == plugin_id)
         {
-            guard.take().map(|state| state.scope)
+            hub.owner.take().map(|state| state.scope)
         } else {
             None
         }
@@ -223,6 +272,7 @@ impl AudioStreamHub {
         self.playback_owner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .owner
             .take()
             .map(|state| state.scope)
     }
@@ -230,6 +280,7 @@ impl AudioStreamHub {
 
 struct PendingPlayPcmGuard {
     armed: bool,
+    claim_epoch: u64,
     scope: DesktopLeaseScope,
     hub: Arc<AudioStreamHub>,
     bridge: Arc<dyn SurfaceBridgeTransport>,
@@ -246,8 +297,10 @@ impl Drop for PendingPlayPcmGuard {
         if !self.armed {
             return;
         }
-        self.hub.finish_play_pcm_abort(&self.scope, true);
-        if self.bridge.is_connected() {
+        let should_stop = self
+            .hub
+            .finish_play_pcm_abort(&self.scope, self.claim_epoch, true);
+        if should_stop && self.bridge.is_connected() {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let bridge = Arc::clone(&self.bridge);
                 let scope = self.scope.clone();
@@ -299,7 +352,7 @@ impl DesktopControlPort {
         // strictly linearizes with consent_request()'s acquire_audio_mute() +
         // take_any_playback_owner() without any pre-claim TOCTOU window.
         let mute_epoch = self.consent.audio_mute_epoch();
-        match self
+        let claim_epoch = match self
             .audio
             .claim_playback_owner(&scope, &self.consent, mute_epoch)
         {
@@ -311,12 +364,12 @@ impl DesktopControlPort {
                     "channels": channels,
                 })));
             }
-            Ok(ClaimPlaybackOutcome::Claimed) => {}
+            Ok(ClaimPlaybackOutcome::Claimed { epoch }) => epoch,
             Err(err) => return Ok(DesktopAudioResponse::err(err)),
-        }
+        };
 
         if !self.bridge.is_connected() {
-            self.audio.finish_play_pcm_abort(&scope, false);
+            let _ = self.audio.finish_play_pcm_abort(&scope, claim_epoch, false);
             return Ok(DesktopAudioResponse::err(
                 "desktop_surface_bridge_disconnected",
             ));
@@ -326,6 +379,7 @@ impl DesktopControlPort {
         // future mid-flight releases ownership and silences Electron playback.
         let mut pending_guard = PendingPlayPcmGuard {
             armed: true,
+            claim_epoch,
             scope: scope.clone(),
             hub: Arc::clone(&self.audio),
             bridge: Arc::clone(&self.bridge),
@@ -352,13 +406,15 @@ impl DesktopControlPort {
         let bridge_data = match rpc_res {
             Ok(Ok(data)) => data,
             Ok(Err(err)) => {
-                self.audio.finish_play_pcm_abort(&scope, false);
+                let _ = self.audio.finish_play_pcm_abort(&scope, claim_epoch, false);
                 pending_guard.disarm();
                 return Ok(DesktopAudioResponse::err(err));
             }
             Err(_) => {
-                self.audio.finish_play_pcm_abort(&scope, true);
-                self.stop_playback_on_bridge(Some(scope)).await;
+                let should_stop = self.audio.finish_play_pcm_abort(&scope, claim_epoch, true);
+                if should_stop {
+                    self.stop_playback_on_bridge(Some(scope)).await;
+                }
                 pending_guard.disarm();
                 return Ok(DesktopAudioResponse::err("audio_playback_bridge_timeout"));
             }
@@ -367,8 +423,10 @@ impl DesktopControlPort {
         // Defense-in-depth: if an Approval Window opened while capture.audio_play was in flight,
         // stop speaker playback immediately and report consent suppression.
         if self.consent.audio_muted() || self.consent.audio_mute_epoch() != mute_epoch {
-            self.audio.finish_play_pcm_abort(&scope, true);
-            self.stop_playback_on_bridge(Some(scope)).await;
+            let should_stop = self.audio.finish_play_pcm_abort(&scope, claim_epoch, true);
+            if should_stop {
+                self.stop_playback_on_bridge(Some(scope)).await;
+            }
             pending_guard.disarm();
             return Ok(DesktopAudioResponse::ok(json!({
                 "accepted": false,
@@ -383,8 +441,35 @@ impl DesktopControlPort {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let bridge_gen = bridge_data.get("generation").and_then(Value::as_u64);
-        self.audio.finish_play_pcm_ok(&scope, bridge_gen, accepted);
-        pending_guard.disarm();
+        match self
+            .audio
+            .finish_play_pcm_ok(&scope, claim_epoch, bridge_gen, accepted)
+        {
+            FinishPlayOutcome::Active => {
+                pending_guard.disarm();
+            }
+            FinishPlayOutcome::RevokedNeedsStop => {
+                if accepted {
+                    self.stop_playback_on_bridge(Some(scope)).await;
+                }
+                pending_guard.disarm();
+                return Ok(DesktopAudioResponse::ok(json!({
+                    "accepted": false,
+                    "stopped": true,
+                    "sample_rate_hz": sample_rate_hz,
+                    "channels": channels,
+                })));
+            }
+            FinishPlayOutcome::RevokedSuperseded => {
+                pending_guard.disarm();
+                return Ok(DesktopAudioResponse::ok(json!({
+                    "accepted": false,
+                    "stopped": true,
+                    "sample_rate_hz": sample_rate_hz,
+                    "channels": channels,
+                })));
+            }
+        }
 
         let mut payload = match bridge_data {
             Value::Object(map) => map,

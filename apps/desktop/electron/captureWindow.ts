@@ -264,9 +264,11 @@ export class CaptureWindowController {
       cleanupPromise: null,
     };
     win.once('closed', () => {
-      this.abortActiveRecording('Hidden capture window closed unexpectedly', true);
-      this.audioManager.onWindowClosed();
-      this.playbackManager.onWindowClosed();
+      if (this.managed === entry || !entry.cleanedUp) {
+        this.abortActiveRecording('Hidden capture window closed unexpectedly', true);
+        this.audioManager.onWindowClosed();
+        this.playbackManager.onWindowClosed();
+      }
       void this.cleanupWindow(entry);
     });
     this.managed = entry;

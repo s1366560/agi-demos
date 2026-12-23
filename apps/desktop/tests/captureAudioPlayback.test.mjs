@@ -378,6 +378,55 @@ test('captureAudioPlayback re-arms fallback timer when audio remains queued and 
   await controller.destroy();
 });
 
+test('captureAudioPlayback handlePlaybackErrorIpc ignores missing generation and silences renderer while mic keeps window alive', async () => {
+  const emitted = [];
+  const harness = createFakeCaptureHarness(captureWindow);
+  const controller = new CaptureWindowController(harness.deps);
+  controller.setBridgeEmitter((method, params) => {
+    emitted.push({ method, params });
+  });
+
+  // Keep the shared capture window alive via active mic capture.
+  await controller.startAudioStream({ sample_rate_hz: 16000, channels: 1, frame_ms: 20 }, LEASE_A);
+  const playRes = await controller.playAudioPcm(
+    { sample_rate_hz: 24000, channels: 1, pcm_base64: makePcm16Base64(new Array(480).fill(500)) },
+    LEASE_A,
+  );
+  assert.equal(playRes.accepted, true);
+  const win = harness.windows[0];
+  const sender = { sender: { id: win.webContents.id }, senderFrame: win.webContents.mainFrame };
+
+  // Missing or mismatched generation must be ignored fail-closed.
+  harness.ipcMain.emit('capture:audio-playback-error', sender, { message: 'missing gen' });
+  harness.ipcMain.emit('capture:audio-playback-error', sender, {
+    generation: playRes.generation + 5,
+    message: 'wrong gen',
+  });
+  assert.equal(controller.isAudioPlaying(), true);
+  assert.equal(emitted.length, 0);
+
+  // Matching generation error must advance generation, send capture:audio-stop-playback to silence
+  // any in-flight chunk on the live window, and emit capture.audio_playback_drained with metadata.
+  harness.ipcMain.emit('capture:audio-playback-error', sender, {
+    generation: playRes.generation,
+    message: 'resume rejected',
+  });
+  assert.equal(controller.isAudioPlaying(), false);
+  assert.equal(win.isDestroyed(), false, 'window stays alive for active mic stream');
+  const stopMsg = win.sentMessages.find((m) => m.channel === 'capture:audio-stop-playback');
+  assert.ok(stopMsg, 'error teardown must send capture:audio-stop-playback to renderer');
+  assert.equal(stopMsg.payload.generation, playRes.generation + 1);
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].method, 'capture.audio_playback_drained');
+  assert.deepEqual(emitted[0].params, {
+    generation: playRes.generation,
+    plugin_id: LEASE_A.plugin_id,
+    lease_generation: LEASE_A.generation,
+  });
+
+  await controller.destroy();
+});
+
 test('capturePreload PCM16 speaker playback decodes little-endian samples, schedules gaplessly, stops on barge-in, handles resume rejection, and emits drained', async () => {
   const preloadPath = path.resolve(__dirname, '../dist/capturePreload.js');
   const ipcHandlers = new Map();

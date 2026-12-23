@@ -495,11 +495,23 @@ impl SurfaceBridgeTransport for BlockingPlayBridge {
     }
 }
 
-#[tokio::test]
-async fn cancelled_play_pcm_future_releases_owner_and_dispatches_bridge_stop() {
+fn make_test_port(
+    bridge: Arc<dyn SurfaceBridgeTransport>,
+) -> (Arc<ConsentTokenRegistry>, Arc<DesktopControlPort>) {
     let arbiter = Arc::new(DesktopHardwareArbiter::new());
     let consent = Arc::new(ConsentTokenRegistry::new());
     let driver = Arc::new(FakeDesktopDriver::new());
+    let port = Arc::new(DesktopControlPort::new(
+        arbiter,
+        Arc::clone(&consent),
+        driver as Arc<dyn DesktopNativeDriver>,
+        bridge,
+    ));
+    (consent, port)
+}
+
+#[tokio::test]
+async fn cancelled_play_pcm_future_releases_owner_and_dispatches_bridge_stop() {
     let inner = Arc::new(FakeSurfaceBridge::new());
     let play_entered = Arc::new(Notify::new());
     let play_release = Arc::new(Notify::new());
@@ -508,12 +520,7 @@ async fn cancelled_play_pcm_future_releases_owner_and_dispatches_bridge_stop() {
         play_entered: Arc::clone(&play_entered),
         play_release: Arc::clone(&play_release),
     });
-    let port = Arc::new(DesktopControlPort::new(
-        arbiter,
-        consent,
-        driver as Arc<dyn DesktopNativeDriver>,
-        bridge as Arc<dyn SurfaceBridgeTransport>,
-    ));
+    let (_consent, port) = make_test_port(bridge as Arc<dyn SurfaceBridgeTransport>);
 
     let principal = PrincipalContext::local_desktop();
     let scope_a = make_scope("agistack.opensky", 1, 1);
@@ -548,12 +555,13 @@ async fn cancelled_play_pcm_future_releases_owner_and_dispatches_bridge_stop() {
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
-        let stopped_count = inner
+        if inner
             .recorded_calls()
             .iter()
             .filter(|c| c.method == "capture.audio_stop_playback")
-            .count();
-        if stopped_count >= 1 {
+            .count()
+            >= 1
+        {
             break;
         }
         assert!(
@@ -575,17 +583,82 @@ async fn cancelled_play_pcm_future_releases_owner_and_dispatches_bridge_stop() {
 }
 
 #[tokio::test]
-async fn stop_playback_escape_release_and_revoke_teardown_active_playback_on_bridge() {
-    let arbiter = Arc::new(DesktopHardwareArbiter::new());
-    let consent = Arc::new(ConsentTokenRegistry::new());
-    let driver = Arc::new(FakeDesktopDriver::new());
-    let bridge = Arc::new(FakeSurfaceBridge::new());
-    let port = DesktopControlPort::new(
-        arbiter,
-        consent,
-        driver as Arc<dyn DesktopNativeDriver>,
-        Arc::clone(&bridge) as Arc<dyn SurfaceBridgeTransport>,
+async fn escape_hotkey_racing_in_flight_play_pcm_dispatches_defense_stop() {
+    let inner = Arc::new(FakeSurfaceBridge::new());
+    let play_entered = Arc::new(Notify::new());
+    let play_release = Arc::new(Notify::new());
+    let bridge = Arc::new(BlockingPlayBridge {
+        inner: Arc::clone(&inner),
+        play_entered: Arc::clone(&play_entered),
+        play_release: Arc::clone(&play_release),
+    });
+    let (_consent, port) = make_test_port(bridge as Arc<dyn SurfaceBridgeTransport>);
+
+    let principal = PrincipalContext::local_desktop();
+    let scope = make_scope("agistack.opensky", 1, 1);
+
+    let entered = play_entered.notified();
+    tokio::pin!(entered);
+    let port_clone = Arc::clone(&port);
+    let p_clone = principal.clone();
+    let s_clone = scope.clone();
+    let play_task = tokio::spawn(async move {
+        port_clone
+            .audio_call(
+                &p_clone,
+                s_clone,
+                DesktopAudioRequest::PlayPcm {
+                    sample_rate_hz: 24_000,
+                    channels: 1,
+                    pcm_le_base64: sample_pcm_b64(480),
+                },
+            )
+            .await
+            .expect("play response")
+    });
+    tokio::time::timeout(Duration::from_secs(2), entered)
+        .await
+        .expect("capture.audio_play entered bridge");
+
+    // Trigger escape_hotkey while capture.audio_play is still in flight; pump clears owner and sends stop #1.
+    inner.emit_notification(
+        "epoch.bump",
+        json!({ "reason": "escape_hotkey", "epoch": 2 }),
     );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while inner
+        .recorded_calls()
+        .iter()
+        .filter(|c| c.method == "capture.audio_stop_playback")
+        .count()
+        < 1
+    {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Now let the racing capture.audio_play resolve accepted=true; Host MUST detect claim_epoch revocation,
+    // dispatch defense-in-depth capture.audio_stop_playback (#2), and report accepted=false, stopped=true.
+    play_release.notify_waiters();
+    let resp = play_task.await.expect("join play task");
+    assert!(resp.ok);
+    assert_eq!(resp.data["accepted"], json!(false));
+    assert_eq!(resp.data["stopped"], json!(true));
+    assert!(
+        inner
+            .recorded_calls()
+            .iter()
+            .filter(|c| c.method == "capture.audio_stop_playback")
+            .count()
+            >= 2,
+        "revoked in-flight PlayPcm must send defense-in-depth capture.audio_stop_playback"
+    );
+}
+
+#[tokio::test]
+async fn stop_playback_escape_release_and_revoke_teardown_active_playback_on_bridge() {
+    let bridge = Arc::new(FakeSurfaceBridge::new());
+    let (_consent, port) = make_test_port(Arc::clone(&bridge) as Arc<dyn SurfaceBridgeTransport>);
 
     let principal = PrincipalContext::local_desktop();
     let scope_g1 = make_scope("agistack.opensky", 1, 1);
