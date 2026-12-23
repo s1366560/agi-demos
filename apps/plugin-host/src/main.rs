@@ -3,7 +3,7 @@ use std::{io, path::PathBuf, process::ExitCode};
 
 use agistack_ptc_wasm::{
     process::{serve, serve_on_demand},
-    ptc::{init_request_worker, init_worker},
+    ptc::{init_request_worker, init_worker, restrict_worker_umask},
 };
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 
@@ -40,6 +40,7 @@ async fn serve_pipes(request: Option<bool>) -> io::Result<()> {
 // spare on one run queue. Native compilation has its own thread.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    restrict_worker_umask();
     let mut args = std::env::args_os().skip(1).peekable();
     let on_request = args.next_if(|arg| arg == "--on-request").is_some();
     let directory = match (args.next(), args.next(), args.next()) {

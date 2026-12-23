@@ -115,8 +115,9 @@ fn mount_cache(path: &Path) -> Option<Cache> {
         use std::os::unix::fs::MetadataExt;
         let uid = rustix::process::geteuid().as_raw();
         let parent = path.parent()?;
-        check_ancestors(parent, uid, 4)?;
-        let metadata = std::fs::symlink_metadata(path).ok()?;
+        let file_name = path.file_name()?;
+        let resolved = check_ancestors(parent, uid, 4)?.join(file_name);
+        let metadata = std::fs::symlink_metadata(&resolved).ok()?;
         if metadata.file_type().is_symlink()
             || !metadata.is_dir()
             || metadata.uid() != uid
@@ -124,16 +125,25 @@ fn mount_cache(path: &Path) -> Option<Cache> {
         {
             return None;
         }
-        check_tree(path, uid, 4, &mut 256)?;
+        check_tree(&resolved, uid, 4, &mut 256)?;
         let mut config = CacheConfig::new();
         config
-            .with_directory(path)
+            .with_directory(&resolved)
             .with_baseline_compression_level(1)
             .with_optimized_compression_level(1)
             .with_cleanup_interval(std::time::Duration::from_secs(60))
             .with_file_count_soft_limit(32)
             .with_files_total_size_soft_limit(64 * 1024 * 1024);
         Cache::new(config).ok()
+    }
+}
+
+/// Restrict newly created cache files inside the isolated worker process to the
+/// owner (`0o077`), preventing `umask 0002` from invalidating warm cache reads.
+pub fn restrict_worker_umask() {
+    #[cfg(unix)]
+    {
+        rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     }
 }
 

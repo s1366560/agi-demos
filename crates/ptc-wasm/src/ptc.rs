@@ -27,7 +27,7 @@ mod warm;
 mod worker_engine;
 
 pub(crate) use worker_engine::worker_engine;
-pub use worker_engine::{init_request_worker, init_worker};
+pub use worker_engine::{init_request_worker, init_worker, restrict_worker_umask};
 
 const QUICKJS_PTC_WASM: &[u8] = include_bytes!("../assets/quickjs-ng-ptc.wasm");
 pub(crate) const EPOCH_TICK_MS: u64 = 5;
