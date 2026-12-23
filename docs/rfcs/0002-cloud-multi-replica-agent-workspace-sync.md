@@ -9,6 +9,15 @@
 
 ---
 
+## 修订记录（Revision History）
+
+| 版本 | 日期 | 基线 / 来源 | 修订摘要 |
+| :--- | :--- | :--- | :--- |
+| `v0.1` | 2026-12-23 | `origin/main` @ `7a118201b8b6f554894d3fa0f458b261c9a4a46a` | 首次提出 Cloud/K8s 多副本 Agent 工作区持续使用与故障恢复方案（策略 W2，Draft 待评审）。 |
+| `v0.2`（评审加固） | 2026-12-23 | PR `#258` Codex Review (`6473081035`, comments `5027581593` & `5027581598`) | 修复两项 P2 数据持久化一致性不变量，并保持 `Draft (Pending Review)` 状态：(1) **对象键作用域与引用计数作用域 1:1 对齐**——将 S3 对象键与 PG `workspace_blobs`/`workspace_manifests`/`workspace_blob_refs` 统一按 `(tenant_id, project_id)` + `storage_generation` 隔离，彻底消除跨项目/跨租户 GC 误删与跨租户去重侧信道；(2) **GC 与并发写入重用的墓碑/代次围栏**——引入四态 `gc_state IN ('staging','active','deleting','deleted')`、单调 `storage_generation`、活跃态复合外键（`ON DELETE RESTRICT ON UPDATE RESTRICT`）与 `workspace_s3_gc_queue` 出箱，禁止发布者复用 `deleting`/`deleted` 分块或清单的 S3 `412`，重传必须分配新代次 `.g<gen+1>` 并物理上传后才允许提交引用，彻底消除删行后并发复用及延迟 `DeleteObject` 导致的数据丢失。 |
+
+---
+
 ## 1. 背景与现状代码审计证据
 
 在 Cloud / Kubernetes 多副本模式下，AGI Stack 已经通过 PostgreSQL + S3 实现了**会话对话历史、投影检查点、持久收件箱、会话写租约围栏、加密密钥、附件与 Spill**的跨副本连续性（`apps/host/src/storage_wiring.rs:249-360`）。但对当前代码逐层审计发现：**Agent 工作区文件与执行环境仍是完全短暂且单 Pod 隔离的**，一旦跨副本轮询、Pod 重启、HPA 扩缩容或沙箱空闲回收发生，Agent 在工作区产生的文件会立即不可见或永久丢失。
@@ -107,7 +116,7 @@ flowchart TB
 
     subgraph Backing["共享持久层 (独立于插件命名空间)"]
         PG["PostgreSQL (workspaces / revisions / blob_refs / leases / conflicts + lease_pool)"]
-        S3["S3 / MinIO (<keyPrefix>/workspaces/v1/blobs & manifests, If-None-Match, 16MiB 分块)"]
+        S3["S3 / MinIO (<keyPrefix>/workspaces/v1/tenants/<tid>/projects/<pid>/blobs & manifests .g<gen>, If-None-Match, 16MiB 分块)"]
         Vault["PG plugin_encrypted_secrets (仅可选加密存热沙箱 envdAccessToken)"]
         Bak["AgiStackBackup / Restore (PG + S3 强引用闭环备份恢复)"]
     end
@@ -230,27 +239,32 @@ sequenceDiagram
 
 ### 5.3 概念存储模型（迁移槽位待评审通过后再分配）
 
-**S3 对象布局（复用 `spec.storage.s3.keyPrefix`，与插件前缀完全隔离）**：
+**S3 对象布局（复用 `spec.storage.s3.keyPrefix`，严格按 `(tenant_id, project_id)` 归属作用域 + `storage_generation` 代次隔离）**：
 
 ```text
-[<key_prefix>/]workspaces/v1/blobs/<blob_sha256>              # 不可变分块，单块 <= 16 MiB，If-None-Match: "*"
-[<key_prefix>/]workspaces/v1/manifests/<manifest_sha256>.json # 不可变规范 JCS 树清单，If-None-Match: "*"
+[<key_prefix>/]workspaces/v1/tenants/<tenant_id>/projects/<project_id>/blobs/<blob_sha256>.g<storage_generation>
+[<key_prefix>/]workspaces/v1/tenants/<tenant_id>/projects/<project_id>/manifests/<manifest_sha256>.g<storage_generation>.json
 ```
+
+- **对象键作用域与引用计数作用域 1:1 对齐**：`tenant_id` 与 `project_id` 均经既有 `validate_id` 校验（`1..=128` 位 `[A-Za-z0-9_-]`），与 PG `workspace_blobs` / `workspace_manifests` / `workspace_blob_refs` 主键 `(tenant_id, project_id, ...)` 严格一一对应。任何项目或租户的 GC 均限定在自身前缀内，物理上不可能删除其他项目或租户的相同内容分块，同时从根源消除跨租户 `If-None-Match` 412 去重侧信道并支持按租户/项目前缀干净退场。
+- **代次隔离**：每个对象携带单调递增 `storage_generation >= 1`（单块 `<= 16 MiB`，`If-None-Match: "*"` 写一次不可变），用于围栏 GC 物理删除与并发重用（详见第 6.2 节与第 7.2 节）。
 
 **PostgreSQL 概念表结构（独立于插件表，遵循 expand-only）**：
 
 1. **`workspaces`**：PK `(tenant_id, project_id, workspace_id)`；列 `owner_user_id`、`name`、`visibility`（`private|project_shared`）、`head_revision BIGINT NOT NULL DEFAULT 0`、`head_manifest_sha256 TEXT`、`forked_from_workspace_id`、`forked_from_revision`、`quota_max_bytes BIGINT`、`quota_max_files INT`、`used_bytes BIGINT`、`used_files INT`、`status`（`active|archived|deleting`）、`created_at_ms`、`updated_at_ms`。
-2. **`workspace_revisions`**：PK `(tenant_id, project_id, workspace_id, revision)`；列 `parent_revision`、`manifest_sha256 TEXT NOT NULL`（FK `ON DELETE RESTRICT` -> `workspace_manifests`）、`kind`（`checkpoint|turn_commit|user_save|merge|rollback|conflict_branch`）、`session_id`、`operation_id`、`author_user_id`、`replica_id`、`summary_json JSONB`（变更文件数、增删改路径摘要）、`total_bytes BIGINT`、`total_files INT`、`created_at_ms`。
-3. **`workspace_manifests` & `workspace_blobs` & `workspace_blob_refs`**：
-   - `workspace_blobs`: PK `(project_id, blob_sha256)`，列 `byte_len BIGINT`、`s3_object_key TEXT`、`created_at_ms`、`gc_after_ms`。
-   - `workspace_manifests`: PK `(project_id, manifest_sha256)`，列 `byte_len BIGINT`、`s3_object_key TEXT`、`created_at_ms`、`gc_after_ms`。
-   - `workspace_blob_refs`: PK `(project_id, manifest_sha256, blob_sha256)`，双外键 `ON DELETE CASCADE`（自 manifest）与 `ON DELETE RESTRICT`（至 `workspace_blobs`），数据库层保证只要任一保留版本清单存在，其全部 S3 分块均不可被 GC 删除。
+2. **`workspace_revisions`**：PK `(tenant_id, project_id, workspace_id, revision)`；列 `parent_revision`、`required_gc_state TEXT NOT NULL DEFAULT 'active' CHECK (required_gc_state = 'active')`、`manifest_sha256 TEXT NOT NULL`（**复合 FK `(tenant_id, project_id, manifest_sha256, required_gc_state)` `ON DELETE RESTRICT ON UPDATE RESTRICT` -> `workspace_manifests(tenant_id, project_id, manifest_sha256, gc_state)`**）、`kind`（`checkpoint|turn_commit|user_save|merge|rollback|conflict_branch`）、`session_id`、`operation_id`、`author_user_id`、`replica_id`、`summary_json JSONB`（变更文件数、增删改路径摘要）、`total_bytes BIGINT`、`total_files INT`、`created_at_ms`。
+3. **`workspace_manifests` & `workspace_blobs` & `workspace_blob_refs`**（与 S3 对象键共享完全一致的 `(tenant_id, project_id)` 作用域）：
+   - `workspace_blobs`: PK `(tenant_id, project_id, blob_sha256)`，列 `storage_generation BIGINT NOT NULL DEFAULT 1 CHECK (storage_generation >= 1)`、`gc_state TEXT NOT NULL DEFAULT 'staging' CHECK (gc_state IN ('staging', 'active', 'deleting', 'deleted'))`、`gc_deleting_since_ms BIGINT`、`byte_len BIGINT NOT NULL`、`s3_object_key TEXT NOT NULL`（精确匹配 `.g<storage_generation>`）、`created_at_ms BIGINT NOT NULL`、`gc_after_ms BIGINT`；唯一约束 `UNIQUE (tenant_id, project_id, blob_sha256, gc_state)`。
+   - `workspace_manifests`: PK `(tenant_id, project_id, manifest_sha256)`，列 `storage_generation BIGINT NOT NULL DEFAULT 1 CHECK (storage_generation >= 1)`、`gc_state TEXT NOT NULL DEFAULT 'staging' CHECK (gc_state IN ('staging', 'active', 'deleting', 'deleted'))`、`gc_deleting_since_ms BIGINT`、`byte_len BIGINT NOT NULL`、`s3_object_key TEXT NOT NULL`（精确匹配 `.g<storage_generation>.json`）、`created_at_ms BIGINT NOT NULL`、`gc_after_ms BIGINT`；唯一约束 `UNIQUE (tenant_id, project_id, manifest_sha256, gc_state)`。
+   - `workspace_blob_refs`: PK `(tenant_id, project_id, manifest_sha256, blob_sha256)`，列 `required_gc_state TEXT NOT NULL DEFAULT 'active' CHECK (required_gc_state = 'active')`；双复合外键均带 **`ON DELETE RESTRICT ON UPDATE RESTRICT`**：分别指向 `workspace_manifests(tenant_id, project_id, manifest_sha256, gc_state)` 与 `workspace_blobs(tenant_id, project_id, blob_sha256, gc_state)`。数据库层保证只要任一活跃清单仍持有该分块引用，对应分块既不可被删除也不可被切换至 `'deleting'`（仅当清单本身无引用并由 GC 在单事务内先移除其 `workspace_blob_refs` 后，清单与分块方可按序进入 `'deleting'`）。
 4. **`workspace_leases`**（单写者围栏表，复用 `session_store_leases.rs` 范式与独立 `lease_pool`）：
    - PK `(tenant_id, project_id, workspace_id)`；列 `lease_owner TEXT`（`replica_id:session_id:turn_id`）、`lease_epoch BIGINT NOT NULL DEFAULT 0`、`base_revision BIGINT NOT NULL DEFAULT 0`、`lease_expires_at_ms BIGINT`（严格用 PG `clock_timestamp()` 计算）、`heartbeat_at_ms BIGINT`、`dirty_hint BOOLEAN NOT NULL DEFAULT FALSE`。
 5. **`workspace_conflicts`**（显式冲突记录，绝不静默覆盖）：
-   - PK `(tenant_id, project_id, workspace_id, conflict_id)`；列 `base_revision`、`head_revision`、`conflict_manifest_sha256`（FK `ON DELETE RESTRICT`）、`source_session_id`、`conflicting_paths_json JSONB`、`status`（`open|resolved|discarded`）、`created_at_ms`、`resolved_at_ms`。
-6. **`workspace_pins`**（显式强引用屏障：进行中的 `AgiStackBackup`、未结束会话、交付物引用），同 RFC 0001 禁止仅靠时间窗口假定。
-7. **`workspace_session_bindings`**（轻量关联表）：PK `(tenant_id, project_id, session_id)` -> `workspace_id`、`pinned_revision`、`mode`（`read_write|read_only`）。
+   - PK `(tenant_id, project_id, workspace_id, conflict_id)`；列 `base_revision`、`head_revision`、`required_gc_state TEXT NOT NULL DEFAULT 'active' CHECK (required_gc_state = 'active')`、`conflict_manifest_sha256 TEXT NOT NULL`（**复合 FK `(tenant_id, project_id, conflict_manifest_sha256, required_gc_state)` `ON DELETE RESTRICT ON UPDATE RESTRICT` -> `workspace_manifests(tenant_id, project_id, manifest_sha256, gc_state)`**）、`source_session_id`、`conflicting_paths_json JSONB`、`status`（`open|resolved|discarded`）、`created_at_ms`、`resolved_at_ms`。
+6. **`workspace_pins`**（显式强引用屏障：进行中的 `AgiStackBackup`、未结束会话、交付物引用），同 RFC 0001 禁止仅靠时间窗口假定；非空 `manifest_sha256` 同样通过活跃态复合外键钉死 `workspace_manifests`，项目/集群级 `backup_snapshot` 屏障同时冻结状态转换与物理删除出箱。
+7. **`workspace_s3_gc_queue`**（待物理删除的已淘汰 S3 代次对象出箱表，围栏并发重用与延迟 `DeleteObject`）：
+   - PK `(tenant_id, project_id, object_kind, object_sha256, storage_generation)`（`object_kind IN ('blob', 'manifest')`）；列 `s3_object_key TEXT NOT NULL`、`enqueued_at_ms BIGINT NOT NULL`、`last_attempt_ms BIGINT`、`attempt_count INT NOT NULL DEFAULT 0`。
+8. **`workspace_session_bindings`**（轻量关联表）：PK `(tenant_id, project_id, session_id)` -> `workspace_id`、`pinned_revision`、`mode`（`read_write|read_only`）。
 
 ---
 
@@ -269,11 +283,16 @@ sequenceDiagram
 
 1. **原子提交协议**：
    - **触发时机**：(a) Agent 回合完成（`turn_commit`）；(b) 长任务中的安全工具批检查点（`checkpoint`，可配置如每 N 步或每 60s）；(c) 用户在 UI 手动点击保存（`user_save`）；(d) Pod 收到 `SIGTERM` 进入 `pre-drain` 时对已完成的工具结果执行收尾刷新。
-   - **提交步骤**：
+   - **提交步骤（含 GC 墓碑/代次前置围栏，严禁复用正在删除的分块或清单）**：
      1. 在沙箱/本地 POSIX 树内计算相对 `base_manifest` 的增量差异（应用排除缓存规则、路径/符号链接/特殊文件校验、敏感文件守卫、配额校验）；无变更则跳过提交；
-     2. 对新增或修改的文件按 `16 MiB` 切块计算 SHA-256，仅向 S3 上传缺失分块（`If-None-Match: *`，若 412 则验证字节一致幂等跳过）；
-     3. 生成规范化 JCS `WorkspaceManifest`（按路径字典序排列 `{path, mode, size, sha256, chunks[]}`），上传至 S3 `manifests/<manifest_sha256>.json`（`If-None-Match: *`）；
-     4. 在单 PG 事务内校验 `lease_owner` + `lease_epoch` 仍有效且 `workspaces.head_revision == expected_base_revision` -> 插入 `workspace_blobs`、`workspace_manifests`、`workspace_blob_refs`、`workspace_revisions(R+1)` -> 更新 `workspaces.head_revision = R+1`、`used_bytes`、`used_files` -> 发送轻量化 `NOTIFY agistack_workspace_sync` 提示（仅含 `{tenant_id, project_id, workspace_id, head_revision}`）。
+     2. 对新增或修改的文件按 `16 MiB` 切块计算 `blob_sha256`，并构造规范化 JCS `WorkspaceManifest` 计算 `manifest_sha256`；
+     3. **PG 预占与代次分配（TX0）**：按字典序锁定本次所需的 `(tenant_id, project_id, blob_sha256)` 与 `manifest_sha256` 行（避免死锁）：
+        - 不存在 -> 插入 `(gc_state = 'staging', storage_generation = 1)`；
+        - 已为 `'active'` -> 清空 `gc_after_ms = NULL`，记录复用代次 `G`（无需重复上传）；
+        - 已为 `'staging'` -> 加入同一代次 `G`；
+        - 已为 **`'deleting'` 或 `'deleted'`** -> **严禁复用旧 S3 对象（禁止接受旧代次 `412 Identical`）**；确保旧代次键已入 `workspace_s3_gc_queue`，并原子推进至 `(gc_state = 'staging', storage_generation = G + 1, s3_object_key = '...g<G+1>...', gc_deleting_since_ms = NULL, gc_after_ms = NULL)`；
+     4. **强制物理上传新代次**：对处于 `'staging'` 的全部分块与清单，按其已分配的精确 `storage_generation` 路径 `.../blobs/<blob_sha256>.g<G>` 与 `.../manifests/<manifest_sha256>.g<G>.json` 执行 `PutObject(..., If-None-Match: "*")`（同代次并发 `staging` 触发 `412` 时须经逐字节与 SHA-256 校验通过）；
+     5. **原子提交（Commit TX）**：在单 PG 事务内校验 `lease_owner` + `lease_epoch` 仍有效且 `workspaces.head_revision == expected_base_revision` -> 对本次全部关联的 `workspace_blobs` 与 `workspace_manifests` 执行 `UPDATE ... SET gc_state = 'active', gc_after_ms = NULL WHERE ... AND storage_generation = $G AND gc_state IN ('staging', 'active')`（若任一行因并发 GC 导致影响行数为 0，则**整事务回滚**并回到步骤 3 分配 `G+1` 重新物理上传）-> 插入 `workspace_blob_refs`（活跃态复合外键）、`workspace_revisions(R+1)` -> 更新 `workspaces.head_revision = R+1`、`used_bytes`、`used_files` -> 发送轻量化 `NOTIFY agistack_workspace_sync` 提示（仅含 `{tenant_id, project_id, workspace_id, head_revision}`）。
 2. **显式冲突处理（绝不静默覆盖或丢弃工作）**：
    - 当提交发现 `head_revision > expected_base_revision`（或用户在 UI 保存编辑时检测到版本前进）：
      1. 服务端仍先将本次差异对应的不可变分块与清单以 `kind = 'conflict_branch'` 持久保存并登记到 `workspace_conflicts`，确保**任何一方的修改都不会丢失**；
@@ -301,14 +320,19 @@ sequenceDiagram
 
 ### 7.2 善后 / 垃圾回收（GC）与备份恢复
 
-1. **强引用保护 GC（不单靠时间窗口）**：
-   - 保护集合：(a) `workspaces.head_revision` 及按租户保留策略锁定的最近 N 个历史检查点（如最近 20 个版本或 7 天内提交）；(b) 所有 `status = 'open'` 的 `workspace_conflicts.conflict_manifest_sha256`；(c) 活跃 `workspace_leases` 的 `base_revision`；(d) `workspace_pins`（进行中的 `AgiStackBackup`、活跃会话、交付物锁定）；
-   - 仅当某个旧 `workspace_revisions` 经保留策略裁剪且移除其 `workspace_blob_refs` 后，某分块在 `workspace_blobs` 中无任何外键引用、无活跃备份屏障、且超过额外安全宽限期（如 24h）时，先在 PG 事务中 `DELETE FROM workspace_blobs`（遇竞态引用自动 `ON DELETE RESTRICT` 拦截），提交后再删除对应 S3 对象。
+1. **三阶段墓碑/代次围栏 GC（严格作用域隔离，彻底关闭并发重用窗口）**：
+   - **作用域隔离**：每个 `(tenant_id, project_id)` 拥有独立的 S3 前缀与 PG 分块/清单元数据表主键，租户/项目 A 的 GC 物理上绝不触及租户/项目 B 的任何对象；
+   - **硬保护集合**：(a) `workspaces.head_revision` 及按租户保留策略锁定的最近 N 个历史检查点（如最近 30 个版本）；(b) 所有 `status = 'open'` 的 `workspace_conflicts.conflict_manifest_sha256`；(c) 活跃 `workspace_leases` 的 `base_revision`；(d) `workspace_pins`（进行中的 `AgiStackBackup` 屏障、活跃会话、交付物锁定）。上述引用均通过活跃态复合外键（`required_gc_state = 'active'`, `ON DELETE RESTRICT ON UPDATE RESTRICT`）锁定对应 `workspace_manifests`（进而锁定 `workspace_blob_refs` -> `workspace_blobs`）；
+   - **Stage 1（置墓碑并入出箱，TX1）**：确认无活跃 `backup_snapshot` 屏障、无外键/软引用且满宽限期（无引用 `'active'` 满 24h，或崩溃遗留 `'staging'` 超 `1h` 且无活跃写租约）后：
+     - 淘汰旧清单时，在单 PG 事务内先删除该无引用清单的 `workspace_blob_refs`、将其 `workspace_manifests.gc_state` 置为 `'deleting'`（受 `workspace_revisions`/`workspace_conflicts`/`workspace_pins` 活跃态复合外键 `ON UPDATE RESTRICT` 保护），并向 `workspace_s3_gc_queue` 插入 `(tenant_id, project_id, 'manifest', manifest_sha256, old_gen, old_s3_object_key)`；
+     - 淘汰无引用分块时，同样在单 PG 事务内将 `workspace_blobs.gc_state` 置为 `'deleting'`（受 `workspace_blob_refs` 活跃态复合外键 `ON UPDATE RESTRICT` 保护），并向 `workspace_s3_gc_queue` 插入 `(tenant_id, project_id, 'blob', blob_sha256, old_gen, old_s3_object_key)`；
+   - **Stage 2（物理删除旧代次 S3 对象）**：GC 消费 `workspace_s3_gc_queue`（执行前再次确认无活跃 `backup_snapshot` 屏障），仅删除队列记录中精确指向的 `.g<old_gen>` S3 对象；即使并发提交在同一时刻重用了相同内容并创建 `.g<old_gen+1>`，或本删除请求因网络抖动延迟送达，也绝不会误删新代次对象；
+   - **Stage 3（清理出箱并落定 `'deleted'`，TX2）**：仅当 S3 确认 `.g<old_gen>` 物理删除后，移除 `workspace_s3_gc_queue` 记录，并将仍处于 `(gc_state = 'deleting', storage_generation = old_gen)` 的主表行更新为 `gc_state = 'deleted'`（保留单调 `storage_generation` 水位线，确保未来重传必然递增代次并执行完整物理上传）。
 2. **`AgiStackBackup` / `AgiStackRestore` 无缝协同**：
-   - 工作区元数据在 PG，不可变分块与清单在 `<spec.storage.s3.keyPrefix>/workspaces/v1/`；
+   - 工作区元数据在 PG，不可变分块与清单在 `<spec.storage.s3.keyPrefix>/workspaces/v1/tenants/<tenant_id>/projects/<project_id>/`；
    - 因每个分块严格 `<= 16 MiB`，远小于 `AgiStackBackup` 的 `DEFAULT_TRANSFER_MAX_OBJECT_BYTES = 512 MiB` 上限，大文件工作区也能 100% 通过流式校验与备份；
-   - 备份前在 `workspace_pins` 写入 `backup_snapshot` 屏障行，发布 `manifest.json` 前核验所有被活跃工作区/检查点引用的 S3 分块与清单均已落入备份清单；
-   - `AgiStackRestore` 静默恢复后，自动清理陈旧的 `workspace_leases` 与热沙箱缓存句柄（防止恢复后误连失效沙箱或锁定写租约），集群拉起后任意副本均可直接从恢复后的 PG + S3 水化精确版本。
+   - 备份前在 `workspace_pins` 写入 `backup_snapshot` 屏障行（同时冻结 `'active' -> 'deleting'` 转换及 `workspace_s3_gc_queue` 物理 S3 删除），发布 `manifest.json` 前核验所有被活跃工作区/检查点引用的精确 `.g<storage_generation>` S3 分块与清单均已落入备份清单；
+   - `AgiStackRestore` 静默恢复后，自动清理陈旧的 `workspace_leases`、遗留 `backup_snapshot` 屏障与热沙箱缓存句柄（保留 `storage_generation` 与 `workspace_s3_gc_queue` 一致状态），集群拉起后任意副本均可直接从恢复后的 PG + S3 水化精确版本。
 
 ### 7.3 配额与大文件处理
 

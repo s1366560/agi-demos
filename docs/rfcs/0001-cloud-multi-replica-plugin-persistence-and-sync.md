@@ -20,6 +20,7 @@
 | :--- | :--- | :--- | :--- |
 | `v0.1`（原稿） | 2026-12-23 | `origin/main` @ `fcc923de08f1884c0905431740ba6bbaf6d508c4` | 原云端 RFC 会话产出初稿，已完整原样归档于本机 `/Users/tiejunsun/Downloads/AGI-Stack-2026-12-23-cloud-plugin-sync-RFC-original.md`（631 行，80,396 bytes，SHA-256 `1f52678700d22d59e6313c376435e80ae61edf47161fb4423d7100e453b1927f`，原档未作修改）。 |
 | `v1.0`（定稿落盘） | 2026-12-23 | `origin/main` @ `7a118201b8b6f554894d3fa0f458b261c9a4a46a`（`#257` 已合入） | 本机独立 worktree (`plugin_persistence_rfc_sync`) 接力落盘，完整吸收用户 6 项正式决策，保留原全部图表与 Phase 1–5，并补强以下 6 项硬要求：(1) 澄清 SaaS 门户「唯一数据来源」为唯一管理读数与受审操作入口而非复制权威库，明确门户 / Host+PG / Operator 三方边界与同一受控写入链路；(2) 将新 Pod `/ready` 严格锁定为完全就绪才接任务（Fail-Closed，不降级放行）；(3) 简化存量策略（无实际生产实例，不背负存量导入负担）；(4) 补齐新副本/在役副本错过 `NOTIFY` 后追平的硬验收证据（实测运行版本、摘要与正常路由调用，不得仅看 `/ready`）；(5) 备份恢复与回滚改为强引用闭环校验（DB `ON DELETE RESTRICT` 外键 + 备份期引用钉住与清单校验），不单纯依赖 24h 时间窗口假定；(6) 依据协调事实（未推送分支 `feature/saas-admin-portal` 本地提交 `7770bb7` 已占用 `0014_saas_admin_governance.sql` 与 `0015_external_resources.sql`），拆分 Phase 1A（S3 制品库，无迁移冲突）与 Phase 1B（PG 迁移暂定候选 `0016` 仅为预留建议，待 SaaS 源码可访问且最终序列与 schema 明确后再实施）；追加独立配套 RFC 0002 覆盖 Agent 工作区多副本同步。 |
+| `v1.1`（评审加固） | 2026-12-23 | PR `#258` Codex Review (`6473081035`, comments `5027581593` & `5027581598`) | 修复两项 P2 数据持久化一致性不变量：(1) **对象键作用域与引用计数作用域 1:1 对齐**——将 S3 对象键显式限定至项目与代次命名空间 `[<key_prefix>/]plugins/v1/projects/<project_id>/artifacts/<archive_sha256>.g<storage_generation>.agipkg`（与 `plugin_artifacts(project_id, archive_sha256)` 主键一一对应，彻底消除多项目共享桶/前缀时项目 A 的 GC 误删项目 B 仍引用对象的风险）；(2) **GC 与并发写入重用的墓碑/代次围栏**——引入四态生命周期 `gc_state IN ('staging','active','deleting','deleted')`、单调 `storage_generation`、数据库级活跃态复合外键（`ON DELETE RESTRICT ON UPDATE RESTRICT`）与 `plugin_s3_gc_queue` 异步删除出箱，严格禁止发布者复用 `deleting`/`deleted` 对象的 S3 `412`，重发必须分配 `storage_generation + 1` 并物理上传新键 `.g<gen+1>`，彻底关闭删行后并发复用及延迟 `DeleteObject` 导致的数据丢失窗口。 |
 
 ### 用户已确认的六项决策记录
 
@@ -106,7 +107,7 @@
 
 | 资产类别 | 具体内容 | 目标权威归属（Cloud PG+S3） | 作用域与生命周期 | 写权限边界 |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. 不可变包字节** | 签名 `.agipkg` 原始归档（`<= 64 MiB`） | **S3/MinIO**（`<keyPrefix>/plugins/v1/artifacts/<archive_sha256>.agipkg`，`If-None-Match: "*"` 写一次不可变） | 集群持久；受 PG 强引用闭环（外键 + 备份/任务/租约钉住）保护，无引用且过保留期后由 GC 回收 | 仅集群控制面经签名验真后写入；每副本只读拉取并独立重验签 |
+| **1. 不可变包字节** | 签名 `.agipkg` 原始归档（`<= 64 MiB`） | **S3/MinIO**（`<keyPrefix>/plugins/v1/projects/<project_id>/artifacts/<archive_sha256>.g<storage_generation>.agipkg`，`If-None-Match: "*"` 按项目与代次写一次不可变） | 集群持久（严格按 `project_id` 隔离，与 PG 引用计数作用域 1:1 对齐）；受活跃态复合外键 + 墓碑/代次围栏 + 备份钉住保护 | 仅集群控制面经 PG 预占代次与签名验真后写入；每副本只读拉取并独立重验签 |
 | **2. Pod 本地提取与编译缓存** | 解压目录 `artifacts/<dir_sha256>/`、QuickJS `.qjsc` 缓存、PR `#256` Wasmtime `code_cache`、临时 `staging/` | **Pod 本地 `emptyDir`**（完全可丢弃、可重建） | 严格单 Pod 生命周期；重启清空并从 S3/Seed 自动重拉重验签 | 仅本 Pod 进程独占（不跨 Pod 共享，不进备份） |
 | **3. 平台期望配置与治理态** | `desired_revision`、目标包版本与 `artifact_sha256`、双槽保留指针（`current`/`previous`）、启停、Bundle、多实例行、授权 `granted_permissions`、非密配置、可信发布者、市场索引、兼容豁免、首次引导态 | **PostgreSQL 权威表**（`plugin_cluster_head` 及规范化子表） | 集群持久（按 `(project_id, profile_name)` 隔离）；随 PG 备份与恢复 | **仅平台 `superadmin`** + `host:plugins:manage`（改授权/同意项额外要求 `host:permissions:manage`） |
 | **4. 插件配置密钥** | 声明 `secret_fields`/`password` 的 `__host_cfg__*` 密钥及删除补偿槽 | **PostgreSQL `plugin_encrypted_secrets`**（复用既有 AES-256-GCM + `AGISTACK_VAULT_MASTER_KEY` AAD） | 集群持久；撤销/删除时不复活旧密钥；使用稳定逻辑作用域 `sha256(project_id || '\0' || profile_name)` | **仅平台 `superadmin`** + `host:plugins:manage`（插件自身禁止访问 `__host_cfg__*`） |
@@ -235,9 +236,10 @@ sequenceDiagram
     Note over A,PG: 任意健康副本 (不限 Pod A) 通过 SKIP LOCKED + 租约领取任务
     A->>PG: CLAIM plugin_tasks (status=running, lease_expires_at_ms)
     A->>A: 拉取市场/本地种子 .agipkg -> 本地解码 + Ed25519 验签 + 信任与依赖校验
-    A->>S3: PUT plugins/v1/artifacts/<archive_sha256>.agipkg (If-None-Match: *)
-    S3-->>A: 200 OK (或 412 且读回摘要一致 -> 幂等成功)
-    A->>PG: BEGIN; 校验 desired_revision == expected; 写入 plugin_artifacts + desired_* + desired_revision+1 + task=succeeded; COMMIT
+    A->>PG: 预占/核对 plugin_artifacts (project_id, archive_sha256) 分配 storage_generation=G (staging/active)
+    A->>S3: PUT plugins/v1/projects/<project_id>/artifacts/<archive_sha256>.g<G>.agipkg (If-None-Match: *)
+    S3-->>A: 200 OK (或同代次 staging 412 且读回摘要一致 -> 幂等成功)
+    A->>PG: BEGIN; 校验 desired_revision == expected 且 gen=G 未被 GC 置 deleting; 置 active + 写 desired_* + desired_revision+1 + task=succeeded; COMMIT
     A->>PG: SELECT pg_notify('agistack_plugin_sync', '{project,profile,desired_revision}')
 
     par Pod A 本地同步
@@ -246,7 +248,7 @@ sequenceDiagram
     and Pod B 收到 NOTIFY 提示 (或周期对账兜底) 同步
         PG-->>B: NOTIFY agistack_plugin_sync (desired_revision=R+1)
         B->>PG: 读取 desired_revision=R+1 差异集合与 trusted_publishers
-        B->>S3: GET plugins/v1/artifacts/<archive_sha256>.agipkg (若 Seed 未命中)
+        B->>S3: GET plugins/v1/projects/<project_id>/artifacts/<archive_sha256>.g<G>.agipkg (若 Seed 未命中)
         B->>B: 零信任本地重新验签 + 解压至 emptyDir artifacts/<dir_sha256>/ + 事务挂载
         B->>PG: UPSERT plugin_replica_state (pod-b, applied_revision=R+1, synced)
         B->>U2: 本地 SSE host.ui.changed -> 刷新 assembly / boot-graph
@@ -280,7 +282,7 @@ sequenceDiagram
             alt Seed 命中且重验签通过
                 C->>C: 解压至 emptyDir artifacts/<dir_sha256>/
             else 未命中
-                C->>S3: GET plugins/v1/artifacts/<archive_sha256>.agipkg
+                C->>S3: GET plugins/v1/projects/<project_id>/artifacts/<archive_sha256>.g<G>.agipkg
                 C->>C: 零信任本地重验签 + 解压至 emptyDir
             end
         end
@@ -307,16 +309,17 @@ sequenceDiagram
   - 入口：`/api/v1/p/{plugin_id}/*`、`/api/v1/ui/*`、`/api/v1/plugins/{id}/assets/*`、`/api/v1/plugins/{id}/modules/*`、`combo.mjs`。
   - 职责：监听 `LISTEN` 提示 + 定期对账将本 Pod 收敛至 PG `desired_revision`；维护本 Pod `HostKernel`、`RouteRegistry`、`ClientAssetIndex`、`emptyDir` 解压目录与编译缓存；上报 `plugin_replica_state`；驱动本 Pod `HostEventBus` 通知连在本 Pod 的 SSE/WS 客户端。
 
-### 5.2 S3 对象存储布局（复用 `spec.storage.s3`）
+### 5.2 S3 对象存储布局（复用 `spec.storage.s3`，严格对齐项目与代次作用域）
 
-复用集群已有的 `AGISTACK_S3_BUCKET` 与 `AGISTACK_S3_KEY_PREFIX`，在独立命名空间下存放不可变制品：
+复用集群已有的 `AGISTACK_S3_BUCKET` 与 `AGISTACK_S3_KEY_PREFIX`，按 **`project_id`（引用计数归属作用域）+ `storage_generation`（GC 墓碑围栏代次）** 限定独立不可变对象键：
 
 ```text
-[<key_prefix>/]plugins/v1/artifacts/<archive_sha256>.agipkg
+[<key_prefix>/]plugins/v1/projects/<project_id>/artifacts/<archive_sha256>.g<storage_generation>.agipkg
 ```
 
-- **不可变性保证**：沿用 `PreparedSpillObjects::put_once`（`crates/storage-s3/src/prepared_spill_objects.rs:102-141`）模式，执行 `PutObject` 时强制携带 `If-None-Match: "*"`；若收到 HTTP `412 Precondition Failed`，执行 `get_bounded` 校验已存在对象的字节长度与 `archive_sha256`（以及字节完全一致）方视为幂等成功，否则报 `immutable plugin artifact conflict` 拒绝提交。
-- **读取完整性保证**：`S3PluginArtifactStore::get_verified(archive_sha256)` 流式有界读回后必须校验字节长度 `<= 64 MiB` 且 `sha256(bytes) == archive_sha256`，防止网络截断或存储篡改进入解压管线（随后由各副本再执行完整 `.agipkg` 规范解码与 Ed25519 验签）。
+- **作用域 1:1 对齐（防跨项目误删）**：`project_id` 经既有 `validate_id` 校验（`1..=128` 位 ASCII `[A-Za-z0-9_-]`，严禁 `/` 与 `..`），与 PG `plugin_artifacts(project_id, archive_sha256)` 主键作用域严格一一对应。即使两个项目共享同一桶与 `key_prefix` 并上传完全相同字节的 `.agipkg`，它们也映射到互不相交的 S3 前缀，项目 A 的 GC 在路径与前缀守卫双重约束下绝不可能删除项目 B 仍引用的对象。
+- **代次隔离与不可变性保证**：每个 `(project_id, archive_sha256)` 具有单调递增 `storage_generation >= 1`；上传时强制先在 PG 预占/核对目标代次 `G`，再沿用 `PreparedSpillObjects::put_once`（`crates/storage-s3/src/prepared_spill_objects.rs:102-141`）模式携带 `If-None-Match: "*"` 写入 `.g<G>.agipkg`。若收到 HTTP `412 Precondition Failed`，仅在同一 `G` 未进入 `deleting`/`deleted` 时执行有界读回校验字节长度、逐字节一致与 `archive_sha256` 方可视为幂等成功，否则报 `immutable plugin artifact conflict` 拒绝提交；若旧代次 `G` 已进入 `deleting`/`deleted`，必须分配新代次 `G+1` 并物理上传至 `.g<G+1>.agipkg`，确保任何在途延迟的 `DeleteObject(.g<G>)` 永不伤及新提交对象。
+- **读取完整性保证**：`S3PluginArtifactStore::get_verified(archive_sha256, storage_generation)` 流式有界读回后必须校验字节长度 `<= 64 MiB` 且 `sha256(bytes) == archive_sha256`，防止网络截断或存储篡改进入解压管线（随后由各副本再执行完整 `.agipkg` 规范解码与 Ed25519 验签）。
 - **大小与传输上限**：与 `.agipkg` 既有上限 `64 MiB` 对齐，远低于 `AgiStackBackup` 的 `DEFAULT_TRANSFER_MAX_OBJECT_BYTES = 512 MiB`（`apps/operator/src/backup_exec/s3_sync.rs:18`），天然可被备份与恢复全量传输。
 - **存储重试加固**：在 `crates/storage-s3/src/config.rs:107-128` 为 `aws_sdk_s3::config::Builder` 显式配置有界标准重试（`RetryConfig::standard().with_max_attempts(max_retry_attempts)`，默认 `3`，可配置为 `1` 供严格单次重试测试使用）与有界 `operation_attempt_timeout`，消除当前无显式重试与单次超时策略缺陷。
 - **安全边界**：只存储原始签名 `.agipkg` 压缩包，**严禁**将未签名解压文件、明文密钥、QuickJS 缓存或 Wasmtime AOT 机器码上传到 S3。
@@ -327,16 +330,16 @@ sequenceDiagram
 
 全部新表按 `(project_id, profile_name)` 作用域隔离（兼容未来多项目/共享库），仅使用标准 SQL 扩展（expand-only），确保滚动升级期间旧副本与迁移 Job 兼容：
 
-1. **`plugin_artifacts`**（内容寻址不可变制品元数据，按 `project_id` 隔离避免跨项目引用）：
+1. **`plugin_artifacts`**（内容寻址不可变制品元数据，按 `project_id` 隔离并与 S3 项目路径 1:1 绑定）：
    - PK: `(project_id, archive_sha256)`
-   - 关键列：`dir_sha256 TEXT NOT NULL`（与 `InstalledVersionsLedger`、`session_document_bindings`、PR `#256` `agipkg::process_module` 目录名完全对齐）、`plugin_id TEXT NOT NULL`、`version TEXT NOT NULL`、`schema_version TEXT NOT NULL`、`runtime_kind TEXT NOT NULL`、`parallel BOOLEAN NOT NULL`、`signer_key_id TEXT`、`package_trust_json JSONB NOT NULL`、`manifest_json JSONB NOT NULL`、`s3_object_key TEXT NOT NULL`、`archive_bytes BIGINT NOT NULL`、`created_at_ms BIGINT NOT NULL`、`gc_after_ms BIGINT`。
-   - 唯一/索引：`UNIQUE (project_id, dir_sha256)`，索引 `(project_id, plugin_id, version)`。
+   - 关键列：`storage_generation BIGINT NOT NULL DEFAULT 1 CHECK (storage_generation >= 1)`、`gc_state TEXT NOT NULL DEFAULT 'staging' CHECK (gc_state IN ('staging', 'active', 'deleting', 'deleted'))`、`gc_deleting_since_ms BIGINT`、`dir_sha256 TEXT NOT NULL`（与 `InstalledVersionsLedger`、`session_document_bindings`、PR `#256` `agipkg::process_module` 目录名完全对齐）、`plugin_id TEXT NOT NULL`、`version TEXT NOT NULL`、`schema_version TEXT NOT NULL`、`runtime_kind TEXT NOT NULL`、`parallel BOOLEAN NOT NULL`、`signer_key_id TEXT`、`package_trust_json JSONB NOT NULL`、`manifest_json JSONB NOT NULL`、`s3_object_key TEXT NOT NULL`（严格对应 `[<key_prefix>/]plugins/v1/projects/<project_id>/artifacts/<archive_sha256>.g<storage_generation>.agipkg`）、`archive_bytes BIGINT NOT NULL`、`created_at_ms BIGINT NOT NULL`、`gc_after_ms BIGINT`。
+   - 唯一/索引：`UNIQUE (project_id, archive_sha256, gc_state)`（支撑活跃态复合外键围栏）、部分唯一索引 `CREATE UNIQUE INDEX idx_plugin_artifacts_live_dir ON plugin_artifacts (project_id, dir_sha256) WHERE gc_state IN ('staging', 'active')`、索引 `(project_id, plugin_id, version)`、索引 `(project_id, gc_state, gc_after_ms)`。
 2. **`plugin_cluster_head`**（单行版本锚点与全局治理配置）：
    - PK: `(project_id, profile_name)`
    - 关键列：`desired_revision BIGINT NOT NULL DEFAULT 0`（单调递增，直接映射 HTTP 头 `X-Agistack-Patch-Revision`）、`patch_schema_version INT NOT NULL DEFAULT 2`、`bundles_json JSONB NOT NULL DEFAULT '[]'`、`cascade_disabled_json JSONB NOT NULL DEFAULT '{}'`、`bootstrap_status TEXT NOT NULL DEFAULT 'pending'`（`pending|running|completed|failed`）、`bootstrap_meta_json JSONB NOT NULL DEFAULT '{}'`、`trust_generation BIGINT NOT NULL DEFAULT 1`、`updated_at_ms BIGINT NOT NULL`、`updated_by TEXT`。
 3. **`plugin_desired_packages`**（每个已安装插件包的期望槽位与双版本引用）：
    - PK: `(project_id, profile_name, plugin_id)`
-   - 关键列：`installation_id TEXT NOT NULL`（不可复用实例 UUID，对应 `ParallelRelease.installation`）、`parallel_revision BIGINT NOT NULL DEFAULT 1`、`current_archive_sha256 TEXT NOT NULL`（**FK `ON DELETE RESTRICT` -> `plugin_artifacts(project_id, archive_sha256)`**）、`current_dir_sha256 TEXT NOT NULL`、`current_version TEXT NOT NULL`、`previous_archive_sha256 TEXT`（**FK `ON DELETE RESTRICT` -> `plugin_artifacts(project_id, archive_sha256)`**，支持离线双槽回滚）、`previous_dir_sha256 TEXT`、`previous_version TEXT`、`source TEXT NOT NULL`、`unavailable_optional_json JSONB NOT NULL DEFAULT '[]'`、`updated_at_ms BIGINT NOT NULL`。
+   - 关键列：`installation_id TEXT NOT NULL`（不可复用实例 UUID，对应 `ParallelRelease.installation`）、`parallel_revision BIGINT NOT NULL DEFAULT 1`、`required_gc_state TEXT NOT NULL DEFAULT 'active' CHECK (required_gc_state = 'active')`、`current_archive_sha256 TEXT NOT NULL`（**复合 FK `(project_id, current_archive_sha256, required_gc_state)` `ON DELETE RESTRICT ON UPDATE RESTRICT` -> `plugin_artifacts(project_id, archive_sha256, gc_state)`**）、`current_dir_sha256 TEXT NOT NULL`、`current_version TEXT NOT NULL`、`previous_archive_sha256 TEXT`（**复合 FK `(project_id, previous_archive_sha256, required_gc_state)` `ON DELETE RESTRICT ON UPDATE RESTRICT` -> `plugin_artifacts(project_id, archive_sha256, gc_state)`**，PostgreSQL 默认 `MATCH SIMPLE` 下非空时强约束活跃态，支持离线双槽回滚）、`previous_dir_sha256 TEXT`、`previous_version TEXT`、`source TEXT NOT NULL`、`unavailable_optional_json JSONB NOT NULL DEFAULT '[]'`、`updated_at_ms BIGINT NOT NULL`。
 4. **`plugin_desired_rows`**（逻辑安装行，覆盖默认行与 Schema 2.1 `multi_instance` 附加行）：
    - PK: `(project_id, profile_name, row_id)`
    - 关键列：`plugin_id TEXT NOT NULL`、`instance_key TEXT`（附加行唯一 UUID）、`source TEXT NOT NULL`（`installed|native`）、`enabled BOOLEAN NOT NULL`、`config_json JSONB NOT NULL DEFAULT '{}'`（严格脱敏无密钥）、`config_revision BIGINT NOT NULL DEFAULT 0`、`granted_permissions_json JSONB`（`NULL` 表示默认必需授权）、`updated_at_ms BIGINT NOT NULL`。
@@ -358,22 +361,37 @@ sequenceDiagram
    - PK: `seq BIGSERIAL`，列 `project_id`、`profile_name`、`replica_id`、`plugin_id`、`action`、`level`、`message`、`created_at_ms`，按 `project_id, profile_name` 保留最近 2,000 条（定期修剪）。
 9. **`plugin_artifact_pins`**（显式强引用钉住表，保障备份与受保护回滚不依赖时间窗口假定）：
    - PK: `(project_id, pin_id)`
-   - 关键列：`pin_kind TEXT NOT NULL`（`backup_snapshot | rollback_hold | policy_hold`）、`archive_sha256 TEXT`（可空；为 `NULL` 表示项目级全量备份屏障，非空时带 **FK `ON DELETE RESTRICT` -> `plugin_artifacts(project_id, archive_sha256)`**）、`holder_id TEXT NOT NULL`（如 `backup_id`）、`expires_at_ms BIGINT NOT NULL`（仅作僵死泄漏超时兜底，不作为正常备份正确性前提）、`created_at_ms BIGINT NOT NULL`。
-10. **现有秘密补偿键与工作流策略意图对齐**：
+   - 关键列：`pin_kind TEXT NOT NULL`（`backup_snapshot | rollback_hold | policy_hold`）、`required_gc_state TEXT NOT NULL DEFAULT 'active' CHECK (required_gc_state = 'active')`、`archive_sha256 TEXT`（可空；为 `NULL` 表示项目级全量备份屏障，非空时带 **复合 FK `(project_id, archive_sha256, required_gc_state)` `ON DELETE RESTRICT ON UPDATE RESTRICT` -> `plugin_artifacts(project_id, archive_sha256, gc_state)`**）、`holder_id TEXT NOT NULL`（如 `backup_id`）、`expires_at_ms BIGINT NOT NULL`（仅作僵死泄漏超时兜底，不作为正常备份正确性前提）、`created_at_ms BIGINT NOT NULL`。
+10. **`plugin_s3_gc_queue`**（待物理删除的已淘汰 S3 代次对象出箱表，围栏并发重用与延迟删除）：
+    - PK: `(project_id, archive_sha256, storage_generation)`
+    - 关键列：`s3_object_key TEXT NOT NULL`（严格指向已淘汰的 `.g<storage_generation>.agipkg`）、`enqueued_at_ms BIGINT NOT NULL`、`last_attempt_ms BIGINT`、`attempt_count INT NOT NULL DEFAULT 0`。
+11. **现有秘密补偿键与工作流策略意图对齐**：
     - 密钥存储继续使用 `plugin_encrypted_secrets`（`0013`），在 Cloud PG 模式下将配置撤销/删除补偿槽名从基于本地路径的 `sha256(canonical_profile_dir)` 切换为稳定逻辑作用域 `sha256(project_id || '\0' || profile_name)`，消除 Pod 路径差异隐患；
     - `config/policy_change.rs` 的 2PC 意图在 PG 模式下直接随同一 PG 事务更新 `plugin_journal_state` 与 `plugin_desired_packages`，消除本地 `profile.patch.policy-change` 文件在 `emptyDir` 丢失导致的策略永久悬挂风险。
 
-### 5.4 S3 制品垃圾回收（GC）与强引用完整性闭环（禁止仅靠时间窗口假定）
+### 5.4 S3 制品垃圾回收（GC）、墓碑/代次围栏与强引用完整性闭环
 
-备份恢复与回滚的完整性**严禁仅依赖「24h 延迟删除时间窗口」这一概率性假定**，必须以**数据库级强引用闭环为第一铁律**、以延迟窗口为第二道纵深防御：
+备份恢复、回滚与并发写入重用的持久性**严禁依赖「24h 延迟删除时间窗口」或「先删 PG 行再删 S3」的竞态假设**，必须同时满足三项硬不变量：
 
-1. **数据库级强引用保护集合（硬约束）**：
-   - `plugin_desired_packages.current_archive_sha256` 与 `previous_archive_sha256` 通过 `FOREIGN KEY ... ON DELETE RESTRICT` 钉死在 `plugin_artifacts`，任何仍在役或可回滚的双槽制品在数据库层即不可删除；
-   - `plugin_artifact_pins` 显式钉住进行中的 `AgiStackBackup`（`pin_kind = 'backup_snapshot'`）或显式回滚保留基线（`pin_kind = 'rollback_hold'`）；只要存在任何未过期 `backup_snapshot` 屏障行，GC 立即跳过该项目全部 S3 对象删除；
-   - 任何被活跃 `plugin_tasks (pending/running)`、活跃 `plugin_replica_state (未过期心跳)`、保留 `session_document_bindings (artifact IS NOT NULL)`、未 retired 的 `plugin_journal_state (:policy:)` 或未过期 `client_ui_leases` 引用的制品，严禁进入 GC 删除集合。
-2. **两阶段删除顺序 + 纵深保留窗口**：
-   - 仅当制品满足「**零强引用**」且「**无活跃备份屏障**」时，才写入 `gc_after_ms = now + retention_grace_ms`（默认 24h 作为额外容错缓冲）；
-   - 到期后由抢占周期清理租约的单副本在 PG 事务中用 `SELECT ... FOR UPDATE` 再次复核全部强引用集合与 `plugin_artifact_pins` 为空 -> 先标记/删除 `plugin_artifacts` 行（若因竞态新增了外键引用，PG 直接 `RESTRICT` 拒绝！）-> 事务提交确认无引用后再删除 S3 对象，杜绝「先删 S3 导致 PG 悬空指针」的竞态！
+1. **作用域对齐不变量（消除跨项目误删）**：
+   - S3 对象键固定为 `[<key_prefix>/]plugins/v1/projects/<project_id>/artifacts/<archive_sha256>.g<storage_generation>.agipkg`，与 `plugin_artifacts(project_id, archive_sha256)` 引用计数归属 1:1 对齐；项目 A 的任何 GC 与 `delete_unreferenced` 均无法触达项目 B 的前缀。
+2. **数据库级活跃态复合外键与软引用保护集合（硬约束）**：
+   - `plugin_desired_packages.{current,previous}_archive_sha256` 与非空 `plugin_artifact_pins.archive_sha256` 通过复合外键 `(project_id, ..., required_gc_state='active') REFERENCES plugin_artifacts(project_id, archive_sha256, gc_state) ON DELETE RESTRICT ON UPDATE RESTRICT` 钉死；PostgreSQL 在 MVCC 事务层同时保证：(a) 只要存在任一引用行，GC 无法将 `gc_state` 从 `'active'` 改为 `'deleting'`；(b) 一旦 GC 将 `gc_state` 置为 `'deleting'`，任何并发事务均无法插入指向该行的引用；
+   - `plugin_artifact_pins (pin_kind = 'backup_snapshot')` 存在期间，**同时冻结** `'active' -> 'deleting'` 状态转换与 `plugin_s3_gc_queue` 的物理 S3 删除；
+   - 任何被活跃 `plugin_tasks (pending/running)`、活跃 `plugin_replica_state (未过期心跳)`、保留 `session_document_bindings (artifact IS NOT NULL)`、未 retired 的 `plugin_journal_state (:policy:)` 或未过期 `client_ui_leases` 引用的制品，严禁进入 `'deleting'`。
+3. **发布者预占 + 三阶段墓碑/代次围栏（彻底消除 GC 与并发重用竞态）**：
+   - **发布者写入/重用协议（强前置围栏）**：
+     1. **PG 预占代次（TX0）**：在信任 S3 任何已有对象之前，发布者在 PG 锁定 `(project_id, archive_sha256)`：
+        - 行不存在 -> 插入 `(gc_state = 'staging', storage_generation = 1, s3_object_key = '...g1...')`；
+        - 行已为 `'active'` -> 保持当前代次 `G` 并清空 `gc_after_ms = NULL`（无需重传 S3）；
+        - 行已为 `'staging'` -> 加入同一代次 `G`；
+        - 行处于 **`'deleting'` 或 `'deleted'`** -> **严禁复用旧 S3 对象（禁止接受旧代次 `412 Identical`）**；在同一事务确保旧键 `.g<G>` 已在 `plugin_s3_gc_queue` 中，然后将该行原子推进至 `(gc_state = 'staging', storage_generation = G + 1, s3_object_key = '...g<G+1>...', gc_deleting_since_ms = NULL, gc_after_ms = NULL)`；
+     2. **强制物理上传新代次**：对处于 `'staging'` 的目标代次 `G_target`，发布者必须调用 `S3PluginArtifactStore::put_once_expected(archive_sha256, G_target, bytes)`（`If-None-Match: "*"`）将字节物理写入 `.g<G_target>.agipkg`（同代次并发 `staging` 触发 `412` 时须经逐字节与 SHA-256 校验通过）；
+     3. **原子提交（Commit TX）**：在同一 PG 事务内执行 `UPDATE plugin_artifacts SET gc_state = 'active', gc_after_ms = NULL WHERE project_id = $1 AND archive_sha256 = $2 AND storage_generation = $G_target AND gc_state IN ('staging', 'active')`（若受并发抢占导致影响行数为 0 则事务中止并回到步骤 1 分配新代次重传），紧接着写入 `plugin_desired_packages` 活跃态复合外键并递增 `desired_revision`。
+   - **GC 三阶段回收协议（物理删除完成前不撤销墓碑，延迟删除永不伤及新代次）**：
+     1. **Stage 1（置墓碑并入出箱，TX1）**：确认项目无活跃 `backup_snapshot` 屏障、制品无软引用且超过宽限期（`'active'` 无引用满 `retention_grace_ms` 默认 24h，或崩溃遗留 `'staging'` 超 `1h` 且无活跃任务）后，在 PG 单事务内将行原子更新为 `gc_state = 'deleting', gc_deleting_since_ms = now`（受复合外键 `ON UPDATE RESTRICT` 保护），并向 `plugin_s3_gc_queue` 插入 `(project_id, archive_sha256, old_gen, old_s3_object_key)`；
+     2. **Stage 2（物理删除旧代次 S3 对象）**：GC 消费 `plugin_s3_gc_queue`（先再次确认无活跃 `backup_snapshot` 屏障），调用 `S3PluginArtifactStore::delete_unreferenced(archive_sha256, old_gen)` 仅删除 `.g<old_gen>.agipkg`；即使该请求在网络中滞留数分钟后才到达 S3，任何新重传数据都位于 `.g<old_gen+1>.agipkg`，绝不会被误删；
+     3. **Stage 3（清理出箱并落定 `'deleted'`，TX2）**：仅在 S3 确认 `old_s3_object_key` 物理删除成功后，删除 `plugin_s3_gc_queue` 对应记录，并将仍停留在 `(gc_state = 'deleting', storage_generation = old_gen)` 的 `plugin_artifacts` 行更新为 `gc_state = 'deleted'`（保留单调 `storage_generation` 水位线防止回退重用旧代次）。
 
 ---
 
@@ -511,12 +529,12 @@ interface PluginClusterSyncDto {
 ### 8.2 与 `AgiStackBackup` / `AgiStackRestore` 的强引用闭环协同
 
 1. **备份期引用钉住与完整性校验（不单靠 24h 时间窗口假定）**：
-   - `backup-exec` 开始前在 PG 写入一条 `plugin_artifact_pins (pin_kind = 'backup_snapshot', holder_id = backup_id, archive_sha256 = NULL)` 屏障行（冻结该项目下的插件 S3 GC），完成后在 `finally` 路径清理该屏障行；
-   - `backup-exec` 先执行 `pg_dump`（此时快照中所有 `plugin_desired_packages.{current,previous}_archive_sha256` 均受 `ON DELETE RESTRICT` 外键保护指向 `plugin_artifacts`），再递归复制 `spec.storage.s3.keyPrefix` 下所有 S3 对象；
-   - **发布 `manifest.json` 前的强闭环门禁**：`backup-exec` 核对当前备份时刻 PG 中 `plugin_artifacts`（被 `plugin_desired_packages` 或活跃 `plugin_artifact_pins` 引用的集合）对应的每一个 `s3_object_key` 均已出现在本次 `s3_objects` 校验清单且 SHA-256 与 `archive_sha256` 一致；若缺失任一引用对象，**备份直接失败并拒绝发布残缺的 `manifest.json`**（同时不触发旧可用备份的保留期清理）。
+   - `backup-exec` 开始前在 PG 写入一条 `plugin_artifact_pins (pin_kind = 'backup_snapshot', holder_id = backup_id, archive_sha256 = NULL)` 屏障行（同时冻结该项目下 `'active' -> 'deleting'` 转换及 `plugin_s3_gc_queue` 物理 S3 删除），完成后在 `finally` 路径清理该屏障行；
+   - `backup-exec` 先执行 `pg_dump`（此时快照中所有 `plugin_desired_packages.{current,previous}_archive_sha256` 均受活跃态复合外键保护指向 `gc_state = 'active'` 的 `plugin_artifacts` 及对应精确 `.g<storage_generation>` 键），再递归复制 `spec.storage.s3.keyPrefix` 下所有 S3 对象；
+   - **发布 `manifest.json` 前的强闭环门禁**：`backup-exec` 核对当前备份时刻 PG 中 `plugin_artifacts`（被 `plugin_desired_packages` 或活跃 `plugin_artifact_pins` 引用的集合）对应的每一个 `s3_object_key`（含精确 `project_id` 与 `.g<storage_generation>`）均已出现在本次 `s3_objects` 校验清单且 SHA-256 与 `archive_sha256` 一致；若缺失任一引用对象，**备份直接失败并拒绝发布残缺的 `manifest.json`**（同时不触发旧可用备份的保留期清理）。
 2. **静默恢复（`AgiStackRestore`）**：
    - 恢复前 `--validate-only` 校验 `manifest.json` 全部 S3 对象 SHA-256 与 `vaultKeyFingerprint`；
-   - 静默集群至 `replicas: 0` -> 恢复 PG -> 恢复 S3（包含 `<keyPrefix>/plugins/v1/artifacts/*.agipkg`）-> 运行 `agistack-host migrate` -> **执行恢复后状态清洗**：删除陈旧的 `plugin_replica_state` 心跳行、清理遗留 `backup_snapshot` 屏障行，并将恢复时刻仍处于 `running` 的未完成 `plugin_tasks` 标记为中断 `failed`（防止幽灵副本或僵尸任务误导 UI）；
+   - 静默集群至 `replicas: 0` -> 恢复 PG（含 `storage_generation`、`gc_state`、`s3_object_key` 与 `plugin_s3_gc_queue`）-> 恢复 S3（包含 `<keyPrefix>/plugins/v1/projects/<project_id>/artifacts/*.g*.agipkg`）-> 运行 `agistack-host migrate` -> **执行恢复后状态清洗**：删除陈旧的 `plugin_replica_state` 心跳行、清理遗留 `backup_snapshot` 屏障行，并将恢复时刻仍处于 `running` 的未完成 `plugin_tasks` 标记为中断 `failed`（防止幽灵副本或僵尸任务误导 UI）；
    - 拉起 Host Pod 后，新 Pod 在 `/ready == 200` 之前按恢复后的 PG `desired_revision` 验证并加载所有启用插件及 `previous` 回滚引用校验，若 S3 缺少期望制品则严格 Fail-Closed 拒绝就绪；
    - `purgeS3PrefixBeforeRestore` 与 `vaultKeyFingerprint` 既有安全门禁 100% 保持不变。
 
@@ -582,18 +600,18 @@ flowchart LR
 每个阶段拆分为独立可审阅、可单独通过 CI、可安全撤回的最小 PR：
 
 ### Phase 1A: S3 不可变插件制品适配与重试加固（零 PG 迁移冲突，可立即独立交付）
-- **目标**：建立 S3 不可变签名 `.agipkg` 读写适配器（`[<key_prefix>/]plugins/v1/artifacts/<archive_sha256>.agipkg`）与有界重试配置，零改动运行路径、零占用 PG 迁移编号。
+- **目标**：建立按项目与代次隔离的 S3 不可变签名 `.agipkg` 读写适配器（`[<key_prefix>/]plugins/v1/projects/<project_id>/artifacts/<archive_sha256>.g<storage_generation>.agipkg`）与有界重试配置，零改动运行路径、零占用 PG 迁移编号。
 - **文件范围**：
   - `crates/storage-s3/src/config.rs`（增加可配置有界重试 `max_retry_attempts` 默认 `3` 与单次尝试超时 `operation_attempt_timeout_ms`）
-  - `crates/storage-s3/src/plugin_artifact_store.rs`（新建：`S3PluginArtifactStore`、`PutPluginArtifact`、`If-None-Match: "*"`、64 MiB 上限、写后 412 字节+SHA-256 读回核验、读回 SHA-256 校验、前缀安全删除）
+  - `crates/storage-s3/src/plugin_artifact_store.rs`（新建：`S3PluginArtifactStore`、`PluginArtifactKey`、`PutPluginArtifact`、绑定校验后的 `project_id` 与 `storage_generation >= 1`、`If-None-Match: "*"`、64 MiB 上限、写后 412 字节+SHA-256 读回核验、读回 SHA-256 校验、项目与代次隔离列出及删除）
   - `crates/storage-s3/src/lib.rs`（导出模块与类型）
-  - `crates/storage-s3/tests/plugin_artifact_wire.rs`（新建：离线 loopback HTTP 抓包验证 `If-None-Match: *`、412 幂等/冲突拦截、409 不覆盖、500 重试与错误映射、SHA-256 篡改读回拦截）
+  - `crates/storage-s3/tests/plugin_artifact_wire.rs`（新建：离线 loopback HTTP 抓包验证项目/代次键隔离、`If-None-Match: *`、412 幂等/冲突拦截、409 不覆盖、500/503 重试与错误映射、SHA-256 篡改读回拦截）
 - **前置依赖**：无（与 `#253`/`#254`/`#256` 及 SaaS Admin Portal PG 迁移零文件冲突）。
 - **CI 与验收**：`cargo test -p agistack-storage-s3`、`cargo clippy -p agistack-storage-s3 --all-targets -- -D warnings`、`cargo fmt --check`。
 - **风险与可撤回策略**：纯增量新模块 + 标准重试配置，无线上行为切换；单 PR 直接 revert。
 
 ### Phase 1B: PostgreSQL 权威注册表迁移与持久层（待协调确认迁移槽位归属）
-- **目标**：建立 PG 权威 Schema（含 `ON DELETE RESTRICT` 外键与 `plugin_artifact_pins` 强引用钉住表）、`PgPluginRegistryStore`、`PgPluginSyncBroker`（`LISTEN`/`NOTIFY`）以及 `verify_migrations_present` 最低迁移版本检查，零改变现有运行路径。
+- **目标**：建立 PG 权威 Schema（含活跃态复合外键 `ON DELETE RESTRICT ON UPDATE RESTRICT`、`gc_state`/`storage_generation` 墓碑代次围栏、`plugin_s3_gc_queue` 出箱与 `plugin_artifact_pins` 强引用钉住表）、`PgPluginRegistryStore`、`PgPluginSyncBroker`（`LISTEN`/`NOTIFY`）以及 `verify_migrations_present` 最低迁移版本检查，零改变现有运行路径。
 - **文件范围**：
   - `crates/storage-pg/migrations/<allocated_num>_cloud_plugin_registry.sql`（新建，`<allocated_num>` 暂定预留建议 `0016`，严禁占用 SaaS 已占的 `0014`/`0015`）
   - `crates/storage-pg/src/plugin_registry/`（新建：head/desired/artifacts/pins/tasks/replicas/logs/sync_broker）
