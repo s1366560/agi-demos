@@ -179,10 +179,11 @@ pub fn parse_market_index_any(
     if schema_ver == Some(2) {
         parse_market_index_v2(payload, index_id, base_url)
     } else {
-        let host_releases = payload
-            .get("host_releases")
-            .and_then(|v| serde_json::from_value::<Vec<HostReleaseBaseline>>(v.clone()).ok())
-            .unwrap_or_default();
+        let host_releases = match payload.get("host_releases") {
+            Some(raw) => serde_json::from_value::<Vec<HostReleaseBaseline>>(raw.clone())
+                .map_err(|e| format!("$.host_releases: invalid host baseline array: {e}"))?,
+            None => Vec::new(),
+        };
         let items = parse_dsh_v1_index(payload, index_id, base_url)?;
         Ok((items, host_releases))
     }

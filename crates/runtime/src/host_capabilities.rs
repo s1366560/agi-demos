@@ -177,6 +177,8 @@ pub struct ServiceContractSummary {
     pub contract_version: String,
     pub fingerprint: String,
     pub parallel: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legacy_versions: Vec<String>,
 }
 
 /// Full runtime service contract revision bound to an authorization template.
@@ -230,6 +232,7 @@ impl ServiceContractSpec {
             contract_version: self.contract_version.clone(),
             fingerprint: self.fingerprint.clone(),
             parallel: self.parallel,
+            legacy_versions: self.legacy_versions.clone(),
         }
     }
 }
