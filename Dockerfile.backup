@@ -20,6 +20,7 @@ RUN cargo build --locked --release -p agistack-operator
 FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates postgresql-client \
     && rm -rf /var/lib/apt/lists/* \
+    && pg_dump --version && pg_restore --version && psql --version \
     && useradd -m -u 10001 agistack
 WORKDIR /srv/agistack
 COPY --from=rust-builder /app/target/release/agistack-operator /usr/local/bin/agistack-operator
