@@ -62,6 +62,22 @@ function replacePackageJsonVersion(content, nextVersion, relPath) {
 function updateCargoLockVersions(content, updatesByPkgName) {
   if (updatesByPkgName.size === 0) return content;
   const parts = content.split(/(?=^\[\[package\]\]\s*$)/m);
+  const effectiveUpdates = new Map();
+  for (const [pkgName, info] of updatesByPkgName.entries()) {
+    effectiveUpdates.set(pkgName, {
+      toVersion: info.toVersion,
+      oldVersions: new Set(info.fromVersion ? [info.fromVersion] : []),
+    });
+  }
+  for (const block of parts) {
+    if (!block.startsWith('[[package]]')) continue;
+    const nameMatch = /^name\s*=\s*"([^"]+)"/m.exec(block);
+    if (!nameMatch || /^source\s*=/m.test(block)) continue;
+    const entry = effectiveUpdates.get(nameMatch[1]);
+    if (!entry) continue;
+    const verMatch = /^version\s*=\s*"([^"]+)"/m.exec(block);
+    if (verMatch) entry.oldVersions.add(verMatch[1]);
+  }
   const nextParts = parts.map((block) => {
     if (!block.startsWith('[[package]]')) return block;
     const nameMatch = /^name\s*=\s*"([^"]+)"/m.exec(block);
@@ -69,15 +85,17 @@ function updateCargoLockVersions(content, updatesByPkgName) {
     const pkgName = nameMatch[1];
     const hasSource = /^source\s*=/m.test(block);
     let out = block;
-    if (!hasSource && updatesByPkgName.has(pkgName)) {
-      const { toVersion } = updatesByPkgName.get(pkgName);
+    if (!hasSource && effectiveUpdates.has(pkgName)) {
+      const { toVersion } = effectiveUpdates.get(pkgName);
       out = out.replace(/^version\s*=\s*"[^"]*"/m, `version = "${toVersion}"`);
     }
-    for (const [depPkg, { fromVersion, toVersion }] of updatesByPkgName.entries()) {
-      if (fromVersion && fromVersion !== toVersion) {
-        const escaped = depPkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const re = new RegExp(`"${escaped}\\s+${fromVersion.replace(/\./g, '\\.')}"`, 'g');
-        out = out.replace(re, `"${depPkg} ${toVersion}"`);
+    for (const [depPkg, { oldVersions, toVersion }] of effectiveUpdates.entries()) {
+      for (const oldVer of oldVersions) {
+        if (oldVer && oldVer !== toVersion) {
+          const escaped = depPkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const re = new RegExp(`"${escaped}\\s+${oldVer.replace(/\./g, '\\.')}"`, 'g');
+          out = out.replace(re, `"${depPkg} ${toVersion}"`);
+        }
       }
     }
     return out;
@@ -132,11 +150,12 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
   };
 
   for (const item of plan.items) {
-    if (item.action !== 'publish') continue;
+    if (item.action !== 'publish' && item.action !== 'reuse') continue;
     const plugin = activeInventory.byId.get(item.plugin_id);
     if (!plugin) throw new Error(`Plan references unknown workspace plugin '${item.plugin_id}'`);
 
     if (plugin.origin === 'curated') {
+      if (item.action !== 'publish') continue;
       const catalogRel = 'crates/plugins/src/builtin_catalog.rs';
       const updated = updateCuratedCatalogVersion(readCurrent(catalogRel), plugin.id, item.to_version, catalogRel);
       writes.set(catalogRel, updated);
@@ -144,11 +163,19 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
     }
 
     const manifestRel = `${plugin.dir}/agistack-plugin.toml`;
-    writes.set(manifestRel, replaceTopLevelTomlVersion(readCurrent(manifestRel), item.to_version, manifestRel));
+    const prevManifest = readCurrent(manifestRel);
+    const nextManifest = replaceTopLevelTomlVersion(prevManifest, item.to_version, manifestRel);
+    if (item.action === 'publish' || nextManifest !== prevManifest) {
+      writes.set(manifestRel, nextManifest);
+    }
 
     const backendCargoRel = `${plugin.dir}/backend/Cargo.toml`;
     if (existsSync(path.join(repoRoot, backendCargoRel))) {
-      writes.set(backendCargoRel, replaceCargoPackageVersion(readCurrent(backendCargoRel), item.to_version, backendCargoRel));
+      const prevCargo = readCurrent(backendCargoRel);
+      const nextCargo = replaceCargoPackageVersion(prevCargo, item.to_version, backendCargoRel);
+      if (item.action === 'publish' || nextCargo !== prevCargo) {
+        writes.set(backendCargoRel, nextCargo);
+      }
       if (plugin.backendPackageName) {
         cargoLockUpdates.set(plugin.backendPackageName, {
           fromVersion: plugin.backendVersion ?? plugin.version,
@@ -159,7 +186,11 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
 
     const uiPkgRel = `${plugin.dir}/ui/package.json`;
     if (existsSync(path.join(repoRoot, uiPkgRel))) {
-      writes.set(uiPkgRel, replacePackageJsonVersion(readCurrent(uiPkgRel), item.to_version, uiPkgRel));
+      const prevUi = readCurrent(uiPkgRel);
+      const nextUi = replacePackageJsonVersion(prevUi, item.to_version, uiPkgRel);
+      if (item.action === 'publish' || nextUi !== prevUi) {
+        writes.set(uiPkgRel, nextUi);
+      }
     }
   }
 

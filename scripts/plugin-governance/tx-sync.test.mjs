@@ -365,3 +365,50 @@ test('verifyReleasePlan validates reused plugin against selected reusable track 
   assert.equal(verified.valid, true, `Expected VALID, got: ${JSON.stringify(verified.issues)}`);
   assert.equal(verified.status, 'VALID');
 });
+
+test('applyReleasePlanTransaction synchronizes version-only drifted reused official plugins back to planned to_version', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6' });
+  const baseline = fx.buildBaseline();
+
+  // Manual version-only edit on unchanged agistack.agent-runtime (0.3.13 -> 0.3.14) across all version files
+  for (const rel of [
+    'plugins/agistack.agent-runtime/agistack-plugin.toml',
+    'plugins/agistack.agent-runtime/backend/Cargo.toml',
+    'plugins/agistack.agent-runtime/ui/package.json',
+    'Cargo.lock',
+  ]) {
+    const raw = readFileSync(path.join(fx.root, rel), 'utf8');
+    fx.write(rel, raw.replaceAll('0.3.13', '0.3.14'));
+  }
+
+  // Real change + patch changeset on agistack.bot
+  fx.write('plugins/agistack.bot/backend/src/lib.rs', 'pub fn run_bot() -> u32 { 77 }\n');
+  fx.writeChangeset('bot-patch.json', {
+    schema_version: 1,
+    id: 'bot-patch',
+    summary: 'Bot patch alongside manual version-only edit on agent-runtime',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'patch' }],
+  });
+
+  const { inventory, plan } = planWorkspace(fx.root, baseline);
+  assert.equal(plan.status, 'READY');
+  const agentItem = plan.items.find((i) => i.plugin_id === 'agistack.agent-runtime');
+  assert.equal(agentItem.action, 'reuse');
+  assert.equal(agentItem.to_version, '0.3.13');
+
+  const applied = applyReleasePlanTransaction({ repoRoot: fx.root, plan, inventory });
+  assert.equal(applied.dry_run, false);
+  assert.ok(applied.planned_writes.includes('plugins/agistack.agent-runtime/agistack-plugin.toml'));
+  assert.ok(applied.planned_writes.includes('plugins/agistack.agent-runtime/backend/Cargo.toml'));
+  assert.ok(applied.planned_writes.includes('plugins/agistack.agent-runtime/ui/package.json'));
+  assert.ok(applied.planned_writes.includes('Cargo.lock'));
+
+  const invAfter = loadWorkspaceInventory(fx.root);
+  assert.equal(invAfter.byId.get('agistack.agent-runtime').version, '0.3.13');
+  assert.equal(invAfter.byId.get('agistack.agent-runtime').backendVersion, '0.3.13');
+  assert.equal(invAfter.byId.get('agistack.agent-runtime').uiVersion, '0.3.13');
+
+  const verified = verifyReleasePlan({ repoRoot: fx.root, liveBaseline: baseline });
+  assert.equal(verified.valid, true, `Expected VALID after synchronizing reused official plugin, got: ${JSON.stringify(verified.issues)}`);
+  assert.equal(verified.status, 'VALID');
+});
