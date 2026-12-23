@@ -425,3 +425,66 @@ fn prerelease_only_and_prerelease_installed_packages_resolve_numeric_updates_whi
         Some("0.2.0-rc.2")
     );
 }
+
+#[test]
+fn verified_baseline_restrictions_apply_only_to_matching_profile_or_profile_independent_baselines()
+{
+    let desktop_020_baseline = HostReleaseBaseline {
+        id: "desktop-0.2.0".into(),
+        host_version: "0.2.0".into(),
+        client_version: "0.2.0".into(),
+        host_api: "0.2.0".into(),
+        max_schema_version: "2.1".into(),
+        channel: "stable".into(),
+        capabilities: vec!["execution:process".into()],
+        service_contracts: BTreeMap::from([("bot".into(), vec!["2.0.0".into()])]),
+    };
+    let bot_037 = version_entry(
+        "0.3.7",
+        MarketVersionContracts {
+            schema_version: Some("2.1".into()),
+            host_api: Some("^0.2.0".into()),
+            service_contracts: BTreeMap::from([("bot".into(), "^2.0.0".into())]),
+            verified_baselines: vec!["desktop-0.2.0".into()],
+            ..Default::default()
+        },
+    );
+    let item = empty_summary("agistack.bot", "0.3.7", vec![bot_037]);
+
+    // A cloud host at 0.2.0 supporting bot@2.0.0 must NOT be blocked by a
+    // desktop-only baseline (`desktop-0.2.0`).
+    let cloud_020 = HostCapabilitiesSnapshot::new(
+        "0.2.0",
+        "0.2.0",
+        "cloud",
+        "linux-x86_64",
+        vec!["execution:process".into()],
+        BTreeMap::from([(
+            "bot".into(),
+            vec![
+                ServiceContractSpec::from_manifest("bot", "2.0.0", bot_manifest("0.3.7", false))
+                    .summary(),
+            ],
+        )]),
+    );
+    let (res_cloud, _) = resolve_market_item(
+        &item,
+        &cloud_020,
+        std::slice::from_ref(&desktop_020_baseline),
+        "stable",
+    );
+    assert_eq!(res_cloud.status, MarketResolutionStatus::Installable);
+
+    // An explicitly profile-independent baseline (`host-0.2.0`) still applies
+    // fail-closed across profiles when omitted from `verified_baselines`.
+    let generic_020_baseline = HostReleaseBaseline {
+        id: "host-0.2.0".into(),
+        ..desktop_020_baseline
+    };
+    let (res_generic_unverified, _) =
+        resolve_market_item(&item, &cloud_020, &[generic_020_baseline], "stable");
+    assert_eq!(
+        res_generic_unverified.status,
+        MarketResolutionStatus::UnsupportedOrUnknown
+    );
+}

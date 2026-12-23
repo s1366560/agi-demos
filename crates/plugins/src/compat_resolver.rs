@@ -590,21 +590,22 @@ fn evaluate_version_entry(
 
     // 3. Fail-closed verified baseline check: if the signed compatibility
     // matrix explicitly enumerates `verified_baselines` and the running host
-    // corresponds to a known baseline NOT in that verified set (for example,
-    // Desktop 0.2.0 must never falsely claim unverified Bot 0.3.7 compatible),
-    // classify as UnsupportedOrUnknown rather than inferring compatibility.
+    // corresponds to a known profile-qualified (or explicitly profile-independent)
+    // baseline NOT in that verified set, classify as UnsupportedOrUnknown rather
+    // than inferring compatibility.
     if !contracts.verified_baselines.is_empty() {
         let current_baseline_id = format!("{}-{}", host.profile, host.host_version);
-        let host_is_known_baseline = host_releases.iter().any(|b| {
-            b.id == current_baseline_id
-                || b.host_version == host.host_version
-                || b.client_version == host.host_version
-        });
-        let explicitly_verified = contracts.verified_baselines.iter().any(|vb| {
-            vb == &current_baseline_id
-                || vb == &format!("host-{}", host.host_version)
-                || vb == &host.host_version
-        });
+        let generic_host_id = format!("host-{}", host.host_version);
+        let matches_current_host_baseline = |id: &str| {
+            id == current_baseline_id || id == generic_host_id || id == host.host_version
+        };
+        let host_is_known_baseline = host_releases
+            .iter()
+            .any(|b| matches_current_host_baseline(&b.id));
+        let explicitly_verified = contracts
+            .verified_baselines
+            .iter()
+            .any(|vb| matches_current_host_baseline(vb));
         if host_is_known_baseline && !explicitly_verified {
             return ResolvedVersionCompatibility {
                 state: VersionVisibilityState::UnsupportedOrUnknown,
