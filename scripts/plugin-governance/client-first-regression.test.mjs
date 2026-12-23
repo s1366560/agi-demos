@@ -12,13 +12,13 @@ import {
   extractRawPublicKeyFromPkcs8,
   signPayloadEd25519,
 } from '../desktop-update-manifest.mjs';
-import { buildSnapshotBaseline } from './baseline.mjs';
+import { buildSnapshotBaseline, loadBaseline } from './baseline.mjs';
 import { detectChanges } from './change-detector.mjs';
 import { loadChangesets } from './changesets.mjs';
 import { DESKTOP_REQUIRED_PLATFORMS } from './client-readiness.mjs';
 import { auditPluginContractChange } from './contract-audit.mjs';
 import { resolvePluginGraph } from './dependency-graph.mjs';
-import { createSyntheticWorkspace } from './fixtures.mjs';
+import { createSyntheticWorkspace, TRUSTED_KEY_ID } from './fixtures.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
 import { createMockMarketAdapter } from './mock-market.mjs';
 import { verifyReleasePlan } from './plan-validator.mjs';
@@ -513,4 +513,64 @@ test('C6/C7 regression: shared multi-plugin changesets defer atomically and defe
   const driftVerified = verifyReleasePlan({ repoRoot: driftWs.root, liveBaseline: driftBaseline });
   assert.equal(driftVerified.valid, true, JSON.stringify(driftVerified.issues));
   assert.equal(loadWorkspaceInventory(driftWs.root).byId.get('agistack.bot').version, '0.3.6');
+
+  // Generated DSH v1 and v2 index baselines MUST extract compatibility.host_api and
+  // v2 contracts metadata so host_api / schema / fingerprint upgrades trigger Client-First gating.
+  const idxV1Path = path.join(driftWs.root, 'index.v1.json');
+  fs.writeFileSync(idxV1Path, JSON.stringify({
+    version: 1,
+    packages: [{
+      id: 'agistack.bot',
+      engine_range: '^0.2.0',
+      versions: [{
+        version: '0.3.6',
+        compatibility: { host_api: '^0.2.0', platforms: ['*'] },
+        sha256: 'a'.repeat(64),
+        signer_key_id: TRUSTED_KEY_ID,
+        prerelease: false,
+      }],
+    }],
+  }, null, 2));
+  const v1Base = loadBaseline(idxV1Path, { trustedKeyIds: [TRUSTED_KEY_ID] });
+  assert.equal(v1Base.packages['agistack.bot'].host_api, '^0.2.0');
+  const hostUpgradeAudit = auditPluginContractChange({
+    manifest: {
+      id: 'agistack.bot',
+      schema_version: '2.1',
+      compatibility: { host_api: '^0.3.0' },
+      runtime: { kind: 'wasm_module', parallel: true },
+      permissions: { required: [] },
+      routes: [],
+    },
+    baselinePackage: v1Base.packages['agistack.bot'],
+  });
+  assert.equal(hostUpgradeAudit.requiresClientFirst, true);
+
+  const idxV2Path = path.join(driftWs.root, 'index.v2.json');
+  fs.writeFileSync(idxV2Path, JSON.stringify({
+    version: 2,
+    packages: [{
+      id: 'agistack.bot',
+      versions: [{
+        version: '0.3.7',
+        compatibility: { host_api: '^0.2.0', platforms: ['*'] },
+        contracts: {
+          schema_version: '2.1',
+          host_api: '^0.2.0',
+          service_contracts: { bot: '^2.0.0' },
+          service_fingerprints: { bot: `sha256:${'b'.repeat(64)}` },
+          required_capabilities: ['execution:process'],
+        },
+        sha256: 'c'.repeat(64),
+        signer_key_id: TRUSTED_KEY_ID,
+        prerelease: false,
+      }],
+    }],
+  }, null, 2));
+  const v2Base = loadBaseline(idxV2Path, { trustedKeyIds: [TRUSTED_KEY_ID] });
+  assert.equal(v2Base.packages['agistack.bot'].host_api, '^0.2.0');
+  assert.equal(v2Base.packages['agistack.bot'].schema_version, '2.1');
+  assert.deepEqual(v2Base.packages['agistack.bot'].service_contracts, { bot: '^2.0.0' });
+  assert.equal(v2Base.packages['agistack.bot'].contract_fingerprint, `sha256:${'b'.repeat(64)}`);
+  assert.deepEqual(v2Base.packages['agistack.bot'].required_capabilities, ['execution:process']);
 });

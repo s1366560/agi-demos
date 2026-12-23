@@ -55,6 +55,38 @@ function normalizeDshV1Index(doc, trustedKeyIds) {
     const sha = activeEntry?.sha256 ?? null;
     const corrupted = anyCorrupted;
     const trusted = !anyUntrusted;
+    const entryContracts = activeEntry?.contracts && typeof activeEntry.contracts === 'object'
+      ? activeEntry.contracts
+      : null;
+    const entryCompat = activeEntry?.compatibility && typeof activeEntry.compatibility === 'object'
+      ? activeEntry.compatibility
+      : null;
+    const hostApi = [
+      entryContracts?.host_api,
+      entryCompat?.host_api,
+      activeEntry?.host_api,
+      pkg.engine_range,
+    ].find((v) => typeof v === 'string' && v.trim().length > 0) ?? null;
+    const schemaVersion = [
+      entryContracts?.schema_version,
+      activeEntry?.schema_version,
+    ].find((v) => typeof v === 'string' && v.trim().length > 0) ?? null;
+    const serviceContracts = [
+      entryContracts?.service_contracts,
+      entryCompat?.service_contracts,
+      activeEntry?.service_contracts,
+    ].find((v) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0) ?? null;
+    const requiredCapabilities = [
+      entryContracts?.required_capabilities,
+      entryCompat?.required_capabilities,
+      activeEntry?.required_capabilities,
+    ].find((v) => Array.isArray(v) && v.length > 0) ?? null;
+    const serviceFingerprints = entryContracts?.service_fingerprints;
+    const contractFingerprint = typeof activeEntry?.contract_fingerprint === 'string'
+      ? activeEntry.contract_fingerprint
+      : (serviceFingerprints && typeof serviceFingerprints === 'object'
+        ? Object.values(serviceFingerprints).find((v) => typeof v === 'string' && v.startsWith('sha256:')) ?? null
+        : null);
 
     packages[pkg.id] = {
       kind: pkg.id.startsWith('agistack.') ? 'official' : 'curated',
@@ -69,16 +101,11 @@ function normalizeDshV1Index(doc, trustedKeyIds) {
       signer_key_id: signer,
       trusted,
       corrupted,
-      ...(typeof activeEntry?.contract_fingerprint === 'string'
-        ? { contract_fingerprint: activeEntry.contract_fingerprint }
-        : {}),
-      ...(activeEntry?.service_contracts && typeof activeEntry.service_contracts === 'object'
-        ? { service_contracts: activeEntry.service_contracts }
-        : {}),
-      ...(typeof activeEntry?.host_api === 'string' ? { host_api: activeEntry.host_api } : {}),
-      ...(Array.isArray(activeEntry?.required_capabilities)
-        ? { required_capabilities: activeEntry.required_capabilities }
-        : {}),
+      ...(schemaVersion ? { schema_version: schemaVersion } : {}),
+      ...(contractFingerprint ? { contract_fingerprint: contractFingerprint } : {}),
+      ...(serviceContracts ? { service_contracts: serviceContracts } : {}),
+      ...(hostApi ? { host_api: hostApi } : {}),
+      ...(requiredCapabilities ? { required_capabilities: requiredCapabilities } : {}),
     };
   }
 
