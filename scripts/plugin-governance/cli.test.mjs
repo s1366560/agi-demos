@@ -73,6 +73,55 @@ test('loadBaseline normalizes both release-state.json and DSH v1 market index.js
   // Empty trust allowlist MUST fail closed in normalizeDshV1Index as well
   const fromIndexNoTrust = loadBaseline(indexPath, { trustedKeyIds: [] });
   assert.equal(fromIndexNoTrust.packages['agistack.agent-runtime'].trusted, false);
+
+  // Trusted 0.3.13 + untrusted 0.4.0-rc.1 in DSH v1 index MUST NOT produce REUSE_PUBLISHED for 0.4.0-rc.1
+  const mixedIndexPath = path.join(fx.root, 'mixed-index.json');
+  writeFileSync(mixedIndexPath, JSON.stringify({
+    version: 1,
+    title: 'AGI Stack Official Market',
+    packages: [
+      {
+        id: 'agistack.agent-runtime',
+        version: '0.3.13',
+        versions: [
+          { version: '0.4.0-rc.1', prerelease: true, signer_key_id: UNTRUSTED_KEY_ID, sha256: 'a'.repeat(64) },
+          { version: '0.3.13', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'b'.repeat(64) },
+        ],
+      },
+      { id: 'agistack.bot', version: '0.3.6', versions: [{ version: '0.3.6', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'c'.repeat(64) }] },
+      { id: 'agistack.lsp', version: '0.3.6', versions: [{ version: '0.3.6', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'd'.repeat(64) }] },
+      { id: 'agistack-plugin-json-tools', version: '2.0.1', versions: [{ version: '2.0.1', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'e'.repeat(64) }] },
+    ],
+  }, null, 2));
+  assert.throws(
+    () => runCli(['plan', '--root', fx.root, '--baseline', mixedIndexPath, '--format', 'json']),
+    (err) => err.status === 1 && String(err.stdout).includes('BLOCK_SIGNER_MISMATCH'),
+  );
+
+  // When both 0.3.13 and 0.4.0-rc.1 ARE trusted in DSH index, stable reuse selects validated 0.3.13 (not 0.4.0-rc.1)
+  const validDualIndexPath = path.join(fx.root, 'dual-trusted-index.json');
+  writeFileSync(validDualIndexPath, JSON.stringify({
+    version: 1,
+    title: 'AGI Stack Official Market',
+    packages: [
+      {
+        id: 'agistack.agent-runtime',
+        version: '0.3.13',
+        versions: [
+          { version: '0.4.0-rc.1', prerelease: true, signer_key_id: TRUSTED_KEY_ID, sha256: 'a'.repeat(64) },
+          { version: '0.3.13', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'b'.repeat(64) },
+        ],
+      },
+      { id: 'agistack.bot', version: '0.3.6', versions: [{ version: '0.3.6', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'c'.repeat(64) }] },
+      { id: 'agistack.lsp', version: '0.3.6', versions: [{ version: '0.3.6', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'd'.repeat(64) }] },
+      { id: 'agistack-plugin-json-tools', version: '2.0.1', versions: [{ version: '2.0.1', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'e'.repeat(64) }] },
+    ],
+  }, null, 2));
+  const dualPlan = JSON.parse(runCli(['plan', '--root', fx.root, '--baseline', validDualIndexPath, '--format', 'json']));
+  assert.equal(dualPlan.status, 'NO_CHANGES');
+  const reusedAgent = dualPlan.items.find((i) => i.plugin_id === 'agistack.agent-runtime');
+  assert.equal(reusedAgent.verdict, 'REUSE_PUBLISHED');
+  assert.equal(reusedAgent.to_version, '0.3.13');
 });
 
 test('CLI inventory and deps commands work read-only against the real repository with zero secrets', () => {
