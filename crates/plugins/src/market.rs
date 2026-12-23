@@ -254,13 +254,14 @@ impl PluginMarketService {
                 }
                 if let Some(installable) = resolution.latest_installable_version.as_deref() {
                     item.version = installable.to_owned();
-                    if let Some(selected_spec) = item
-                        .versions
-                        .iter()
-                        .find(|v| v.version == installable)
-                        .and_then(|v| v.install_spec.clone())
+                    if let Some(selected) = item.versions.iter().find(|v| v.version == installable)
                     {
-                        item.install_spec = selected_spec;
+                        if let Some(selected_spec) = selected.install_spec.clone() {
+                            item.install_spec = selected_spec;
+                        }
+                        if selected.engine_range.is_some() {
+                            item.engine_range = selected.engine_range.clone();
+                        }
                     }
                     if let Some(inst_ver) = item.installed_version.as_deref() {
                         item.update_available =

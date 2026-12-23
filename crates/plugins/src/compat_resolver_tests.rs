@@ -324,4 +324,41 @@ fn resolver_marks_desktop_only_on_cloud_and_missing_os_arch_mcp_as_unsupported()
         .reason
         .as_deref()
         .is_some_and(|r| r.contains("linux-aarch64")));
+
+    // Parallel MCP with disjoint server target sets must fail closed as UnsupportedOrUnknown.
+    let mut disjoint_mcp = PluginManifestV2::new(
+        "acme.disjoint-mcp",
+        "Disjoint MCP",
+        "1.0.0",
+        PluginRuntimeKind::Mcp,
+    );
+    disjoint_mcp.schema_version = "2.1".into();
+    disjoint_mcp.runtime.parallel = true;
+    disjoint_mcp.runtime.mcp_servers = vec![
+        serde_json::json!({
+            "name": "srv_a",
+            "program_variants": { "linux-x86_64": { "path": "a" } }
+        }),
+        serde_json::json!({
+            "name": "srv_b",
+            "program_variants": { "macos-aarch64": { "path": "b" } }
+        }),
+    ];
+    let disjoint_contracts = crate::compat_resolver::extract_version_contracts_from_manifest(
+        &disjoint_mcp,
+        &agistack_runtime::CompatibilityContracts::default(),
+    );
+    assert!(disjoint_contracts.no_common_program_target);
+    let disjoint_item = empty_summary(
+        "acme.disjoint-mcp",
+        "1.0.0",
+        vec![version_entry("1.0.0", disjoint_contracts)],
+    );
+    let (disjoint_res, disjoint_vers) =
+        resolve_market_item(&disjoint_item, &cloud_arm, &[], "stable");
+    assert_eq!(
+        disjoint_res.status,
+        MarketResolutionStatus::UnsupportedOrUnknown
+    );
+    assert!(disjoint_vers[0].hard_blocked);
 }
