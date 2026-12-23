@@ -5,7 +5,7 @@
 //! and receives ONLY a [`ScopedHostApi`] handle bound to its own `plugin_id`,
 //! `EffectStack`, and Fail-Closed [`PermissionGrantTable`] grants.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -71,6 +71,7 @@ pub struct HostKernel {
     active_model: Arc<Registry<Option<HostModelBinding>>>,
     active_sandbox_provider: Arc<Registry<Option<HostSandboxProviderBinding>>>,
     pub(crate) settings_default_overlays: Arc<RwLock<BTreeMap<String, Value>>>,
+    pub(crate) host_capabilities: Arc<RwLock<BTreeSet<String>>>,
 }
 
 impl std::fmt::Debug for HostKernel {
@@ -116,7 +117,33 @@ impl HostKernel {
             active_model,
             active_sandbox_provider: Default::default(),
             settings_default_overlays: Arc::new(RwLock::new(BTreeMap::new())),
+            host_capabilities: Arc::new(RwLock::new(BTreeSet::from([
+                "execution:process".to_owned()
+            ]))),
         }
+    }
+
+    /// Replace the Host's advertised runtime capabilities (used by
+    /// `preflight_guest_service_with_contracts` and `capabilities_snapshot`).
+    pub fn set_host_capabilities(&self, capabilities: impl IntoIterator<Item = String>) {
+        if let Ok(mut guard) = self.host_capabilities.write() {
+            *guard = capabilities.into_iter().collect();
+        }
+    }
+
+    /// Advertise an additional Host runtime capability.
+    pub fn register_host_capability(&self, capability: impl Into<String>) {
+        if let Ok(mut guard) = self.host_capabilities.write() {
+            guard.insert(capability.into());
+        }
+    }
+
+    /// Return the sorted list of capabilities currently provided by this Host.
+    pub fn host_capabilities(&self) -> Vec<String> {
+        self.host_capabilities
+            .read()
+            .map(|guard| guard.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Overlay non-secret default settings for `plugin_id` (used for host env seeding

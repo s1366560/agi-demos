@@ -339,3 +339,55 @@ actions = ["open_record"]
         assert!(error.contains("schema mismatch"), "{error}");
     }
 }
+
+#[test]
+fn compatibility_contracts_roundtrip_through_pack_sign_and_verify() {
+    let workspace = tempdir().unwrap();
+    let root = workspace.path().join("acme.contracted");
+    init(&root, "declarative").unwrap();
+    let manifest_path = root.join("agistack-plugin.toml");
+    let mut source = fs::read_to_string(&manifest_path).unwrap();
+    source.push_str(
+        r#"
+[compatibility]
+host_api = "^0.2.0"
+platforms = ["*"]
+profiles = ["desktop", "cloud"]
+required_capabilities = ["execution:process"]
+
+[compatibility.service_contracts]
+bot = "^2.1.0"
+"#,
+    );
+    fs::write(&manifest_path, &source).unwrap();
+
+    // Invalid semver range in service_contracts must fail source check.
+    let bad_range = source.replace("bot = \"^2.1.0\"", "bot = \"not-semver\"");
+    fs::write(&manifest_path, bad_range).unwrap();
+    assert!(super::check::source(&root, true, true).is_err());
+
+    // Valid source packs, signs, and round-trips CompatibilityContracts intact.
+    fs::write(&manifest_path, &source).unwrap();
+    let stage = tempdir().unwrap();
+    build(&root, stage.path(), true).unwrap();
+    let package = workspace.path().join("contracted.agipkg");
+    agistack_plugins::agipkg::pack(stage.path(), &package).unwrap();
+    let key = workspace.path().join("publisher.key");
+    agistack_plugins::agipkg::keygen(&key).unwrap();
+    agistack_plugins::agipkg::sign(&package, &key).unwrap();
+
+    let verified = agistack_plugins::agipkg::verify(&fs::read(&package).unwrap(), None).unwrap();
+    assert_eq!(
+        verified
+            .contracts
+            .service_contracts
+            .get("bot")
+            .map(String::as_str),
+        Some("^2.1.0")
+    );
+    assert_eq!(verified.contracts.profiles, vec!["desktop", "cloud"]);
+    assert_eq!(
+        verified.contracts.required_capabilities,
+        vec!["execution:process"]
+    );
+}

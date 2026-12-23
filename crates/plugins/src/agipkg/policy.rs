@@ -44,6 +44,18 @@ fn has_markers(dir: &Path) -> Result<bool, String> {
     Ok(has_metadata(&serde_json::from_slice(&data).map_err(err)?))
 }
 
+fn read_dir_compatibility_contracts(
+    dir: &Path,
+) -> Result<agistack_runtime::CompatibilityContracts, String> {
+    let path = dir.join(MANIFEST);
+    if !path.try_exists().map_err(err)? {
+        return Ok(agistack_runtime::CompatibilityContracts::default());
+    }
+    let data = codec::read_file(&path, crate::archive::MAX_ARCHIVE_FILE_BYTES)?;
+    let doc: Value = serde_json::from_slice(&data).map_err(err)?;
+    agistack_runtime::CompatibilityContracts::from_manifest_value(&doc)
+}
+
 /// These host request handlers were removed. A valid signature or a local risk
 /// override cannot make a required handler available. Optional grants may have
 /// a fallback, and independent implementations may use any package ID.
@@ -116,24 +128,39 @@ impl PluginManager {
         &self,
         dir: &Path,
     ) -> Result<(PluginManifestV2, PackageTrust), String> {
-        let (manifest, trust) = self.read_package_metadata(dir)?;
+        let (manifest, contracts, trust) = self.read_package_metadata_with_contracts(dir)?;
         self.kernel
-            .preflight_guest_service(&manifest)
+            .preflight_guest_service_with_contracts(&manifest, &contracts)
             .map_err(err)?;
         Ok((manifest, trust))
     }
 
-    /// Signed metadata only. Loading or running a package requires read_candidate.
-    pub(crate) fn read_package_metadata(
+    /// Signed metadata plus sidecar compatibility constraints only. Loading or
+    /// running a package requires `read_candidate`.
+    pub(crate) fn read_package_metadata_with_contracts(
         &self,
         dir: &Path,
-    ) -> Result<(PluginManifestV2, PackageTrust), String> {
+    ) -> Result<
+        (
+            PluginManifestV2,
+            agistack_runtime::CompatibilityContracts,
+            PackageTrust,
+        ),
+        String,
+    > {
         let portable = has_markers(dir)?;
-        let (manifest, signer_key_id, trusted) = if portable {
+        let (manifest, contracts, signer_key_id, trusted) = if portable {
             let verified = verified_directory(dir, &self.profile_dir)?;
-            (verified.manifest, verified.signer_key_id, verified.trusted)
+            (
+                verified.manifest,
+                verified.contracts,
+                verified.signer_key_id,
+                verified.trusted,
+            )
         } else {
-            (load_package_manifest(dir)?, None, false)
+            let manifest = load_package_manifest(dir)?;
+            let contracts = read_dir_compatibility_contracts(dir)?;
+            (manifest, contracts, None, false)
         };
         check_host_requirements(&manifest)?;
         crate::manifest::check_package_transport(&manifest)?;
@@ -146,6 +173,7 @@ impl PluginManager {
         }
         Ok((
             manifest,
+            contracts,
             PackageTrust {
                 portable,
                 signer_key_id,

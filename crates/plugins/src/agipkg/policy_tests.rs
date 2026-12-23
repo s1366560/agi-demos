@@ -100,3 +100,52 @@ async fn retired_host_grant_blocks_inspection_install_and_boot_even_for_signed_p
     }
     manager.kernel().dispose().await;
 }
+
+#[tokio::test]
+async fn profile_contract_blocks_desktop_only_signed_package_on_cloud_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let cloud_manager = PluginManager::new(
+        "cloud",
+        root,
+        HostKernel::new("cloud"),
+        Arc::new(WasmtimePtcRuntime::new()),
+    );
+    let stage = root.join("stage");
+    fs::create_dir_all(&stage).unwrap();
+    let mut manifest = PluginManifestV2::new(
+        "example.desktop-only",
+        "Desktop Only",
+        "1.0.0",
+        PluginRuntimeKind::Declarative,
+    );
+    manifest.schema_version = PLUGIN_SCHEMA_VERSION_V2_1.into();
+    let mut doc = serde_json::to_value(&manifest).unwrap();
+    doc["compatibility"]["profiles"] = json!(["desktop"]);
+    fs::write(stage.join(MANIFEST), serde_json::to_vec(&doc).unwrap()).unwrap();
+
+    let archive = root.join("desktop-only.agipkg");
+    pack(&stage, &archive).unwrap();
+    let key = root.join("publisher.key");
+    keygen(&key).unwrap();
+    sign(&archive, &key).unwrap();
+    let trusted = cloud_manager.profile_dir.join("trusted_publishers.json");
+    fs::write(
+        &trusted,
+        json!([fs::read_to_string(key.with_extension("pub"))
+            .unwrap()
+            .trim()])
+        .to_string(),
+    )
+    .unwrap();
+    let verified = verify(&fs::read(&archive).unwrap(), Some(&trusted)).unwrap();
+    assert_eq!(verified.contracts.profiles, vec!["desktop"]);
+
+    let installed = cloud_manager.installed_dir.join(&manifest.id);
+    codec::materialize(&verified.files, &installed).unwrap();
+    let err = cloud_manager
+        .authorize_install(&installed, None, true, true, None)
+        .unwrap_err();
+    assert!(err.contains("host profile 'cloud'"), "{err}");
+    cloud_manager.kernel().dispose().await;
+}

@@ -13,6 +13,9 @@ pub mod context;
 pub mod effect;
 pub mod event_bus;
 pub mod host_api;
+pub mod host_capabilities;
+#[cfg(test)]
+mod host_capabilities_tests;
 pub mod host_ports;
 pub mod journal;
 pub use agistack_plugin_abi::management;
@@ -43,6 +46,10 @@ pub use event_bus::{
     TopicCatalogEntry, TopicKind,
 };
 pub use host_api::{route_handler, HostKernel, PluginFactory, ZeroPrivilegePlugin};
+pub use host_capabilities::{
+    authorization_contract_fingerprint, contract_version_satisfies, CompatibilityContracts,
+    HostCapabilitiesSnapshot, ServiceContractSpec, ServiceContractSummary,
+};
 pub use host_ports::{
     HostModelBinding, HostModelMetadata, HostSandboxProviderBinding, HostSandboxProviderMetadata,
     InMemoryScopedStorage, JsExecOutcome, JsExecQuota, JsExecRequest, JsToolCallOutcome,
