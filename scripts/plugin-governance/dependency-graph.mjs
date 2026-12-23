@@ -448,6 +448,9 @@ function collectOwnPackagedFiles(repoRoot, plugin) {
   if (plugin.kind === 'wasm_module' || plugin.kind === 'wasm_js') {
     walkFiles(repoRoot, `${plugin.dir}/backend`, files, (p) => !isTestOnlyFile(p));
   }
+  if (plugin.kind === 'mcp') {
+    walkFiles(repoRoot, `${plugin.dir}/programs`, files, () => true, ASSET_EXCLUDED_DIRS);
+  }
   if (plugin.hasUi) {
     walkFiles(repoRoot, `${plugin.dir}/ui`, files, (p) => !isTestOnlyFile(p));
   }
@@ -635,7 +638,11 @@ export function affectedPluginsForFiles(graph, changedFiles) {
     for (const node of graph.nodes.values()) {
       if (node.origin === 'official' && matchesPrefixOrFile(file, node.dir)) {
         const sub = file.slice(node.dir.length + 1);
-        if (PACKAGED_ASSET_DIRS.some((d) => matchesPrefixOrFile(sub, d)) && !hasExcludedAssetSegment(sub)) {
+        if (
+          (PACKAGED_ASSET_DIRS.some((d) => matchesPrefixOrFile(sub, d))
+            || (node.kind === 'mcp' && matchesPrefixOrFile(sub, 'programs')))
+          && !hasExcludedAssetSegment(sub)
+        ) {
           add(node.id, `direct:${file}`);
           matchedPackagedAsset = true;
         }
