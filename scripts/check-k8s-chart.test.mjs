@@ -343,4 +343,18 @@ test('surfaces helm lint failures when helm runner returns non-zero', (t) => {
   assert.ok(result.failures.some((f) => f.includes('helm lint --strict failed')));
 });
 
+test('rejects pull-denied minio/mc image in dev-backing-services.yaml', (t) => {
+  const root = cloneChartFixture(t);
+  const devSvcPath = path.join(root, 'deploy/examples/dev-backing-services.yaml');
+  const raw = readFileSync(devSvcPath, 'utf8');
+  const idx = raw.lastIndexOf('image: pgsty/minio:latest');
+  assert.ok(idx > 0, 'expected second pgsty/minio:latest in minio-init Job');
+  writeFileSync(
+    devSvcPath,
+    `${raw.slice(0, idx)}image: minio/mc:RELEASE.2025-04-16T18-13-26Z${raw.slice(idx + 'image: pgsty/minio:latest'.length)}`,
+  );
 
+  const result = checkK8sChart(root, { runHelm: false });
+  assert.equal(result.ok, false);
+  assert.ok(result.failures.some((f) => f.includes('minio/mc')));
+});

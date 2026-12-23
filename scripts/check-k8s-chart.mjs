@@ -561,6 +561,20 @@ function checkExamples(repoRoot, failures) {
         failures.push(`${devSvcRel}: missing expected dev Secret '${secretName}'`);
       }
     }
+    const devActive = stripYamlComments(devRaw);
+    if (/\bimage:\s*['"]?(?:docker\.io\/)?minio\/mc(?::|@|['"]|\s|$)/m.test(devActive)) {
+      failures.push(
+        `${devSvcRel}: must not reference pull-denied 'minio/mc' image; reuse the MinIO server image bundled mc binary`,
+      );
+    }
+    const minioImages = [...devActive.matchAll(/^[ \t]*image:\s*['"]?([^\s'"]+)['"]?/gm)]
+      .map((m) => m[1])
+      .filter((img) => img.includes('minio'));
+    if (minioImages.length < 2 || new Set(minioImages).size !== 1) {
+      failures.push(
+        `${devSvcRel}: expected MinIO Deployment and bucket-init Job to share the same MinIO image (found: ${minioImages.join(', ') || 'none'})`,
+      );
+    }
   }
 }
 
