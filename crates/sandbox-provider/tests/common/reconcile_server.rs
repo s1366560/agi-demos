@@ -31,6 +31,7 @@ pub struct ReconcileWireState {
     pub volumes: HashMap<String, MockVol>,
     pub sandboxes: HashMap<String, MockSbx>,
     pub fail_list_503: bool,
+    pub fail_list_on_call: Option<usize>,
     pub fail_create_503: bool,
     pub fail_health_503: bool,
     pub fail_delete_503: bool,
@@ -135,13 +136,13 @@ async fn h_delete_vol(
 
 async fn h_list_sbx(State(st): State<Arc<Mutex<ReconcileWireState>>>) -> (StatusCode, Json<Value>) {
     let mut g = st.lock().await;
-    if g.fail_list_503 {
+    g.list_calls += 1;
+    if g.fail_list_503 || g.fail_list_on_call == Some(g.list_calls) {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "message": "cubeapi list unavailable" })),
         );
     }
-    g.list_calls += 1;
     if g.list_calls >= 2 {
         if let Some(sbx) = g.delayed_visible_sandbox.take() {
             g.sandboxes.insert(sbx.sandbox_id.clone(), sbx);

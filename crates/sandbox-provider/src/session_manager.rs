@@ -15,10 +15,10 @@ use crate::provider::{
     SandboxProviderError, SandboxProviderRegistry, SandboxProviderResult, SandboxState,
 };
 use crate::provider_workspace::{VolumeMountSpec, WorkspacePersistenceMode};
+use crate::session_durable::PendingDurableCreate;
 use crate::session_fallback::{
     combine_dual_failure_error, is_degradable_error, is_forbidden_fallback_id, FallbackCircuitState,
 };
-use crate::session_lifecycle::PendingDurableCreate;
 
 pub use crate::session_fallback::{
     DegradationCallback, DegradationEvent, SandboxFallbackStatus, SandboxLifecycleMode,
@@ -58,6 +58,7 @@ pub struct SessionSandboxManager {
     pub(crate) leases: RwLock<HashMap<SessionKey, SessionSandboxLease>>,
     pub(crate) session_volume_mounts: RwLock<HashMap<SessionKey, Vec<VolumeMountSpec>>>,
     pub(crate) pending_durable_creates: RwLock<HashMap<SessionKey, PendingDurableCreate>>,
+    pub(crate) writable_volume_owners: RwLock<HashMap<String, SessionKey>>,
     pub(crate) durable_epoch: AtomicI64,
     pub(crate) session_locks: SessionLockMap,
     pub(crate) circuit: RwLock<FallbackCircuitState>,
@@ -79,6 +80,7 @@ impl SessionSandboxManager {
             leases: RwLock::new(HashMap::new()),
             session_volume_mounts: RwLock::new(HashMap::new()),
             pending_durable_creates: RwLock::new(HashMap::new()),
+            writable_volume_owners: RwLock::new(HashMap::new()),
             durable_epoch: AtomicI64::new(1),
             session_locks: Mutex::new(HashMap::new()),
             circuit: RwLock::new(FallbackCircuitState::default()),
@@ -367,16 +369,24 @@ impl SessionSandboxManager {
                 key.0, key.1
             )));
         }
-        if require_durable {
-            self.ensure_no_unresolved_durable_create_locked(key, &mounts)
-                .await?;
-        }
+        let newly_reserved = if require_durable {
+            self.ensure_durable_provisioning_ready_locked(key, &mounts)
+                .await?
+        } else {
+            Vec::new()
+        };
 
         let existing = self.leases.read().ok().and_then(|g| g.get(key).cloned());
         if let Some(ref lease) = existing {
             if lease.provider_id == provider.provider_id() {
                 let live_opt = if require_durable {
-                    provider.get_sandbox(&lease.sandbox_id).await?
+                    match provider.get_sandbox(&lease.sandbox_id).await {
+                        Ok(v) => v,
+                        Err(err) => {
+                            self.rollback_writable_volume_reservations(key, &newly_reserved);
+                            return Err(err);
+                        }
+                    }
                 } else {
                     provider.get_sandbox(&lease.sandbox_id).await.ok().flatten()
                 };
@@ -388,7 +398,13 @@ impl SessionSandboxManager {
                     if lease.state == SandboxState::Paused
                         && provider.capabilities().supports_pause_resume
                     {
-                        let resumed = provider.resume_sandbox(&lease.sandbox_id).await?;
+                        let resumed = match provider.resume_sandbox(&lease.sandbox_id).await {
+                            Ok(r) => r,
+                            Err(err) => {
+                                self.rollback_writable_volume_reservations(key, &newly_reserved);
+                                return Err(err);
+                            }
+                        };
                         let updated = SessionSandboxLease::from(&resumed);
                         if let Ok(mut leases) = self.leases.write() {
                             leases.insert(key.clone(), updated.clone());
@@ -414,8 +430,18 @@ impl SessionSandboxManager {
         // writer is terminated and gone from the provider (fail closed on delete/list error).
         if require_durable {
             if let Some(ref old_lease) = existing {
-                self.terminate_and_verify_durable_lease(key, old_lease)
-                    .await?;
+                let keep_rw: Vec<String> = mounts
+                    .iter()
+                    .filter(|m| !m.read_only)
+                    .map(|m| m.volume_id.clone())
+                    .collect();
+                if let Err(err) = self
+                    .terminate_and_verify_durable_lease(key, old_lease, &keep_rw)
+                    .await
+                {
+                    self.rollback_writable_volume_reservations(key, &newly_reserved);
+                    return Err(err);
+                }
             }
         }
 

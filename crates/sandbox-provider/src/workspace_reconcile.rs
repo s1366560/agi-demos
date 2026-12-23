@@ -60,6 +60,19 @@ pub enum ReconcileClearReason {
     ProviderEnforcedFencing,
 }
 
+/// Retained evidence across retries of [`reconcile_workspace_attachments_stateful`].
+///
+/// If a reconciliation attempt observes the pending create intent, receives a confirmed
+/// `DELETE /sandboxes/{id}`, and then fails transiently on the follow-up `GET /sandboxes`,
+/// retaining this progress allows the next retry (once `GET /sandboxes` succeeds and shows
+/// zero matching attachments) to complete Condition A instead of remaining wedged forever.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconcileProgress {
+    pub observed_pending_intent_deleted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirmed_deleted_sandbox_ids: Vec<String>,
+}
+
 /// Fail-closed reconciliation decision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -204,17 +217,29 @@ pub async fn reconcile_workspace_attachments(
     provider: &dyn CloudSandboxProvider,
     req: &WorkspaceReconcileRequest,
 ) -> SandboxProviderResult<WorkspaceReconcileOutcome> {
+    let mut progress = ReconcileProgress::default();
+    reconcile_workspace_attachments_stateful(provider, req, &mut progress).await
+}
+
+/// Stateful variant of [`reconcile_workspace_attachments`] that updates `progress` immediately
+/// after each confirmed `DELETE /sandboxes/{id}` so transient errors during the follow-up
+/// `GET /sandboxes` verification pass do not lose Condition A terminal-deletion evidence.
+pub async fn reconcile_workspace_attachments_stateful(
+    provider: &dyn CloudSandboxProvider,
+    req: &WorkspaceReconcileRequest,
+    progress: &mut ReconcileProgress,
+) -> SandboxProviderResult<WorkspaceReconcileOutcome> {
     validate_volume_id(&req.volume_id)?;
 
     // Step 1: Query Cube-native `GET /sandboxes` (covers running, paused, and `unknown`).
     let remote = provider.list_remote_sandboxes().await?;
     let mut to_destroy: BTreeSet<String> = BTreeSet::new();
-    let mut observed_pending_intent = false;
+    let mut intent_matched_ids: BTreeSet<String> = BTreeSet::new();
 
     for sbx in &remote {
         if let Some(ref intent) = req.pending_intent {
             if sandbox_matches_pending_intent(sbx, req, intent) {
-                observed_pending_intent = true;
+                intent_matched_ids.insert(sbx.sandbox_id.clone());
             }
         }
         if sandbox_should_terminate(sbx, req) {
@@ -232,15 +257,22 @@ pub async fn reconcile_workspace_attachments(
         }
     }
 
-    // Step 2: Terminate every matched sandbox; propagate any 5xx/Transport error Fail-Closed.
-    let mut destroyed_ids: Vec<String> = Vec::new();
+    // Step 2: Terminate every matched sandbox; record confirmed deletions in `progress` BEFORE
+    // running the follow-up list so a transient Step 3 error preserves Condition A evidence.
+    let mut destroyed_this_pass = false;
     for id in &to_destroy {
         provider.destroy_sandbox(id).await?;
-        destroyed_ids.push(id.clone());
+        destroyed_this_pass = true;
+        if !progress.confirmed_deleted_sandbox_ids.contains(id) {
+            progress.confirmed_deleted_sandbox_ids.push(id.clone());
+        }
+        if intent_matched_ids.contains(id) {
+            progress.observed_pending_intent_deleted = true;
+        }
     }
 
-    // Step 3: Re-verify clean remote state whenever anything was terminated.
-    if !destroyed_ids.is_empty() {
+    // Step 3: Re-verify clean remote state whenever anything was terminated in this pass.
+    if destroyed_this_pass {
         let after = provider.list_remote_sandboxes().await?;
         let remaining: Vec<String> = after
             .iter()
@@ -253,7 +285,7 @@ pub async fn reconcile_workspace_attachments(
                     "{} matching sandbox attachment(s) still visible after DELETE; holding fail-closed",
                     remaining.len()
                 ),
-                destroyed_sandbox_ids: destroyed_ids,
+                destroyed_sandbox_ids: progress.confirmed_deleted_sandbox_ids.clone(),
                 remaining_sandbox_ids: remaining,
             });
         }
@@ -262,21 +294,21 @@ pub async fn reconcile_workspace_attachments(
     // Step 4: Evaluate strict RFC 0002 v1.2 clear conditions (Condition A or Condition B).
     let Some(ref intent) = req.pending_intent else {
         return Ok(WorkspaceReconcileOutcome::Cleared {
-            destroyed_sandbox_ids: destroyed_ids,
+            destroyed_sandbox_ids: progress.confirmed_deleted_sandbox_ids.clone(),
             reason: ReconcileClearReason::NoPendingIntentAndClean,
         });
     };
 
-    if observed_pending_intent {
+    if progress.observed_pending_intent_deleted {
         return Ok(WorkspaceReconcileOutcome::Cleared {
-            destroyed_sandbox_ids: destroyed_ids,
+            destroyed_sandbox_ids: progress.confirmed_deleted_sandbox_ids.clone(),
             reason: ReconcileClearReason::ProviderConfirmedTerminal,
         });
     }
 
     if req.provider_enforced_fencing && intent.lease_epoch < req.current_lease_epoch {
         return Ok(WorkspaceReconcileOutcome::Cleared {
-            destroyed_sandbox_ids: destroyed_ids,
+            destroyed_sandbox_ids: progress.confirmed_deleted_sandbox_ids.clone(),
             reason: ReconcileClearReason::ProviderEnforcedFencing,
         });
     }
@@ -297,7 +329,7 @@ pub async fn reconcile_workspace_attachments(
     };
     Ok(WorkspaceReconcileOutcome::HoldReconciling {
         reason: detail,
-        destroyed_sandbox_ids: destroyed_ids,
+        destroyed_sandbox_ids: progress.confirmed_deleted_sandbox_ids.clone(),
         remaining_sandbox_ids: Vec::new(),
     })
 }
