@@ -1,0 +1,476 @@
+//! Loopback wire-protocol verification suite for RFC 0002 Stage 2:
+//! - WS-V1: Volume CRUD, `volumeMounts`, `409 VolumeInUse`, sandbox destroy & recreate persistence
+//! - WS-V4: Anti-DinD auto-downgrade in Cloud durable mode and `<0.6`/`<0.8`/`<0.9`/JuiceFS fail-closed
+//! - WS-V5: Tenant+project scoped opaque volume IDs, secret redaction, `private_data` & mount path validation
+
+mod common;
+
+use std::sync::Arc;
+
+use agistack_net_guard::{with_global_policy_async, GlobalNetworkPolicyConfig};
+use agistack_runtime::{SandboxExecRequest, SandboxFsOp, SandboxFsRequest};
+use agistack_sandbox_provider::{
+    generate_scoped_volume_id, validate_vm_snapshot_name, validate_volume_id,
+    validate_volume_mount_path, validate_volume_private_data, volume_id_matches_scope,
+    CloudSandboxProvider, CubeSandboxConfig, DockerCloudSandboxConfig, DockerCloudSandboxProvider,
+    MockCloudSandboxProvider, SandboxCreateSpec, SandboxProviderError, SandboxProviderRegistry,
+    SessionSandboxConfig, SessionSandboxManager, VolumeAttachSpec, VolumeContentUrlSpec,
+    VolumeCreateSpec, VolumeMountSpec, WorkspacePersistenceMode,
+};
+use base64::Engine;
+
+use common::{fs_read_req, fs_write_req, make_cube_provider, spawn_cube_wire_server, ApiLevel};
+
+#[tokio::test]
+async fn ws_v1_volume_crud_mount_and_sandbox_recreate_persists_files() {
+    with_global_policy_async(GlobalNetworkPolicyConfig::unrestricted(), || async {
+        let (api_url, port, _state) = spawn_cube_wire_server().await;
+        let provider = make_cube_provider(api_url, port);
+
+        let caps = provider.capabilities();
+        assert!(caps.supports_volumes);
+        assert!(caps.supports_durable_workspace);
+        assert!(caps.supports_volume_v2_private_data);
+        assert!(caps.supports_volume_hot_attach);
+        assert!(!caps.supports_volume_content_read);
+
+        let vol_id = generate_scoped_volume_id("tenant-alpha", "proj-1").unwrap();
+        let created_vol = provider
+            .create_volume(VolumeCreateSpec {
+                name: vol_id.clone(),
+                driver: Some("juicefs".into()),
+                private_data: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(created_vol.volume_id, vol_id);
+        assert!(created_vol.token.is_some());
+        assert!(!format!("{created_vol:?}").contains("vol-secret-tok-"));
+        assert!(!format!("{created_vol}").contains("vol-secret-tok-"));
+
+        assert!(provider.get_volume(&vol_id).await.unwrap().is_some());
+        assert_eq!(provider.list_volumes().await.unwrap().len(), 1);
+
+        // Reject duplicate volume_id or duplicate mount_path before hitting CubeAPI.
+        let dup_vol_err = provider
+            .create_sandbox(SandboxCreateSpec {
+                tenant_id: "tenant-alpha".into(),
+                session_id: "sess-dup".into(),
+                volume_mounts: vec![
+                    VolumeMountSpec {
+                        volume_id: vol_id.clone(),
+                        mount_path: "/workspace".into(),
+                        read_only: false,
+                    },
+                    VolumeMountSpec {
+                        volume_id: vol_id.clone(),
+                        mount_path: "/other".into(),
+                        read_only: true,
+                    },
+                ],
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            dup_vol_err,
+            SandboxProviderError::InvalidConfig(_)
+        ));
+
+        let sbx_a = provider
+            .create_sandbox(SandboxCreateSpec {
+                tenant_id: "tenant-alpha".into(),
+                session_id: "sess-1".into(),
+                volume_mounts: vec![VolumeMountSpec {
+                    volume_id: vol_id.clone(),
+                    mount_path: "/workspace".into(),
+                    read_only: false,
+                }],
+                require_durable_volume: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(sbx_a.volume_mounts.len(), 1);
+        assert_eq!(sbx_a.volume_mounts[0].volume_id, vol_id);
+
+        let payload = base64::engine::general_purpose::STANDARD.encode(b"print('v1-persisted')");
+        provider
+            .fs_op(
+                &sbx_a.sandbox_id,
+                fs_write_req("/workspace/app.py", payload.clone()),
+            )
+            .await
+            .unwrap();
+
+        // Deleting a mounted volume MUST fail with 409 VolumeInUse.
+        let in_use = provider.delete_volume(&vol_id).await.unwrap_err();
+        assert!(matches!(in_use, SandboxProviderError::VolumeInUse(_)));
+
+        // Destroy sbx-A and recreate sbx-B mounting the same volume: file MUST survive.
+        provider.destroy_sandbox(&sbx_a.sandbox_id).await.unwrap();
+        let sbx_b = provider
+            .create_sandbox(SandboxCreateSpec {
+                tenant_id: "tenant-alpha".into(),
+                session_id: "sess-2".into(),
+                volume_mounts: vec![VolumeMountSpec {
+                    volume_id: vol_id.clone(),
+                    mount_path: "/workspace".into(),
+                    read_only: false,
+                }],
+                require_durable_volume: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let read_back = provider
+            .fs_op(&sbx_b.sandbox_id, fs_read_req("/workspace/app.py"))
+            .await
+            .unwrap();
+        assert!(read_back.ok);
+        assert_eq!(read_back.content_base64.as_deref(), Some(payload.as_str()));
+
+        // Destroy sbx-B, then delete volume cleanly; second delete yields VolumeNotFound.
+        provider.destroy_sandbox(&sbx_b.sandbox_id).await.unwrap();
+        provider.delete_volume(&vol_id).await.unwrap();
+        let not_found = provider.delete_volume(&vol_id).await.unwrap_err();
+        assert!(matches!(not_found, SandboxProviderError::VolumeNotFound(_)));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ws_v4_anti_dind_downgrade_and_legacy_cubeapi_fail_closed() {
+    with_global_policy_async(GlobalNetworkPolicyConfig::unrestricted(), || async {
+        // 1. Docker/DinD directly rejects durable requests & volume mounts BEFORE touching socket.
+        let docker = Arc::new(
+            DockerCloudSandboxProvider::new(DockerCloudSandboxConfig::default())
+                .with_socket_path("/nonexistent/agistack-test-docker.sock"),
+        );
+        assert!(!docker.capabilities().supports_durable_workspace);
+        assert!(!docker.capabilities().supports_volumes);
+        let dur_err = docker
+            .create_sandbox(SandboxCreateSpec {
+                tenant_id: "t1".into(),
+                session_id: "s1".into(),
+                require_durable_volume: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            dur_err,
+            SandboxProviderError::DurabilityViolation(_)
+        ));
+        let vol_err = docker
+            .create_sandbox(SandboxCreateSpec {
+                tenant_id: "t1".into(),
+                session_id: "s1".into(),
+                volume_mounts: vec![VolumeMountSpec {
+                    volume_id: "ws-test-vol".into(),
+                    mount_path: "/workspace".into(),
+                    read_only: false,
+                }],
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(vol_err, SandboxProviderError::Unsupported(_, _)));
+
+        let reg = SandboxProviderRegistry::new();
+        assert!(matches!(
+            SessionSandboxManager::new_durable(
+                reg.clone(),
+                Arc::clone(&docker) as Arc<dyn CloudSandboxProvider>,
+                SessionSandboxConfig::cloud_durable_cubesandbox(),
+            ),
+            Err(SandboxProviderError::DurabilityViolation(_))
+        ));
+
+        // 2. Durable manager backed by CubeSandbox NEVER downgrades to Docker/Mock on 503 outage!
+        let (api_url, port, state) = spawn_cube_wire_server().await;
+        let cube = Arc::new(make_cube_provider(api_url, port));
+        let mock_dir = tempfile::tempdir().unwrap();
+        let fallback_mock = Arc::new(MockCloudSandboxProvider::with_id(
+            "docker",
+            "Mock DinD",
+            mock_dir.path().to_path_buf(),
+        ));
+        reg.register(Arc::clone(&fallback_mock) as Arc<dyn CloudSandboxProvider>);
+        let manager = SessionSandboxManager::new_durable(
+            reg.clone(),
+            Arc::clone(&cube) as Arc<dyn CloudSandboxProvider>,
+            SessionSandboxConfig {
+                fallback_provider: Some("docker".into()),
+                fallback_enabled: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            manager.persistence_mode(),
+            WorkspacePersistenceMode::DurableVolume
+        );
+        assert!(!manager.fallback_status().fallback_enabled);
+
+        assert!(matches!(
+            manager.try_switch_provider(
+                Arc::clone(&fallback_mock) as Arc<dyn CloudSandboxProvider>,
+                None
+            ),
+            Err(SandboxProviderError::DurabilityViolation(_))
+        ));
+
+        // Explicit provider override to non-durable Docker MUST also fail closed in DurableVolume mode.
+        let override_exec = manager
+            .exec_for_session(
+                "t1",
+                Some("s-ov"),
+                SandboxExecRequest {
+                    command: "echo".into(),
+                    args: vec!["no".into()],
+                    provider: Some("docker".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            override_exec,
+            SandboxProviderError::DurabilityViolation(_)
+        ));
+        let override_fs = manager
+            .fs_op_for_session(
+                "t1",
+                Some("s-ov"),
+                SandboxFsRequest {
+                    op: SandboxFsOp::Exists,
+                    path: "/workspace".into(),
+                    session_id: Some("s-ov".into()),
+                    sandbox_id: None,
+                    provider: Some("docker".into()),
+                    content_base64: None,
+                    recursive: false,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            override_fs,
+            SandboxProviderError::DurabilityViolation(_)
+        ));
+
+        // Outage 503 returns Unavailable directly and NEVER touches fallback mock (both session & ephemeral).
+        state.lock().await.outage_503 = true;
+        let exec_err = manager
+            .exec_for_session(
+                "t1",
+                Some("s1"),
+                SandboxExecRequest {
+                    command: "echo".into(),
+                    args: vec!["hi".into()],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(exec_err, SandboxProviderError::Unavailable(_, _)));
+        let eph_err = manager
+            .exec_for_session(
+                "t1",
+                None,
+                SandboxExecRequest {
+                    command: "echo".into(),
+                    args: vec!["ephemeral".into()],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(eph_err, SandboxProviderError::Unavailable(_, _)));
+        assert!(!manager.fallback_status().degraded);
+        assert!(fallback_mock.list_sandboxes(None).await.unwrap().is_empty());
+
+        // Defense-in-depth: even if legacy switch_provider swaps to non-durable, next call fails closed.
+        let non_durable_mgr = SessionSandboxManager::new(
+            SandboxProviderRegistry::new(),
+            Arc::clone(&fallback_mock) as Arc<dyn CloudSandboxProvider>,
+            SessionSandboxConfig::default(),
+        );
+        assert!(matches!(
+            non_durable_mgr.set_persistence_mode(WorkspacePersistenceMode::DurableVolume),
+            Err(SandboxProviderError::DurabilityViolation(_))
+        ));
+
+        // 3. Legacy CubeAPI < 0.6.0, < 0.8.0 (never fallback /v2/volumes -> /volumes), < 0.9.0, & JuiceFS presign.
+        state.lock().await.outage_503 = false;
+        let vol_name = generate_scoped_volume_id("t1", "p1").unwrap();
+
+        state.lock().await.api_level = ApiLevel::LegacyPre06;
+        assert!(matches!(
+            cube.create_volume(VolumeCreateSpec {
+                name: vol_name.clone(),
+                driver: Some("juicefs".into()),
+                private_data: None,
+            })
+            .await
+            .unwrap_err(),
+            SandboxProviderError::Unsupported(_, _)
+        ));
+        assert!(matches!(
+            cube.list_volumes().await.unwrap_err(),
+            SandboxProviderError::Unsupported(_, _)
+        ));
+
+        state.lock().await.api_level = ApiLevel::LegacyPre08;
+        let v2_err = cube
+            .create_volume(VolumeCreateSpec {
+                name: vol_name.clone(),
+                driver: Some("s3".into()),
+                private_data: Some(r#"{"bucket":"b","prefix":"p","cred_ref":"ref-1"}"#.into()),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(v2_err, SandboxProviderError::Unsupported(_, _)));
+        assert_eq!(
+            state.lock().await.v1_volume_creates,
+            0,
+            "POST /v2/volumes MUST NEVER fall back to POST /volumes"
+        );
+
+        state.lock().await.api_level = ApiLevel::LegacyPre09;
+        let sbx = cube
+            .create_sandbox(SandboxCreateSpec {
+                tenant_id: "t1".into(),
+                session_id: "s-pre09".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            cube.attach_volume(
+                &sbx.sandbox_id,
+                VolumeAttachSpec {
+                    volume_id: vol_name.clone(),
+                    mount_path: "/extra".into(),
+                    read_only: true,
+                },
+            )
+            .await
+            .unwrap_err(),
+            SandboxProviderError::Unsupported(_, _)
+        ));
+
+        state.lock().await.api_level = ApiLevel::V09;
+        cube.create_volume(VolumeCreateSpec {
+            name: vol_name.clone(),
+            driver: Some("juicefs".into()),
+            private_data: None,
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            cube.get_volume_content_url(
+                &vol_name,
+                VolumeContentUrlSpec {
+                    path: Some("app.py".into()),
+                    prefix: None,
+                },
+            )
+            .await
+            .unwrap_err(),
+            SandboxProviderError::Unsupported(_, _)
+        ));
+
+        let s3_vol = generate_scoped_volume_id("t1", "p1").unwrap();
+        cube.create_volume(VolumeCreateSpec {
+            name: s3_vol.clone(),
+            driver: Some("s3".into()),
+            private_data: Some(r#"{"bucket":"b","prefix":"p","cred_ref":"vault-1"}"#.into()),
+        })
+        .await
+        .unwrap();
+        assert_eq!(state.lock().await.v2_volume_creates, 1);
+        let content = cube
+            .get_volume_content_url(
+                &s3_vol,
+                VolumeContentUrlSpec {
+                    path: Some("file".into()),
+                    prefix: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!format!("{content:?}").contains("supersecret"));
+    })
+    .await;
+}
+
+#[test]
+fn ws_v5_tenant_scoped_volume_ids_redaction_and_private_data_validation() {
+    let a1 = generate_scoped_volume_id("tenant-a", "proj-1").unwrap();
+    let a2 = generate_scoped_volume_id("tenant-a", "proj-1").unwrap();
+    let b1 = generate_scoped_volume_id("tenant-b", "proj-1").unwrap();
+    assert_eq!(a1.len(), 48);
+    assert_ne!(a1, a2);
+    assert!(validate_volume_id(&a1).is_ok());
+    assert!(volume_id_matches_scope(&a1, "tenant-a", "proj-1"));
+    assert!(!volume_id_matches_scope(&a1, "tenant-b", "proj-1"));
+    assert!(!volume_id_matches_scope(&a1, "tenant-a", "proj-2"));
+    assert!(volume_id_matches_scope(&b1, "tenant-b", "proj-1"));
+
+    let cfg = CubeSandboxConfig {
+        api_key: Some("super-secret-cube-api-key".into()),
+        ..Default::default()
+    };
+    assert!(!format!("{cfg:?}").contains("super-secret-cube-api-key"));
+
+    assert!(validate_volume_id("").is_err());
+    assert!(validate_volume_id("bad/slash").is_err());
+    assert!(validate_volume_id(&"a".repeat(129)).is_err());
+
+    assert_eq!(
+        validate_volume_mount_path("/workspace/").unwrap(),
+        "/workspace"
+    );
+    for bad in [
+        "/",
+        "workspace",
+        "/workspace/../etc",
+        "/workspace/./a",
+        "/ws//a",
+        "/ws\0a",
+    ] {
+        assert!(
+            validate_volume_mount_path(bad).is_err(),
+            "expected {bad:?} invalid"
+        );
+    }
+
+    assert!(validate_vm_snapshot_name("checkpoint-01").is_ok());
+    for bad in ["", "tpl-1", "TPL-1", "snap-1", "SNAP-2", "bad/name"] {
+        assert!(
+            validate_vm_snapshot_name(bad).is_err(),
+            "expected {bad:?} invalid"
+        );
+    }
+
+    assert!(
+        validate_volume_private_data(r#"{"bucket":"b","prefix":"p","cred_ref":"vault-1"}"#).is_ok()
+    );
+    assert!(validate_volume_private_data(&"x".repeat(1025)).is_err());
+    assert!(validate_volume_private_data("has\0nul").is_err());
+    assert!(validate_volume_private_data("non-bmp-\u{1F600}").is_err());
+    for leak in [
+        r#"{"secret_key":"sk-raw"}"#,
+        r#"{"aws_secret_access_key":"raw"}"#,
+        r#"{"password":"pw"}"#,
+        r#"{"api_key":"ak"}"#,
+        r#"{"private_key":"-----BEGIN"}"#,
+    ] {
+        assert!(
+            validate_volume_private_data(leak).is_err(),
+            "expected plaintext credential {leak} rejected"
+        );
+    }
+}

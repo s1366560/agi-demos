@@ -1,12 +1,19 @@
 //! Provider-agnostic cloud sandbox SPI (`CloudSandboxProvider`) and registry.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use agistack_runtime::{SandboxExecRequest, SandboxExecResult, SandboxFsRequest, SandboxFsResult};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::provider_workspace::{
+    RemotePersistenceStatus, VmSnapshotCreateSpec, VmSnapshotInfo, VolumeAttachSpec,
+    VolumeContentUrl, VolumeContentUrlSpec, VolumeCreateSpec, VolumeInfo, VolumeMountSpec,
+};
 
 /// Error type returned by [`CloudSandboxProvider`] implementations.
 #[derive(Debug, Error)]
@@ -23,6 +30,14 @@ pub enum SandboxProviderError {
     Transport(String),
     #[error("sandbox execution error: {0}")]
     Execution(String),
+    #[error("volume '{0}' is currently mounted by one or more sandboxes")]
+    VolumeInUse(String),
+    #[error("volume '{0}' not found")]
+    VolumeNotFound(String),
+    #[error("sandbox provider conflict: {0}")]
+    Conflict(String),
+    #[error("durable workspace requirement violated: {0}")]
+    DurabilityViolation(String),
 }
 
 pub type SandboxProviderResult<T> = Result<T, SandboxProviderError>;
@@ -36,6 +51,7 @@ pub enum SandboxState {
     Paused,
     Stopped,
     Failed,
+    Unknown,
 }
 
 /// Capabilities advertised by a cloud sandbox infrastructure provider.
@@ -47,6 +63,16 @@ pub struct SandboxProviderCapabilities {
     pub supports_remote_fs: bool,
     pub supports_egress_policy: bool,
     pub supports_persistent_session: bool,
+    #[serde(default)]
+    pub supports_volumes: bool,
+    #[serde(default)]
+    pub supports_volume_v2_private_data: bool,
+    #[serde(default)]
+    pub supports_volume_hot_attach: bool,
+    #[serde(default)]
+    pub supports_volume_content_read: bool,
+    #[serde(default)]
+    pub supports_durable_workspace: bool,
 }
 
 /// Health probe outcome for a sandbox infrastructure provider.
@@ -75,10 +101,16 @@ pub struct SandboxCreateSpec {
     pub env_vars: BTreeMap<String, String>,
     #[serde(default)]
     pub metadata: BTreeMap<String, String>,
+    #[serde(default)]
+    pub volume_mounts: Vec<VolumeMountSpec>,
+    #[serde(default)]
+    pub require_durable_volume: bool,
 }
 
 /// Descriptor for a provisioned cloud sandbox instance.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Custom `Debug` implementation redacts `access_token` to avoid leaking `envd` secrets to logs.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SandboxInstance {
     pub sandbox_id: String,
     pub provider_id: String,
@@ -93,6 +125,42 @@ pub struct SandboxInstance {
     pub endpoint: Option<String>,
     pub created_at_ms: u64,
     pub last_used_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volume_mounts: Vec<VolumeMountSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_remote_status: Option<RemotePersistenceStatus>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub metadata: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for SandboxInstance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SandboxInstance")
+            .field("sandbox_id", &self.sandbox_id)
+            .field("provider_id", &self.provider_id)
+            .field("tenant_id", &self.tenant_id)
+            .field("session_id", &self.session_id)
+            .field("template_id", &self.template_id)
+            .field("state", &self.state)
+            .field("workdir", &self.workdir)
+            .field(
+                "access_token",
+                &self.access_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("endpoint", &self.endpoint)
+            .field("created_at_ms", &self.created_at_ms)
+            .field("last_used_at_ms", &self.last_used_at_ms)
+            .field("volume_mounts", &self.volume_mounts)
+            .field("backend", &self.backend)
+            .field("pause_snapshot_id", &self.pause_snapshot_id)
+            .field("pause_remote_status", &self.pause_remote_status)
+            .field("metadata", &self.metadata)
+            .finish()
+    }
 }
 
 /// Pluggable SPI for independent cloud sandbox infrastructures (CubeSandbox/E2B, Docker, K8s, etc.).
@@ -132,6 +200,147 @@ pub trait CloudSandboxProvider: Send + Sync {
         &self,
         tenant_id: Option<&str>,
     ) -> SandboxProviderResult<Vec<SandboxInstance>>;
+
+    /// List all remote sandboxes directly from the provider control plane, including
+    /// `running`, `paused`, and `unknown` (still-creating / exited) instances.
+    async fn list_remote_sandboxes(&self) -> SandboxProviderResult<Vec<SandboxInstance>> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "list_remote_sandboxes is not supported".into(),
+        ))
+    }
+
+    /// Rehydrate an externally-provisioned sandbox (with decrypted `envd` token) into the local
+    /// provider cache for cross-Pod warm handoff.
+    fn register_external_instance(&self, _instance: SandboxInstance) -> SandboxProviderResult<()> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "register_external_instance is not supported".into(),
+        ))
+    }
+
+    async fn create_volume(&self, _spec: VolumeCreateSpec) -> SandboxProviderResult<VolumeInfo> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "create_volume is not supported".into(),
+        ))
+    }
+
+    async fn get_volume(&self, _volume_id: &str) -> SandboxProviderResult<Option<VolumeInfo>> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "get_volume is not supported".into(),
+        ))
+    }
+
+    async fn list_volumes(&self) -> SandboxProviderResult<Vec<VolumeInfo>> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "list_volumes is not supported".into(),
+        ))
+    }
+
+    async fn delete_volume(&self, _volume_id: &str) -> SandboxProviderResult<()> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "delete_volume is not supported".into(),
+        ))
+    }
+
+    async fn attach_volume(
+        &self,
+        _sandbox_id: &str,
+        _spec: VolumeAttachSpec,
+    ) -> SandboxProviderResult<()> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "attach_volume is not supported".into(),
+        ))
+    }
+
+    async fn get_volume_content_url(
+        &self,
+        _volume_id: &str,
+        _spec: VolumeContentUrlSpec,
+    ) -> SandboxProviderResult<VolumeContentUrl> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "get_volume_content_url is not supported".into(),
+        ))
+    }
+
+    async fn create_vm_snapshot(
+        &self,
+        _sandbox_id: &str,
+        _spec: VmSnapshotCreateSpec,
+    ) -> SandboxProviderResult<VmSnapshotInfo> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "create_vm_snapshot is not supported".into(),
+        ))
+    }
+
+    async fn get_vm_snapshot(
+        &self,
+        _snapshot_id_or_name: &str,
+    ) -> SandboxProviderResult<Option<VmSnapshotInfo>> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "get_vm_snapshot is not supported".into(),
+        ))
+    }
+
+    async fn list_vm_snapshots(
+        &self,
+        _sandbox_id: Option<&str>,
+    ) -> SandboxProviderResult<Vec<VmSnapshotInfo>> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "list_vm_snapshots is not supported".into(),
+        ))
+    }
+
+    async fn delete_vm_snapshot(&self, _snapshot_id: &str) -> SandboxProviderResult<()> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "delete_vm_snapshot is not supported".into(),
+        ))
+    }
+
+    async fn rollback_vm_snapshot(
+        &self,
+        _sandbox_id: &str,
+        _snapshot_id: &str,
+    ) -> SandboxProviderResult<()> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "rollback_vm_snapshot is not supported".into(),
+        ))
+    }
+
+    async fn wait_vm_snapshot_remote_ready(
+        &self,
+        _snapshot_id_or_name: &str,
+        _timeout: Duration,
+        _poll_interval: Duration,
+    ) -> SandboxProviderResult<VmSnapshotInfo> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "wait_vm_snapshot_remote_ready is not supported".into(),
+        ))
+    }
+
+    async fn wait_pause_remote_ready(
+        &self,
+        _sandbox_id: &str,
+        _timeout: Duration,
+        _poll_interval: Duration,
+    ) -> SandboxProviderResult<SandboxInstance> {
+        Err(SandboxProviderError::Unsupported(
+            self.provider_id().to_string(),
+            "wait_pause_remote_ready is not supported".into(),
+        ))
+    }
 
     async fn exec(
         &self,

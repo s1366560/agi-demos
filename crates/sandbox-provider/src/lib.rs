@@ -14,9 +14,11 @@ mod cubesandbox_parse;
 pub mod docker_provider;
 pub mod mock_provider;
 pub mod provider;
+pub mod provider_workspace;
 mod session_fallback;
 mod session_lifecycle;
 pub mod session_manager;
+pub mod workspace_reconcile;
 
 pub use cubesandbox::{CubeSandboxConfig, CubeSandboxProvider};
 pub use docker_provider::{DockerCloudSandboxConfig, DockerCloudSandboxProvider};
@@ -26,10 +28,24 @@ pub use provider::{
     SandboxProviderCapabilities, SandboxProviderError, SandboxProviderRegistry,
     SandboxProviderResult, SandboxState,
 };
+pub use provider_workspace::{
+    generate_scoped_volume_id, validate_vm_snapshot_name, validate_volume_id,
+    validate_volume_mount_path, validate_volume_private_data, volume_id_matches_scope,
+    RemotePersistenceStatus, VmSnapshotCreateSpec, VmSnapshotInfo, VmSnapshotMode,
+    VolumeAttachSpec, VolumeContentUrl, VolumeContentUrlSpec, VolumeCreateSpec, VolumeInfo,
+    VolumeMountSpec, WorkspacePersistenceMode, MAX_VM_SNAPSHOT_NAME_LEN, MAX_VOLUME_ID_LEN,
+    MAX_VOLUME_PRIVATE_DATA_BYTES,
+};
 pub use session_manager::{
     BoundCloudSandboxHandle, DegradationCallback, DegradationEvent, SandboxFallbackStatus,
     SandboxLifecycleMode, SessionSandboxConfig, SessionSandboxLease, SessionSandboxManager,
     DEFAULT_FALLBACK_COOLDOWN_MS,
+};
+pub use workspace_reconcile::{
+    apply_workspace_create_metadata, reconcile_workspace_attachments, PendingCreateIntent,
+    ReconcileClearReason, WorkspaceReconcileOutcome, WorkspaceReconcileRequest, META_ACCESS_MODE,
+    META_CREATE_INTENT_ID, META_LEASE_EPOCH, META_PROJECT_ID, META_TENANT_ID, META_VOLUME_ID,
+    META_WORKSPACE_ID,
 };
 
 #[cfg(test)]

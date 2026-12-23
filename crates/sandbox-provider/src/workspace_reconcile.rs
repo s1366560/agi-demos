@@ -1,0 +1,271 @@
+//! Provider-layer workspace attachment reconciliation and single-writer fencing state machine
+//! implementing RFC 0002 v1.2 section 5.1 step 4 (closing both the post-201 crash window and
+//! the `delayed-create-after-empty-list` window).
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::provider::{
+    CloudSandboxProvider, SandboxCreateSpec, SandboxInstance, SandboxProviderResult,
+};
+use crate::provider_workspace::validate_volume_id;
+
+/// Canonical sandbox metadata keys written before `POST /sandboxes` for durable reconciliation.
+pub const META_TENANT_ID: &str = "agistack_tenant";
+pub const META_PROJECT_ID: &str = "agistack_project";
+pub const META_WORKSPACE_ID: &str = "agistack_workspace_id";
+pub const META_VOLUME_ID: &str = "agistack_volume_id";
+pub const META_CREATE_INTENT_ID: &str = "agistack_create_intent_id";
+pub const META_LEASE_EPOCH: &str = "agistack_lease_epoch";
+pub const META_ACCESS_MODE: &str = "agistack_access_mode";
+
+/// Durable pre-create intent persisted in PG before invoking `POST /sandboxes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingCreateIntent {
+    pub intent_id: String,
+    pub lease_epoch: i64,
+    pub started_at_ms: u64,
+}
+
+/// Input parameters for provider-side workspace attachment reconciliation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceReconcileRequest {
+    pub tenant_id: String,
+    pub project_id: String,
+    pub workspace_id: String,
+    pub volume_id: String,
+    pub known_active_sandbox_id: Option<String>,
+    pub current_lease_epoch: i64,
+    pub pending_intent: Option<PendingCreateIntent>,
+    /// Condition B: true only when a provider-side proxy/gateway or native CubeSandbox version
+    /// atomically rejects stale-epoch `POST /sandboxes` requests with HTTP `409`.
+    pub provider_enforced_fencing: bool,
+    /// When true (before `DELETE /volumes/{id}`), also terminate read-only mounts of `volume_id`.
+    /// When false (takeover / new RW mount), preserve unrelated authorized read-only viewers.
+    pub include_readonly_mounts: bool,
+}
+
+/// Proven basis allowing a caller to clear `pending_create_intent_id` and proceed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReconcileClearReason {
+    /// No pending create intent existed and all known/stale attachments were confirmed terminated.
+    NoPendingIntentAndClean,
+    /// Condition A: the pending create intent was observed on `GET /sandboxes`, confirmed deleted
+    /// via `DELETE /sandboxes/{id}`, and verified absent on a follow-up `GET /sandboxes`.
+    ProviderConfirmedTerminal,
+    /// Condition B: provider/gateway enforces epoch fencing so any delayed old-epoch create is
+    /// guaranteed to be rejected with HTTP `409`.
+    ProviderEnforcedFencing,
+}
+
+/// Fail-closed reconciliation decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum WorkspaceReconcileOutcome {
+    /// Safe to clear `pending_create_intent_id` and initiate a new RW sandbox or delete the volume.
+    Cleared {
+        destroyed_sandbox_ids: Vec<String>,
+        reason: ReconcileClearReason,
+    },
+    /// Ambiguous in-flight create or persistent attachment detected. Caller MUST remain in
+    /// `lifecycle_state = reconciling`, retain `pending_create_intent_id`, and return `409`.
+    HoldReconciling {
+        reason: String,
+        destroyed_sandbox_ids: Vec<String>,
+        remaining_sandbox_ids: Vec<String>,
+    },
+}
+
+/// Stamp canonical workspace reconciliation metadata onto a [`SandboxCreateSpec`].
+pub fn apply_workspace_create_metadata(
+    spec: &mut SandboxCreateSpec,
+    project_id: &str,
+    workspace_id: &str,
+    volume_id: &str,
+    intent_id: &str,
+    lease_epoch: i64,
+    read_only: bool,
+) {
+    spec.metadata
+        .insert(META_PROJECT_ID.into(), project_id.to_string());
+    spec.metadata
+        .insert(META_WORKSPACE_ID.into(), workspace_id.to_string());
+    spec.metadata
+        .insert(META_VOLUME_ID.into(), volume_id.to_string());
+    spec.metadata
+        .insert(META_CREATE_INTENT_ID.into(), intent_id.to_string());
+    spec.metadata
+        .insert(META_LEASE_EPOCH.into(), lease_epoch.to_string());
+    spec.metadata.insert(
+        META_ACCESS_MODE.into(),
+        if read_only { "read_only" } else { "read_write" }.into(),
+    );
+}
+
+fn sandbox_matches_pending_intent(
+    sbx: &SandboxInstance,
+    req: &WorkspaceReconcileRequest,
+    intent: &PendingCreateIntent,
+) -> bool {
+    if let Some(meta_intent) = sbx.metadata.get(META_CREATE_INTENT_ID) {
+        return meta_intent == &intent.intent_id;
+    }
+    // Fallback strictly when intent metadata is absent on an unknown/untagged orphan
+    // that is NOT the previously known active sandbox AND carries the pending epoch.
+    if req.known_active_sandbox_id.as_deref() == Some(sbx.sandbox_id.as_str()) {
+        return false;
+    }
+    sbx.metadata
+        .get(META_LEASE_EPOCH)
+        .and_then(|v| v.parse::<i64>().ok())
+        == Some(intent.lease_epoch)
+        && (sbx
+            .volume_mounts
+            .iter()
+            .any(|m| m.volume_id == req.volume_id && !m.read_only)
+            || sbx.metadata.get(META_VOLUME_ID).map(String::as_str) == Some(req.volume_id.as_str()))
+}
+
+fn sandbox_should_terminate(sbx: &SandboxInstance, req: &WorkspaceReconcileRequest) -> bool {
+    if req.known_active_sandbox_id.as_deref() == Some(sbx.sandbox_id.as_str()) {
+        return true;
+    }
+    if let Some(ref intent) = req.pending_intent {
+        if sandbox_matches_pending_intent(sbx, req, intent) {
+            return true;
+        }
+    }
+
+    let mounts_vol_rw = sbx
+        .volume_mounts
+        .iter()
+        .any(|m| m.volume_id == req.volume_id && !m.read_only);
+    if mounts_vol_rw {
+        return true;
+    }
+
+    let mounts_vol_any = sbx
+        .volume_mounts
+        .iter()
+        .any(|m| m.volume_id == req.volume_id);
+    if req.include_readonly_mounts && mounts_vol_any {
+        return true;
+    }
+
+    // Catch still-creating (`unknown`) sandboxes whose `volumeMounts` may not yet be populated
+    // while `metadata` already tags the workspace or volume.
+    let tagged_same_workspace = sbx.metadata.get(META_WORKSPACE_ID).map(String::as_str)
+        == Some(req.workspace_id.as_str())
+        && sbx
+            .metadata
+            .get(META_TENANT_ID)
+            .is_none_or(|t| t == &req.tenant_id);
+    let tagged_same_volume =
+        sbx.metadata.get(META_VOLUME_ID).map(String::as_str) == Some(req.volume_id.as_str());
+    if tagged_same_workspace || tagged_same_volume {
+        let is_ro_viewer = sbx
+            .metadata
+            .get(META_ACCESS_MODE)
+            .is_some_and(|m| m == "read_only")
+            || (mounts_vol_any && !mounts_vol_rw);
+        if req.include_readonly_mounts || !is_ro_viewer {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Reconcile active/orphan/delayed sandbox attachments against Cube-native `GET /sandboxes`
+/// before permitting a new RW sandbox mount or volume deletion (RFC 0002 v1.2 section 5.1 step 4).
+pub async fn reconcile_workspace_attachments(
+    provider: &dyn CloudSandboxProvider,
+    req: &WorkspaceReconcileRequest,
+) -> SandboxProviderResult<WorkspaceReconcileOutcome> {
+    validate_volume_id(&req.volume_id)?;
+
+    // Step 1: Query Cube-native `GET /sandboxes` (covers running, paused, and `unknown`).
+    let remote = provider.list_remote_sandboxes().await?;
+    let mut to_destroy: BTreeSet<String> = BTreeSet::new();
+    let mut observed_pending_intent = false;
+
+    for sbx in &remote {
+        if let Some(ref intent) = req.pending_intent {
+            if sandbox_matches_pending_intent(sbx, req, intent) {
+                observed_pending_intent = true;
+            }
+        }
+        if sandbox_should_terminate(sbx, req) {
+            to_destroy.insert(sbx.sandbox_id.clone());
+        }
+    }
+
+    // Also attempt idempotent DELETE for `known_active_sandbox_id` if list lagged behind.
+    let mut destroyed_ids: Vec<String> = Vec::new();
+    if let Some(ref known_id) = req.known_active_sandbox_id {
+        if !known_id.trim().is_empty() && !to_destroy.contains(known_id) {
+            provider.destroy_sandbox(known_id).await?;
+        }
+    }
+
+    // Step 2: Terminate every matched sandbox; propagate any 5xx/Transport error Fail-Closed.
+    for id in &to_destroy {
+        provider.destroy_sandbox(id).await?;
+        destroyed_ids.push(id.clone());
+    }
+
+    // Step 3: Re-verify clean remote state whenever anything was terminated.
+    if !destroyed_ids.is_empty() {
+        let after = provider.list_remote_sandboxes().await?;
+        let remaining: Vec<String> = after
+            .iter()
+            .filter(|sbx| sandbox_should_terminate(sbx, req))
+            .map(|sbx| sbx.sandbox_id.clone())
+            .collect();
+        if !remaining.is_empty() {
+            return Ok(WorkspaceReconcileOutcome::HoldReconciling {
+                reason: format!(
+                    "{} matching sandbox attachment(s) still visible after DELETE; holding fail-closed",
+                    remaining.len()
+                ),
+                destroyed_sandbox_ids: destroyed_ids,
+                remaining_sandbox_ids: remaining,
+            });
+        }
+    }
+
+    // Step 4: Evaluate strict RFC 0002 v1.2 clear conditions (Condition A or Condition B).
+    let Some(ref intent) = req.pending_intent else {
+        return Ok(WorkspaceReconcileOutcome::Cleared {
+            destroyed_sandbox_ids: destroyed_ids,
+            reason: ReconcileClearReason::NoPendingIntentAndClean,
+        });
+    };
+
+    if observed_pending_intent {
+        return Ok(WorkspaceReconcileOutcome::Cleared {
+            destroyed_sandbox_ids: destroyed_ids,
+            reason: ReconcileClearReason::ProviderConfirmedTerminal,
+        });
+    }
+
+    if req.provider_enforced_fencing {
+        return Ok(WorkspaceReconcileOutcome::Cleared {
+            destroyed_sandbox_ids: destroyed_ids,
+            reason: ReconcileClearReason::ProviderEnforcedFencing,
+        });
+    }
+
+    // CRITICAL (delayed-create-after-empty-list): An empty `GET /sandboxes` list does NOT prove
+    // an in-flight timed-out `POST /sandboxes` won't complete later on standard CubeSandbox v0.9.1.
+    Ok(WorkspaceReconcileOutcome::HoldReconciling {
+        reason: format!(
+            "pending create intent '{}' (epoch {}) was not observed on provider and provider-enforced fencing is disabled; holding fail-closed reconciling to prevent delayed dual RW mount",
+            intent.intent_id, intent.lease_epoch
+        ),
+        destroyed_sandbox_ids: destroyed_ids,
+        remaining_sandbox_ids: Vec::new(),
+    })
+}

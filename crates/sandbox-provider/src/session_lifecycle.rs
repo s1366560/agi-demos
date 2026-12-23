@@ -1,22 +1,122 @@
 //! Lifecycle management helpers (`list_leases`, `pause`, `resume`, `destroy`, `destroy_all`,
 //! `reap_idle`) for [`crate::SessionSandboxManager`].
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use agistack_runtime::{SandboxExecRequest, SandboxExecResult};
+use tokio::sync::Mutex;
 
 use crate::provider::{
-    now_ms, CloudSandboxProvider, SandboxCreateSpec, SandboxProviderError, SandboxProviderResult,
-    SandboxState,
+    now_ms, CloudSandboxProvider, SandboxCreateSpec, SandboxProviderError, SandboxProviderRegistry,
+    SandboxProviderResult, SandboxState,
 };
+use crate::provider_workspace::WorkspacePersistenceMode;
 use crate::session_fallback::{
-    combine_dual_failure_error, is_degradable_error, EphemeralSandboxGuard, SessionSandboxConfig,
-    SessionSandboxLease,
+    combine_dual_failure_error, is_degradable_error, EphemeralSandboxGuard, FallbackCircuitState,
+    SessionSandboxConfig, SessionSandboxLease,
 };
 use crate::session_manager::SessionSandboxManager;
 
 impl SessionSandboxManager {
+    /// Construct a Cloud durable [`SessionSandboxManager`] locked to
+    /// [`WorkspacePersistenceMode::DurableVolume`]. Rejects any initial provider that does not
+    /// advertise `supports_durable_workspace == true` and permanently suppresses fallback downgrade.
+    pub fn new_durable(
+        registry: SandboxProviderRegistry,
+        initial_provider: Arc<dyn CloudSandboxProvider>,
+        mut config: SessionSandboxConfig,
+    ) -> SandboxProviderResult<Self> {
+        if !initial_provider.capabilities().supports_durable_workspace {
+            return Err(SandboxProviderError::DurabilityViolation(format!(
+                "provider '{}' does not support durable cross-node workspaces",
+                initial_provider.provider_id()
+            )));
+        }
+        config.fallback_enabled = false;
+        config.fallback_provider = None;
+        registry.register(Arc::clone(&initial_provider));
+        Ok(Self {
+            registry,
+            active_provider: RwLock::new(initial_provider),
+            config: RwLock::new(config),
+            leases: RwLock::new(HashMap::new()),
+            session_locks: Mutex::new(HashMap::new()),
+            circuit: RwLock::new(FallbackCircuitState::default()),
+            on_degraded: RwLock::new(None),
+            persistence_mode: RwLock::new(WorkspacePersistenceMode::DurableVolume),
+        })
+    }
+
+    pub fn persistence_mode(&self) -> WorkspacePersistenceMode {
+        self.persistence_mode
+            .read()
+            .map(|g| *g)
+            .unwrap_or_else(|e| *e.into_inner())
+    }
+
+    pub fn set_persistence_mode(
+        &self,
+        mode: WorkspacePersistenceMode,
+    ) -> SandboxProviderResult<()> {
+        if mode == WorkspacePersistenceMode::DurableVolume {
+            let active = self.active_provider();
+            if !active.capabilities().supports_durable_workspace {
+                return Err(SandboxProviderError::DurabilityViolation(format!(
+                    "cannot enable DurableVolume mode while active provider '{}' is non-durable",
+                    active.provider_id()
+                )));
+            }
+            if let Ok(mut cfg) = self.config.write() {
+                cfg.fallback_enabled = false;
+                cfg.fallback_provider = None;
+            }
+            self.reset_circuit();
+        }
+        let mut guard = self.persistence_mode.write().map_err(|_| {
+            SandboxProviderError::Execution("persistence_mode lock poisoned".into())
+        })?;
+        *guard = mode;
+        Ok(())
+    }
+
+    pub fn try_switch_provider(
+        &self,
+        provider: Arc<dyn CloudSandboxProvider>,
+        mut new_config: Option<SessionSandboxConfig>,
+    ) -> SandboxProviderResult<()> {
+        if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+            if !provider.capabilities().supports_durable_workspace {
+                return Err(SandboxProviderError::DurabilityViolation(format!(
+                    "cannot switch to non-durable provider '{}' while DurableVolume mode is active",
+                    provider.provider_id()
+                )));
+            }
+            if let Some(ref mut cfg) = new_config {
+                cfg.fallback_enabled = false;
+                cfg.fallback_provider = None;
+            }
+        }
+        self.switch_provider(provider, new_config);
+        Ok(())
+    }
+
+    pub(crate) fn enforce_provider_durability(
+        &self,
+        provider: &Arc<dyn CloudSandboxProvider>,
+    ) -> SandboxProviderResult<()> {
+        if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume
+            && !provider.capabilities().supports_durable_workspace
+        {
+            return Err(SandboxProviderError::DurabilityViolation(format!(
+                "provider '{}' is non-durable and cannot serve DurableVolume workspaces",
+                provider.provider_id()
+            )));
+        }
+        Ok(())
+    }
+
     pub fn list_leases(&self, tenant_id: Option<&str>) -> Vec<SessionSandboxLease> {
         self.leases
             .read()
@@ -117,6 +217,18 @@ impl SessionSandboxManager {
         destroyed
     }
 
+    /// Drain local in-memory leases and locks during graceful Pod shutdown without destroying
+    /// remote persistent MicroVMs or external Volumes (RFC 0002 section 5.1 SIGTERM pre-drain).
+    pub async fn detach_local_leases_only(&self) -> Vec<SessionSandboxLease> {
+        let drained = self
+            .leases
+            .write()
+            .map(|mut g| std::mem::take(&mut *g).into_values().collect())
+            .unwrap_or_default();
+        self.session_locks.lock().await.clear();
+        drained
+    }
+
     /// Reap sandboxes idle longer than `idle_timeout_secs` (pause if supported, else destroy).
     pub async fn reap_idle(&self) -> usize {
         let timeout_ms = self.config().idle_timeout_secs.saturating_mul(1000);
@@ -179,12 +291,15 @@ impl SessionSandboxManager {
         let ephemeral_session = effective_session
             .unwrap_or_else(|| format!("ephemeral-{}", uuid::Uuid::new_v4().simple()));
 
+        let require_durable = self.persistence_mode() == WorkspacePersistenceMode::DurableVolume;
+
         if req
             .provider
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty())
         {
             let provider = self.resolve_provider(req.provider.as_deref())?;
+            self.enforce_provider_durability(&provider)?;
             let spec = Self::build_create_spec(
                 tenant_id,
                 &ephemeral_session,
@@ -192,11 +307,13 @@ impl SessionSandboxManager {
                 req.allow_network,
                 cfg,
                 false,
+                require_durable,
             );
             return Self::exec_ephemeral_on(provider, spec, req).await;
         }
 
         let primary = self.active_provider();
+        self.enforce_provider_durability(&primary)?;
         let primary_id = primary.provider_id().to_string();
         let fallback = self.resolve_fallback_provider(&primary_id, cfg);
 
@@ -209,6 +326,7 @@ impl SessionSandboxManager {
                     req.allow_network,
                     cfg,
                     true,
+                    false,
                 );
                 return Self::exec_ephemeral_on(fb, spec, req).await;
             }
@@ -221,6 +339,7 @@ impl SessionSandboxManager {
             req.allow_network,
             cfg,
             false,
+            require_durable,
         );
         match Self::exec_ephemeral_on(Arc::clone(&primary), primary_spec, req.clone()).await {
             Ok(out) => {
@@ -240,6 +359,7 @@ impl SessionSandboxManager {
                     req.allow_network,
                     cfg,
                     true,
+                    false,
                 );
                 Self::exec_ephemeral_on(fb, fb_spec, req)
                     .await

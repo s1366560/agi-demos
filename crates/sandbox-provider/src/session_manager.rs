@@ -13,6 +13,7 @@ use crate::provider::{
     now_ms, CloudSandboxProvider, ProviderHealth, SandboxCreateSpec, SandboxProviderCapabilities,
     SandboxProviderError, SandboxProviderRegistry, SandboxProviderResult, SandboxState,
 };
+use crate::provider_workspace::WorkspacePersistenceMode;
 use crate::session_fallback::{
     combine_dual_failure_error, is_degradable_error, is_forbidden_fallback_id, FallbackCircuitState,
 };
@@ -39,12 +40,13 @@ struct MidSessionFallbackParams<'a> {
 /// transparent circuit-breaker degradation across providers.
 pub struct SessionSandboxManager {
     pub(crate) registry: SandboxProviderRegistry,
-    active_provider: RwLock<Arc<dyn CloudSandboxProvider>>,
-    config: RwLock<SessionSandboxConfig>,
+    pub(crate) active_provider: RwLock<Arc<dyn CloudSandboxProvider>>,
+    pub(crate) config: RwLock<SessionSandboxConfig>,
     pub(crate) leases: RwLock<HashMap<SessionKey, SessionSandboxLease>>,
     pub(crate) session_locks: SessionLockMap,
-    circuit: RwLock<FallbackCircuitState>,
-    on_degraded: RwLock<Option<DegradationCallback>>,
+    pub(crate) circuit: RwLock<FallbackCircuitState>,
+    pub(crate) on_degraded: RwLock<Option<DegradationCallback>>,
+    pub(crate) persistence_mode: RwLock<WorkspacePersistenceMode>,
 }
 
 impl SessionSandboxManager {
@@ -62,6 +64,7 @@ impl SessionSandboxManager {
             session_locks: Mutex::new(HashMap::new()),
             circuit: RwLock::new(FallbackCircuitState::default()),
             on_degraded: RwLock::new(None),
+            persistence_mode: RwLock::new(WorkspacePersistenceMode::EphemeralLocalDev),
         }
     }
 
@@ -99,6 +102,16 @@ impl SessionSandboxManager {
 
     pub fn fallback_status(&self) -> SandboxFallbackStatus {
         let configured = self.active_provider_id();
+        if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+            return SandboxFallbackStatus {
+                configured_provider: configured.clone(),
+                effective_provider: configured,
+                fallback_provider: None,
+                fallback_enabled: false,
+                degraded: false,
+                fallback_reason: None,
+            };
+        }
         let cfg = self.config();
         let circuit = self
             .circuit
@@ -157,6 +170,9 @@ impl SessionSandboxManager {
     }
 
     pub(crate) fn should_fast_path_fallback(&self, cfg: &SessionSandboxConfig) -> bool {
+        if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+            return false;
+        }
         let circuit = self
             .circuit
             .read()
@@ -176,6 +192,9 @@ impl SessionSandboxManager {
         primary_id: &str,
         cfg: &SessionSandboxConfig,
     ) -> Option<Arc<dyn CloudSandboxProvider>> {
+        if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+            return None;
+        }
         if !cfg.fallback_enabled {
             return None;
         }
@@ -284,6 +303,7 @@ impl SessionSandboxManager {
         allow_network: bool,
         cfg: &SessionSandboxConfig,
         is_fallback: bool,
+        require_durable_volume: bool,
     ) -> SandboxCreateSpec {
         // CRITICAL: Never forward primary's `default_template_id` (e.g. CubeSandbox `"base"`)
         // to the fallback provider (e.g. Docker `"agistack/execd:latest"`).
@@ -300,6 +320,7 @@ impl SessionSandboxManager {
             template_id,
             timeout_secs: Some(cfg.idle_timeout_secs.max(60)),
             allow_internet_access: allow_network || cfg.allow_internet_access,
+            require_durable_volume,
             ..Default::default()
         }
     }
@@ -351,8 +372,15 @@ impl SessionSandboxManager {
             }
         }
 
-        let spec =
-            Self::build_create_spec(&key.0, &key.1, template_override, false, cfg, is_fallback);
+        let spec = Self::build_create_spec(
+            &key.0,
+            &key.1,
+            template_override,
+            false,
+            cfg,
+            is_fallback,
+            self.persistence_mode() == WorkspacePersistenceMode::DurableVolume,
+        );
         let created = provider.create_sandbox(spec).await?;
         let lease = SessionSandboxLease::from(&created);
         let superseded = self
@@ -378,9 +406,11 @@ impl SessionSandboxManager {
         let _guard = lock.lock().await;
         let cfg = self.config();
 
-        // Explicit provider override bypasses circuit breaker & fallback completely.
+        // Explicit provider override bypasses circuit breaker & fallback completely,
+        // but still enforces DurableVolume mode fail-closed.
         if provider_override.is_some_and(|s| !s.trim().is_empty()) {
             let target = self.resolve_provider(provider_override)?;
+            self.enforce_provider_durability(&target)?;
             let lease = self
                 .provision_or_reuse_on_provider(&key, &target, template_override, &cfg, false)
                 .await?;
@@ -388,6 +418,7 @@ impl SessionSandboxManager {
         }
 
         let primary = self.active_provider();
+        self.enforce_provider_durability(&primary)?;
         let primary_id = primary.provider_id().to_string();
         let fallback = self.resolve_fallback_provider(&primary_id, &cfg);
 

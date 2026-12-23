@@ -115,6 +115,7 @@ impl CloudSandboxProvider for MockCloudSandboxProvider {
             supports_remote_fs: true,
             supports_egress_policy: false,
             supports_persistent_session: true,
+            ..Default::default()
         }
     }
 
@@ -136,6 +137,12 @@ impl CloudSandboxProvider for MockCloudSandboxProvider {
         &self,
         spec: SandboxCreateSpec,
     ) -> SandboxProviderResult<SandboxInstance> {
+        if spec.require_durable_volume {
+            return Err(SandboxProviderError::DurabilityViolation(format!(
+                "mock provider '{}' is local tempdir only and does not support durable cross-node workspaces",
+                self.provider_id
+            )));
+        }
         if !self.healthy.read().map(|g| *g).unwrap_or(false) {
             return Err(SandboxProviderError::Unavailable(
                 self.provider_id.clone(),
@@ -159,6 +166,11 @@ impl CloudSandboxProvider for MockCloudSandboxProvider {
             endpoint: Some(format!("mock://{id}")),
             created_at_ms: now,
             last_used_at_ms: now,
+            volume_mounts: spec.volume_mounts,
+            backend: None,
+            pause_snapshot_id: None,
+            pause_remote_status: None,
+            metadata: spec.metadata,
         };
         let mut guard = self
             .entries
