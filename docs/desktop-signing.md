@@ -303,14 +303,21 @@ foreach ($f in $files) {
     Status = $sig.Status
     Subject = $sig.SignerCertificate.Subject
     TimeStamper = $sig.TimeStamperCertificate.Subject
-    HashAlgorithm = $sig.DigestAlgorithm
+    Thumbprint = $sig.SignerCertificate.Thumbprint
   }
+}
+
+# Verify SHA-256 file digest and full certificate chain with Windows SDK signtool.exe
+# (or File Explorer -> Properties -> Digital Signatures -> Details).
+foreach ($f in $files) {
+  signtool.exe verify /pa /all /v "$f"
 }
 ```
 
 Confirm:
-- Every file reports `Status = Valid`, non-empty `TimeStamper`, and `Subject` matching
-  `DESKTOP_WINDOWS_PUBLISHER_NAME` exactly per RFC 2253 rules.
+- Every file reports `Status = Valid`, non-empty `TimeStamper`, non-empty `Thumbprint`, and
+  `Subject` matching `DESKTOP_WINDOWS_PUBLISHER_NAME` exactly per RFC 2253 rules.
+- `signtool.exe verify /pa /all /v` succeeds and reports a `sha256` file digest for each file.
 - Running the downloaded installer shows your verified publisher name in Windows SmartScreen /
   UAC prompts (note: new Azure Artifact Signing certificates build SmartScreen reputation over
   time, though Publisher identity appears immediately instead of "Unknown publisher").

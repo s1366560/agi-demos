@@ -442,7 +442,11 @@ test('verifyWindowsArtifacts checks elevate-exe, timestamp, required publisher p
   for (const p of [exePath, hostPath, elevatePath, installerPath]) fs.writeFileSync(p, Buffer.from('MZ\x90\x00fakepe'));
 
   const validSubject = 'CN="Acme, Inc.", O="Acme, Inc.", L=Seattle, S=Washington, C=US';
-  const signedExec = (payload) => () => ({ status: 0, stdout: JSON.stringify(payload), stderr: '' });
+  const signedCalls = [];
+  const signedExec = (payload) => (cmd, args) => {
+    signedCalls.push({ cmd, args });
+    return { status: 0, stdout: JSON.stringify(payload), stderr: '' };
+  };
 
   const multiPass = verifyWindowsArtifacts({
     exePath,
@@ -461,6 +465,12 @@ test('verifyWindowsArtifacts checks elevate-exe, timestamp, required publisher p
     }),
   });
   assert.equal(multiPass.ok, true, `unexpected errors: ${multiPass.errors.join('; ')}`);
+  assert.equal(signedCalls.length, 4);
+  for (const call of signedCalls) {
+    assert.equal(call.cmd, 'powershell.exe');
+    const cmdIdx = call.args.indexOf('-Command');
+    assert.ok(cmdIdx >= 0 && call.args[cmdIdx + 1]?.startsWith('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;'));
+  }
   assert.deepEqual(
     multiPass.artifactIntegrity.files.map((f) => f.label),
     ['desktop-exe', 'host-exe', 'elevate-exe', 'nsis-installer'],

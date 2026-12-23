@@ -115,7 +115,7 @@ jobs:
           fi
 
           # Compute presence booleans only; never echo or log secret values.
-          p() { [[ -n "${1:-}" ]] && echo true || echo false; }
+          p() { local v="${1:-}"; [[ -n "${v//[[:space:]]/}" ]] && echo true || echo false; }
           RAW_PEM=false; [[ "${APPLE_API_KEY:-}" == *"-----BEGIN"* ]] && RAW_PEM=true
           CRED_JSON="$(node scripts/desktop-update-manifest.mjs check-signing-creds \
             --apple-cert-present "$(p "${APPLE_CERT_B64:-}")" \
@@ -445,7 +445,7 @@ jobs:
             write_b64_secret APPLE_CERT_B64 apple-cert.p12
             export CSC_LINK="$RUNNER_TEMP/apple-cert.p12"
             export CSC_KEY_PASSWORD="$APPLE_CERT_PASSWORD"
-            if [[ -n "${APPLE_API_KEY_B64:-}" ]]; then
+            if [[ -n "${APPLE_API_KEY_B64:-}" && -n "${APPLE_API_KEY_B64//[[:space:]]/}" ]]; then
               write_b64_secret APPLE_API_KEY_B64 AuthKey.p8
               export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
             elif [[ "${APPLE_API_KEY_RAW:-}" == *"-----BEGIN"* ]]; then
@@ -651,7 +651,7 @@ jobs:
 
           # Prepare Ed25519 signing key (ephemeral keypair allowed in dry_run when secret is absent).
           rm -f "$KEY_FILE"
-          if [[ -n "${DESKTOP_UPDATE_SIGNING_KEY_B64:-}" ]]; then
+          if [[ -n "${DESKTOP_UPDATE_SIGNING_KEY_B64:-}" && -n "${DESKTOP_UPDATE_SIGNING_KEY_B64//[[:space:]]/}" ]]; then
             node -e 'const fs=require("node:fs"); fs.writeFileSync(process.argv[1],Buffer.from(process.env.DESKTOP_UPDATE_SIGNING_KEY_B64.replace(/\s+/g,""),"base64"),{mode:0o600}); fs.chmodSync(process.argv[1],0o600);' "$KEY_FILE"
             unset DESKTOP_UPDATE_SIGNING_KEY_B64
             if [[ "$DRY_RUN" == "true" && "$(node -e 'process.stdout.write(String(Object.keys(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"))).length>0))' "$TRUSTED_KEYS")" != "true" ]]; then

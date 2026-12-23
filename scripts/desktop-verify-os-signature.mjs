@@ -461,6 +461,7 @@ export function verifyWindowsArtifacts({
       let publisherMatch = null;
       if (signed || mustTrust) {
         const psScript = [
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
           '$sig = Get-AuthenticodeSignature -LiteralPath $env:AGISTACK_VERIFY_PATH',
           '[pscustomobject]@{ Status = [string]$sig.Status; StatusMessage = [string]$sig.StatusMessage; Subject = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { "" }; Thumbprint = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Thumbprint } else { "" }; TimestampSubject = if ($sig.TimeStamperCertificate) { [string]$sig.TimeStamperCertificate.Subject } else { "" } } | ConvertTo-Json -Compress',
         ].join('; ');

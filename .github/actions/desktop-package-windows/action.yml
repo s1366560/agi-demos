@@ -61,6 +61,7 @@ runs:
   using: composite
   steps:
     - name: Validate Windows packaging inputs
+      id: validate
       shell: bash
       env:
         ARCH: ${{ inputs.arch }}
@@ -72,11 +73,18 @@ runs:
         AZURE_ACCOUNT: ${{ inputs.azure_account }}
         AZURE_CERT_PROFILE: ${{ inputs.azure_cert_profile }}
         WIN_PUBLISHER_NAME: ${{ inputs.win_publisher_name }}
-        HAS_TENANT_ID: ${{ inputs.azure_tenant_id != '' }}
-        HAS_CLIENT_ID: ${{ inputs.azure_client_id != '' }}
-        HAS_CLIENT_SECRET: ${{ inputs.azure_client_secret != '' }}
+        AZURE_TENANT_ID_IN: ${{ inputs.azure_tenant_id }}
+        AZURE_CLIENT_ID_IN: ${{ inputs.azure_client_id }}
+        AZURE_CLIENT_SECRET_IN: ${{ inputs.azure_client_secret }}
+        AZURE_SUBSCRIPTION_ID_IN: ${{ inputs.azure_subscription_id }}
       run: |
         set -euo pipefail
+        is_present() { local v="${1:-}"; [[ -n "${v//[[:space:]]/}" ]]; }
+        if is_present "${AZURE_SUBSCRIPTION_ID_IN:-}"; then
+          echo "has_subscription_id=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "has_subscription_id=false" >> "$GITHUB_OUTPUT"
+        fi
         if [[ "$ARCH" != "x64" && "$ARCH" != "arm64" ]]; then
           echo "ERROR: Invalid Windows arch '$ARCH'; expected 'x64' or 'arm64'." >&2
           exit 1
@@ -98,15 +106,15 @@ runs:
             echo "ERROR: Invalid azure_auth_mode '$AZURE_AUTH_MODE' when os_signed=true." >&2
             exit 1
           fi
-          if [[ "$HAS_TENANT_ID" != "true" || "$HAS_CLIENT_ID" != "true" ]]; then
+          if ! is_present "${AZURE_TENANT_ID_IN:-}" || ! is_present "${AZURE_CLIENT_ID_IN:-}"; then
             echo "ERROR: AZURE_TENANT_ID and AZURE_CLIENT_ID are required when os_signed=true." >&2
             exit 1
           fi
-          if [[ "$AZURE_AUTH_MODE" == "client_secret" && "$HAS_CLIENT_SECRET" != "true" ]]; then
+          if [[ "$AZURE_AUTH_MODE" == "client_secret" ]] && ! is_present "${AZURE_CLIENT_SECRET_IN:-}"; then
             echo "ERROR: AZURE_CLIENT_SECRET is required when azure_auth_mode=client_secret." >&2
             exit 1
           fi
-          if [[ -z "${AZURE_ENDPOINT:-}" || -z "${AZURE_ACCOUNT:-}" || -z "${AZURE_CERT_PROFILE:-}" || -z "${WIN_PUBLISHER_NAME:-}" ]]; then
+          if ! is_present "${AZURE_ENDPOINT:-}" || ! is_present "${AZURE_ACCOUNT:-}" || ! is_present "${AZURE_CERT_PROFILE:-}" || ! is_present "${WIN_PUBLISHER_NAME:-}"; then
             echo "ERROR: AZURE_ARTIFACT_SIGNING_ENDPOINT, AZURE_ARTIFACT_SIGNING_ACCOUNT, AZURE_ARTIFACT_SIGNING_CERT_PROFILE, and DESKTOP_WINDOWS_PUBLISHER_NAME are required when os_signed=true." >&2
             exit 1
           fi
@@ -140,6 +148,16 @@ runs:
           stage_args+=("--win-publisher=$WIN_PUBLISHER_NAME")
         fi
         node scripts/desktop-stage-resources.mjs "${stage_args[@]}"
+
+    - name: Build Electron desktop app (TypeScript)
+      shell: bash
+      run: |
+        set -euo pipefail
+        unset CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK WIN_CSC_KEY_PASSWORD
+        unset AGISTACK_AZURE_DLIB_PATH AGISTACK_AZURE_METADATA_PATH
+        unset AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET
+        unset INPUT_AZURE_TENANT_ID INPUT_AZURE_CLIENT_ID INPUT_AZURE_CLIENT_SECRET
+        pnpm --filter @agistack/desktop build
 
     - name: Setup .NET 10 runtime for Azure Artifact Signing Dlib
       if: inputs.os_signed == 'true'
@@ -186,7 +204,7 @@ runs:
         Write-Host "Verified Azure Artifact Signing Dlib: $dlibPath"
 
     - name: Authenticate to Azure via OIDC (with subscription ID)
-      if: inputs.os_signed == 'true' && inputs.azure_auth_mode == 'oidc' && inputs.azure_subscription_id != ''
+      if: inputs.os_signed == 'true' && inputs.azure_auth_mode == 'oidc' && steps.validate.outputs.has_subscription_id == 'true'
       uses: azure/login@v3
       with:
         client-id: ${{ inputs.azure_client_id }}
@@ -195,7 +213,7 @@ runs:
         allow-no-subscriptions: true
 
     - name: Authenticate to Azure via OIDC (no subscription ID)
-      if: inputs.os_signed == 'true' && inputs.azure_auth_mode == 'oidc' && inputs.azure_subscription_id == ''
+      if: inputs.os_signed == 'true' && inputs.azure_auth_mode == 'oidc' && steps.validate.outputs.has_subscription_id != 'true'
       uses: azure/login@v3
       with:
         client-id: ${{ inputs.azure_client_id }}
@@ -219,7 +237,7 @@ runs:
           --cert-profile "$AZURE_CERT_PROFILE" \
           --auth-mode "$AZURE_AUTH_MODE"
 
-    - name: Build and package Electron desktop app for Windows
+    - name: Package and sign Electron desktop app for Windows
       shell: bash
       env:
         ARCH: ${{ inputs.arch }}
@@ -231,11 +249,10 @@ runs:
         INPUT_AZURE_CLIENT_SECRET: ${{ inputs.azure_auth_mode == 'client_secret' && inputs.azure_client_secret || '' }}
       run: |
         set -euo pipefail
+        is_present() { local v="${1:-}"; [[ -n "${v//[[:space:]]/}" ]]; }
         unset CSC_LINK CSC_KEY_PASSWORD WIN_CSC_LINK WIN_CSC_KEY_PASSWORD
         unset AGISTACK_AZURE_DLIB_PATH AGISTACK_AZURE_METADATA_PATH
         unset AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET
-
-        pnpm --filter @agistack/desktop build
 
         if [[ "$OS_SIGNED" != "true" ]]; then
           export CSC_IDENTITY_AUTO_DISCOVERY=false
@@ -244,6 +261,10 @@ runs:
           export AGISTACK_AZURE_DLIB_PATH="$(cygpath -w "$RUNNER_TEMP/artifact-signing-client/$DLIB_REL")"
           export AGISTACK_AZURE_METADATA_PATH="$(cygpath -w "$RUNNER_TEMP/azure-signing-metadata.json")"
         elif [[ "$AZURE_AUTH_MODE" == "client_secret" ]]; then
+          if ! is_present "${INPUT_AZURE_TENANT_ID:-}" || ! is_present "${INPUT_AZURE_CLIENT_ID:-}" || ! is_present "${INPUT_AZURE_CLIENT_SECRET:-}"; then
+            echo "ERROR: AZURE_TENANT_ID, AZURE_CLIENT_ID, and AZURE_CLIENT_SECRET must be non-empty when azure_auth_mode=client_secret." >&2
+            exit 1
+          fi
           export AZURE_TENANT_ID="$INPUT_AZURE_TENANT_ID"
           export AZURE_CLIENT_ID="$INPUT_AZURE_CLIENT_ID"
           export AZURE_CLIENT_SECRET="$INPUT_AZURE_CLIENT_SECRET"
