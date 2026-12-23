@@ -493,3 +493,22 @@ test('schema version upgrade (2.1 -> 2.2) elevates both patch and prerelease tar
   assert.equal(agent.to_version, '0.4.0-rc.1');
   assert.equal(agent.prerelease, true);
 });
+
+test('static mode rejects non-graduate empty changeset bumps when stored packaged inputs are unchanged', (t) => {
+  const fx = createSyntheticWorkspace(t);
+  const baseline = fx.buildBaseline();
+
+  // Add a patch changeset without changing any packaged input
+  fx.writeChangeset('empty-bump.json', {
+    schema_version: 1,
+    id: 'empty-bump',
+    summary: 'Accidental empty bump',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+
+  const { detections, plan } = runPlan(fx.root, baseline);
+  assert.equal(detections.get('agistack.agent-runtime').inputChanged, false);
+  assert.equal(detections.get('agistack.agent-runtime').verdict, VERDICT.BLOCK_EMPTY_BUMP);
+  assert.equal(plan.status, 'BLOCKED');
+  assert.ok(plan.blockers.some((b) => b.code === VERDICT.BLOCK_EMPTY_BUMP && b.plugin_id === 'agistack.agent-runtime'));
+});
