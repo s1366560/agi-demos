@@ -165,10 +165,14 @@ function MountedSurfaceView({
     }
   }, [surfaceView]);
 
+  const focusMainWindow = useCallback((): void => {
+    void Promise.resolve(window.agistackSurfaceBar?.focusMain?.()).catch(() => undefined);
+  }, []);
+
   const makeSdk = useHostPluginSdk(
     assembly.active_plugins,
     principal,
-    noop,
+    focusMainWindow,
     noop,
     refreshAssembly,
     assembly.plugin_generations,
@@ -182,16 +186,16 @@ function MountedSurfaceView({
       onToggleSidebar: noop,
       onOpenFile: noop,
       onOpenChanges: noop,
-      onOpenSettings: noop,
+      onOpenSettings: focusMainWindow,
       onOpenCommandPalette: noop,
-      onNavigateView: noop,
+      onNavigateView: focusMainWindow,
       onNotify: noop,
       onAssemblyChanged: refreshAssembly,
       onCloseView: () => {
         void Promise.resolve(window.agistackSurfaceBar?.hide?.()).catch(() => undefined);
       },
     }),
-    [principal, refreshAssembly],
+    [focusMainWindow, principal, refreshAssembly],
   );
 
   if (!surfaceView || !surfaceView.module_url) {
@@ -202,7 +206,11 @@ function MountedSurfaceView({
   const boundaryKey = `${surfaceView.full_view_id}:${surfaceView.module_url}:${assembly.plugin_generations?.[surfaceView.plugin_id] ?? ''}`;
 
   return (
-    <main className="host-surface-root" data-testid="host-surface-view">
+    <main
+      className="host-surface-root"
+      data-testid="host-surface-view"
+      style={{ display: 'flex', width: '100%', height: '100%' }}
+    >
       <SlotEntryBoundary
         key={boundaryKey}
         entryId={surfaceView.full_view_id}
@@ -217,6 +225,7 @@ function MountedSurfaceView({
           sdk={sdk}
           host={hostContext}
           moduleLoader={moduleLoader}
+          assembly={assembly}
         />
       </SlotEntryBoundary>
     </main>

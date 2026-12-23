@@ -86,13 +86,14 @@ function makeAssembly(includeSurface: boolean): UiAssemblyDto {
   };
 }
 
-function bootGraphResponse(pluginId: string): Response {
+function bootGraphResponse(pluginId: string, sandbox = true): Response {
   return Response.json({
     plugins: [
       {
         plugin_id: pluginId,
         rev: VALID_REV,
         config: {},
+        sandbox,
         external_imports: [],
         entries: [`/api/v1/plugins/${pluginId}/modules/${VALID_REV}/ui/bar.mjs`],
       },
@@ -297,5 +298,37 @@ describe('HostSurfaceView', () => {
     const viewIds = result.current.filter((a) => a.id.startsWith('view:')).map((a) => a.id);
     expect(viewIds).toEqual(['view:demo.alpha:main']);
     expect(viewIds).not.toContain('view:demo.surface:bar');
+  });
+
+  it('fails_closed_when_surface_boot_graph_entry_lacks_sandbox_isolation', async () => {
+    vi.spyOn(hostApiClient, 'getHealth').mockResolvedValue({
+      status: 'ok',
+      profile: 'desktop',
+      version: '0.2.0',
+      active_capabilities: [],
+      active_plugins: ['demo.alpha', 'demo.surface'],
+    });
+    vi.spyOn(hostApiClient, 'getPrincipal').mockResolvedValue({
+      tenant_id: 'default',
+      user_id: 'desktop-user',
+      auth_method: 'ipc',
+      email: '',
+      role: 'admin',
+      permissions: ['*'],
+    });
+    vi.spyOn(hostApiClient, 'getUiAssembly').mockResolvedValue(makeAssembly(true));
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValue(bootGraphResponse('demo.surface', false)) as unknown as typeof fetch;
+
+    const loader = vi.fn().mockResolvedValue({
+      default: () => <div data-testid="surface-bar-content">Should not mount</div>,
+    });
+
+    render(<HostSurfaceView pluginId="demo.surface" viewId="bar" moduleLoader={loader} />);
+
+    expect(await screen.findByTestId('plugin-ui-paused')).toBeInTheDocument();
+    expect(screen.queryByTestId('surface-bar-content')).toBeNull();
+    expect(loader).not.toHaveBeenCalled();
   });
 });

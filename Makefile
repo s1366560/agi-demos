@@ -202,9 +202,6 @@ test-plugin-delivery:
 	$(MAKE) test-plugin-standalone
 	$(MAKE) -j1 test-plugin-cli test-plugin-packages test-plugin-process-native test-plugin-clients test-plugin-desktop-dual test-plugin-soak
 
-test-desktop:
-	pnpm --filter @agistack/desktop test
-
 test-quickjs:
 	pnpm --filter @agistack/plugin-sdk test:quickjs
 
