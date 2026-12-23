@@ -14,6 +14,9 @@ importers:
       electron-updater:
         specifier: ^6.8.12
         version: 6.8.12(supports-color@7.2.0)
+      ws:
+        specifier: ^8.23.1
+        version: 8.23.1
     devDependencies:
       '@types/node':
         specifier: ^26.6.12
@@ -33,9 +36,6 @@ importers:
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
-      ws:
-        specifier: ^8.23.1
-        version: 8.23.1
 
   apps/web:
     dependencies:
@@ -874,6 +874,60 @@ importers:
       '@agistack/ui-primitives':
         specifier: workspace:*
         version: link:../../../packages/ui-primitives
+      lucide-react:
+        specifier: ^0.511.0
+        version: 0.511.0(react@19.3.1)
+    devDependencies:
+      '@agistack/plugin-bundler':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-bundler
+      '@agistack/plugin-testkit':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-testkit
+      '@testing-library/jest-dom':
+        specifier: ^6.6.3
+        version: 6.9.1
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0(supports-color@7.2.0)
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@26.6.12)(jiti@2.7.0)
+      vitest:
+        specifier: ^3.1.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@26.6.12)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(supports-color@7.2.0)
+
+  plugins/agistack.opensky/contracts: {}
+
+  plugins/agistack.opensky/ui:
+    dependencies:
+      '@agistack/opensky-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@agistack/plugin-contracts':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-contracts
+      '@agistack/plugin-ui-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-ui-sdk
       lucide-react:
         specifier: ^0.511.0
         version: 0.511.0(react@19.3.1)

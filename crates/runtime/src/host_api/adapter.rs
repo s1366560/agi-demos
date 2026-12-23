@@ -148,11 +148,15 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
             );
         }
 
-        // O(1) automatic teardown of any active model or sandbox provider binding owned by this plugin.
+        let generation = self.kernel.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
+
+        // O(1) automatic teardown of any active model, realtime model, or sandbox provider binding owned by this plugin.
         let model_cleanup_kernel = self.kernel.clone();
         let model_owner_id = plugin_id.clone();
         ctx.effects().push_registration(move || {
             model_cleanup_kernel.clear_active_model_if_owner(&model_owner_id);
+            model_cleanup_kernel
+                .clear_active_realtime_model_if_owner_generation(&model_owner_id, generation);
             model_cleanup_kernel.clear_active_sandbox_provider_if_owner(&model_owner_id);
         });
 
@@ -161,6 +165,9 @@ impl Plugin for ZeroPrivilegeFiberAdapter {
             package_id: self.package_id.clone(),
             resource_id: self.resource_id.clone(),
             plugin_id: plugin_id.clone(),
+            generation,
+            desktop_lease_cleanup_armed: Arc::new(std::sync::Mutex::new(false)),
+            next_desktop_lease_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             manifest: self.manifest.clone(),
             effects: ctx.effects().clone(),
             config_cell,

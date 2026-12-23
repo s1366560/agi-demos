@@ -105,6 +105,7 @@ impl HostKernel {
         self.permissions.inner.begin(branch)?;
         self.active_manifests.begin(branch)?;
         self.active_model.begin(branch)?;
+        self.active_realtime_model.begin(branch)?;
         self.active_sandbox_provider.begin(branch)
     }
 
@@ -117,6 +118,7 @@ impl HostKernel {
         self.permissions.inner.finish(branch);
         self.active_manifests.finish(branch);
         self.active_model.finish(branch);
+        self.active_realtime_model.finish(branch);
         self.active_sandbox_provider.finish(branch);
     }
 

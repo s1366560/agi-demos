@@ -24,6 +24,10 @@ use crate::plugin::llm_catalog_routes::{
 use crate::plugin::llm_secrets::{
     build_model_from_settings_via_host, EndpointKey, HostModelBuildContext, RouterModel,
 };
+use crate::plugin::realtime::{
+    hydrate_realtime_on_activate, publish_realtime_rebound, sync_realtime_after_key_change_parts,
+    RealtimeRebindEvent,
+};
 use agistack_llm::echo::LocalEchoModel;
 use agistack_llm_router_contracts::BoundModelHandle;
 
@@ -195,6 +199,10 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                 boot_base.to_string()
             };
         }
+        let realtime_gen = Arc::new(AtomicU64::new(1));
+        let (initial_realtime_state, hydrated_realtime) =
+            hydrate_realtime_on_activate(host, allow_loopback, &realtime_gen).await?;
+        let realtime_state = Arc::new(RwLock::new(initial_realtime_state));
         let published_host = host.clone();
         let published_registry = Arc::clone(&self.models_registry);
         let published_settings = initial_settings.clone();
@@ -218,6 +226,14 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                     }),
                 )
                 .await;
+            if let Some(rt_binding) = hydrated_realtime {
+                publish_realtime_rebound(
+                    &published_host,
+                    &PrincipalContext::system(),
+                    &RealtimeRebindEvent::Bound(rt_binding),
+                )
+                .await;
+            }
 
             // Background non-blocking refresh from models.dev when stale and online.
             let auto_sync = published_settings
@@ -251,14 +267,18 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
         })?;
 
         let dispose_gen = Arc::clone(&rebind_gen);
+        let dispose_rt_gen = Arc::clone(&realtime_gen);
         let dispose_lock = Arc::clone(&rebind_commit_lock);
         host.on_dispose_sync(move || {
             let _guard = dispose_lock.lock().unwrap_or_else(|e| e.into_inner());
             dispose_gen.fetch_add(1, Ordering::AcqRel);
+            dispose_rt_gen.fetch_add(1, Ordering::AcqRel);
         });
 
         let meta_cb = Arc::clone(&active_meta);
         let active_base_cb = Arc::clone(&active_base_url);
+        let realtime_state_cb = Arc::clone(&realtime_state);
+        let realtime_gen_cb = Arc::clone(&realtime_gen);
         let rebind_gen_cb = Arc::clone(&rebind_gen);
         let committed_gen_cb = Arc::clone(&committed_gen);
         let commit_lock_cb = Arc::clone(&rebind_commit_lock);
@@ -331,6 +351,8 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             let bound_async = bound_cb.clone();
             let meta_async = Arc::clone(&meta_cb);
             let base_async = Arc::clone(&active_base_cb);
+            let realtime_state_async = Arc::clone(&realtime_state_cb);
+            let realtime_gen_async = Arc::clone(&realtime_gen_cb);
             let rebind_gen_async = Arc::clone(&rebind_gen_cb);
             let committed_gen_async = Arc::clone(&committed_gen_cb);
             let commit_lock_async = Arc::clone(&commit_lock_cb);
@@ -364,6 +386,7 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                     return;
                 }
                 let provider_norm = provider.trim().to_ascii_lowercase();
+                let mut key_saved = false;
                 if let Some(key) = fresh_key.as_deref() {
                     if !matches!(provider_norm.as_str(), "" | "local" | "ollama" | "auto") {
                         let target = EndpointKey::for_model(
@@ -379,6 +402,7 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                             );
                             return;
                         }
+                        key_saved = true;
                     }
                 }
                 let context_limit = catalog
@@ -413,6 +437,19 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                         false
                     }
                 };
+                let rt_event = if key_saved {
+                    sync_realtime_after_key_change_parts(
+                        &realtime_state_async,
+                        &realtime_gen_async,
+                        &commit_lock_async,
+                        allow_loopback,
+                        &h,
+                        &provider_norm,
+                    )
+                    .await
+                } else {
+                    None
+                };
                 drop(writer);
                 if committed && rebind_gen_async.load(Ordering::Acquire) == my_gen {
                     let _ = h
@@ -428,6 +465,9 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
                         )
                         .await;
                 }
+                if let Some(ev) = rt_event {
+                    publish_realtime_rebound(&h, &PrincipalContext::system(), &ev).await;
+                }
             });
         });
 
@@ -436,6 +476,8 @@ impl ZeroPrivilegePlugin for LlmRouterPlugin {
             bound_endpoint,
             active_meta,
             active_base_url,
+            realtime_state,
+            realtime_gen,
             rebind_gen,
             committed_gen,
             rebind_commit_lock,

@@ -7,6 +7,7 @@ import { ModelSettingsHeader, type PanelTab } from './llm/ModelSettingsHeader';
 import { ProviderLogo } from './llm/ProviderLogo';
 import { denied } from './llm/access';
 import { isEdited, ProviderEditor, providerDraft, type Draft } from './llm/ProviderEditor';
+import { RealtimeModelCard } from './llm/RealtimeModelCard';
 import { RuntimeModesTab, useCatalogSource } from './llm/RuntimeModesTab';
 import { useLlmStore } from './llmStore';
 
@@ -44,6 +45,7 @@ export function LlmModelsSettingsPanel(props: PluginSettingsViewProps) {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<'saved' | 'failed' | 'verify' | 'denied'>();
   const [verified, setVerified] = useState(false);
+  const [realtimeRefreshKey, setRealtimeRefreshKey] = useState(0);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const current = useRef(false);
   const request = useRef<AbortController>(undefined);
@@ -86,6 +88,7 @@ export function LlmModelsSettingsPanel(props: PluginSettingsViewProps) {
       setNotice(prev => prev === 'denied' ? undefined : prev);
       setCatalog(next);
       setStatus(permission);
+      setRealtimeRefreshKey(k => k + 1);
       if (!permission.can_configure) update(undefined);
       else if (initial && !next.llm_intelligence) update(prev => prev ?? providerDraft(next, defaultProvider(next)));
       return true;
@@ -275,6 +278,13 @@ export function LlmModelsSettingsPanel(props: PluginSettingsViewProps) {
         hasVaultKey={vault?.has(draft.id)}
         busy={blocked} choose={choose} update={next => { update(next); setNotice(undefined); }} revoke={revoke}
         save={payload => void write('configure', payload)} remove={() => void write('remove')} />}
+      <RealtimeModelCard
+        sdk={sdk}
+        canConfigure={canConfigure}
+        disabled={blocked}
+        refreshKey={realtimeRefreshKey}
+        onDenied={revoke}
+      />
     </>}
     {catalog && tab === 'models' && <CanonicalModelsTab sdk={sdk} revokeRead={revokeRead}
       onJumpToProvider={canConfigure && !blocked ? choose : undefined} />}

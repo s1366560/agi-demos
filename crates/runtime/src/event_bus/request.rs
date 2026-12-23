@@ -159,6 +159,58 @@ impl RequestSnapshot {
         })
     }
 
+    /// Verify that the exact resolved handler for `topic` belongs to an active
+    /// `ScopedHostApi` fiber for `expected_owner` and that `expected_owner` holds
+    /// both `event:handle:{topic}` and host-granted `capability` for this
+    /// snapshot's tenant. Fails closed (`false`) for wildcard handlers, unscoped
+    /// host callbacks (`HostEventBus::handle`), spoofed owners, retired/candidate
+    /// fibers, or missing capability grants.
+    pub fn provider_holds_capability(
+        &self,
+        topic: &str,
+        expected_owner: &str,
+        capability: &str,
+    ) -> bool {
+        let Some(layer) = self
+            .layers
+            .iter()
+            .find(|layer| resolve_topic(layer, topic).is_some())
+        else {
+            return false;
+        };
+        let Some((owner, expected)) = layer.get(topic) else {
+            return false;
+        };
+        if owner != expected_owner {
+            return false;
+        }
+        let Ok(binding) = self.binding() else {
+            return false;
+        };
+        let tenant = &self.principal.tenant_id;
+        binding
+            .select(|| {
+                let authority = {
+                    let guard = self.bus.inner.read().ok()?;
+                    let view = self.bus.execution_view(&guard);
+                    let handler = view.resolve_handler(&self.scope.ancestors(), topic)?;
+                    if &handler.id != expected || handler.owner_plugin != expected_owner {
+                        return None;
+                    }
+                    handler.authority.upgrade()?
+                };
+                if authority.plugin_id() != expected_owner {
+                    return None;
+                }
+                authority
+                    .require_capability(tenant, &format!("event:handle:{topic}"))
+                    .ok()?;
+                authority.require_capability(tenant, capability).ok()?;
+                Some(true)
+            })
+            .unwrap_or(false)
+    }
+
     pub fn binding(&self) -> RuntimeResult<&ExecutionBinding> {
         self.binding
             .as_ref()

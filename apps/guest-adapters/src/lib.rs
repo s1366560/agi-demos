@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use agistack_core::ports::{EmbeddingPort, GraphStore, MemoryRepository, VectorIndexPort};
 use agistack_core::SandboxMode;
+use agistack_desktop_control::DesktopHardwareArbiter;
 use agistack_harness::{HarnessRuntime, StatePersistencePort};
 use agistack_llm::{ImageBlobResolver, ModelsDevRegistry};
 use agistack_orchestration_contracts::SchedulePersistencePort;
@@ -54,6 +55,7 @@ pub struct Resources {
     pub runtime_profile: String,
     pub workspace_root: PathBuf,
     pub data_dir: PathBuf,
+    pub desktop_arbiter: Option<Arc<DesktopHardwareArbiter>>,
     pub harness: Arc<HarnessRuntime>,
     pub models_registry: Arc<ModelsDevRegistry>,
     pub ptc_runtime: Arc<WasmtimePtcRuntime>,
@@ -115,11 +117,12 @@ impl Resources {
             use agistack_cua_plugin::{CuaFactory, CuaImageStore};
             let path = self.data_dir.join("cua_permissions.json");
             let ptc = self.ptc_runtime.clone();
+            let arbiter = self.desktop_arbiter.clone();
             let attachments = (self.runtime_profile == "desktop")
                 .then(|| self.harness.attachments().cloned())
                 .flatten();
             kernel.register_guest_adapter(agistack_cua_plugin::manifest(), move || {
-                let mut cua = CuaFactory::new(path, ptc);
+                let mut cua = CuaFactory::new(path, ptc).with_hardware_arbiter(arbiter);
                 if let Some(attachments) = attachments {
                     // Only expose the write operation. The host assigns the attachment ID.
                     let save: CuaImageStore = Arc::new(move |session, mime, bytes| {
@@ -135,6 +138,29 @@ impl Resources {
                 }
 
                 Arc::new(cua)
+            })?;
+        }
+        #[cfg(feature = "opensky")]
+        {
+            use agistack_opensky_plugin::{OpenskyFactory, OpenskyImageStore};
+            let attachments = (self.runtime_profile == "desktop")
+                .then(|| self.harness.attachments().cloned())
+                .flatten();
+            kernel.register_guest_adapter(agistack_opensky_plugin::manifest(), move || {
+                let mut opensky = OpenskyFactory::new();
+                if let Some(attachments) = attachments {
+                    let save: OpenskyImageStore = Arc::new(move |session, mime, bytes| {
+                        let filename = match mime {
+                            "image/jpeg" => "opensky-screenshot.jpg",
+                            _ => "opensky-screenshot.png",
+                        };
+                        attachments
+                            .save_bytes(session, filename, mime, bytes)
+                            .map(|meta| meta.id)
+                    });
+                    opensky = opensky.with_image_store(Some(save));
+                }
+                Arc::new(opensky)
             })?;
         }
         #[cfg(feature = "bot")]

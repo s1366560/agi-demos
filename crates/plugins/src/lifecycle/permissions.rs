@@ -72,8 +72,24 @@ impl PluginManager {
         } else {
             Vec::new()
         };
-        let revoked = if !notification_only && live.iter().any(|cap| !grants.contains(cap)) {
+        let revoking = !notification_only && super::is_revoking_grants(&live, &grants);
+        let revoked = if revoking {
             self.runtime().plugin_registry().teardown_order(plugin_id)
+        } else {
+            Vec::new()
+        };
+        let desktop_revoked: Vec<String> = if was_active && revoking {
+            revoked
+                .iter()
+                .filter(|id| {
+                    if id.as_str() == plugin_id {
+                        self.has_desktop_capabilities(id, &live)
+                    } else {
+                        self.has_desktop_capabilities(id, &[])
+                    }
+                })
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         };
@@ -178,6 +194,10 @@ impl PluginManager {
             .await?;
         for id in &revoked {
             self.kernel.events().revoke_executions(id);
+        }
+        if !desktop_revoked.is_empty() {
+            self.revoke_desktop_leases_if_applicable(&desktop_revoked)
+                .await;
         }
         drop(serial);
         notify.await;

@@ -58,6 +58,7 @@ pub(crate) struct TurnInput<'a> {
     pub depth: u32,
     pub source: MessageSource,
     pub allowed_tools_override: Option<Vec<String>>,
+    pub system_prompt_override: Option<String>,
     pub max_steps_override: Option<u32>,
 }
 
@@ -100,6 +101,7 @@ impl HarnessRuntime {
             depth,
             source,
             allowed_tools_override,
+            system_prompt_override,
             max_steps_override,
         } = req;
         let execution = match operation.as_mut().and_then(|f| f.admission.take()) {
@@ -145,6 +147,11 @@ impl HarnessRuntime {
             .cloned()
             .unwrap_or_else(AgentPreset::fallback_default);
         preset.can_spawn &= !workspace_binding.is_some_and(|b| b.is_no_workspace());
+        let (allowed_patterns, prompt_override) = super::turn_overrides::apply_turn_overrides(
+            &mut preset,
+            allowed_tools_override.as_deref(),
+            system_prompt_override.as_deref(),
+        );
         let effective_max_spawn_depth = preset.max_spawn_depth.min(self.config.max_subagent_depth);
         if let Ok(mut policy) = slot.active_spawn_policy.lock() {
             *policy = Some(ActiveSpawnPolicy {
@@ -176,8 +183,11 @@ impl HarnessRuntime {
         let identity = operation.as_ref().map(|f| f.message_id);
         let operation_attempt = operation.as_ref().and_then(|f| f.operation_attempt);
         let policy_digest = if identity.is_some() {
-            let data = serde_json::to_string(&(&roots, workspace_binding, &preset))
-                .map_err(|_| CoreError::Storage("invalid checkpoint policy".into()))?;
+            let data = match &prompt_override {
+                Some(p) => serde_json::to_string(&(&roots, workspace_binding, &preset, p)),
+                None => serde_json::to_string(&(&roots, workspace_binding, &preset)),
+            }
+            .map_err(|_| CoreError::Storage("invalid checkpoint policy".into()))?;
             agistack_core::tool_permission::permission_input_digest(&data)?
         } else {String::new()};
         if let Some(cp) = &resume {
@@ -303,10 +313,6 @@ impl HarnessRuntime {
             spawner,
         ));
 
-        let allowed_patterns = allowed_tools_override
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| preset.allowed_tools.clone());
-
         let initial_composite = Arc::new(
             CompositeToolHost::new(session_id, session.clone(), Arc::clone(&self.pipeline))
                 .with_allowed_patterns(allowed_patterns.clone()),
@@ -353,8 +359,11 @@ impl HarnessRuntime {
         let initial_step = tool_step_provider
             .discover_with_cancel(&session, turn, 1, Some(cancel)).await?.unwrap_or_default();
 
-        let current_model = super::workspace_model::WorkspaceModel::for_turn(
-            selected.port, &tool_step_provider, &session,
+        let current_model = super::turn_overrides::wrap_system_prompt_override(
+            super::workspace_model::WorkspaceModel::for_turn(
+                selected.port, &tool_step_provider, &session,
+            ),
+            prompt_override,
         );
 
         let model_name = if preset.model == "inherit" || preset.model.trim().is_empty() {

@@ -1,0 +1,44 @@
+{
+  "meta": {
+    "title": "Opensky 桌面助手",
+    "description": "零特權桌面助手，提供懸浮指令列、多語言本地快速命令、風險分級確認、隔離瀏覽器操作與可重播工作流程。"
+  },
+  "settings": {
+    "locale": "助手語言",
+    "hotkey": "懸浮指令列全域快速鍵",
+    "window_only": "僅限操作目前鎖定視窗",
+    "voice_enabled": "啟用即時語音輸入",
+    "show_overlay_marks": "顯示點擊與編號疊層",
+    "max_recording_seconds": "最長錄影時間（秒）",
+    "require_hand_for_risky": "高風險操作需手動點擊確認"
+  },
+  "ui": {
+    "title": "Opensky 桌面助手",
+    "subtitle": "使用快速命令、編號標註、隔離瀏覽器與可重播工作流程安全操作桌面。",
+    "bar": {
+      "placeholder": "輸入桌面指令...",
+      "listening": "正在聆聽",
+      "working": "正在處理",
+      "done": "完成",
+      "stop": "停止",
+      "windowLocked": "已鎖定單一視窗"
+    },
+    "consent": {
+      "allow": "允許",
+      "cancel": "取消",
+      "handRequired": "請點擊「允許」繼續。此操作無法透過語音確認。",
+      "payTitle": "確認付款？",
+      "deleteTitle": "確認刪除？",
+      "runTitle": "確認執行此命令？",
+      "sendTitle": "確認傳送？",
+      "moveTitle": "確認移動或重新命名？"
+    },
+    "workbench": {
+      "workflows": "工作流程",
+      "displays": "顯示器",
+      "diagnostics": "診斷",
+      "recordings": "錄影紀錄",
+      "permissions": "系統權限"
+    }
+  }
+}

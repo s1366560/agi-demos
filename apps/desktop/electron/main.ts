@@ -45,6 +45,7 @@ import {
 import { resolvePackagedInitialWorkspace } from './updaterConfig';
 import { bindDesktopUpdateIpc } from './updateIpc';
 import { DesktopUpdateManager } from './updateManager';
+import { startDesktopSurfaceRuntime, SurfaceRuntimeSlot } from './surfaceWindows';
 
 interface DesktopInfo {
   platform: NodeJS.Platform;
@@ -57,6 +58,7 @@ interface DesktopInfo {
 let activeBridge: { token: string; close(): Promise<void> } | null = null;
 let pendingBridgeClose: Promise<void> | null = null;
 let activeBridgeToken = '';
+const surfaceSlot = new SurfaceRuntimeSlot();
 let mainWindow: BrowserWindow | null = null;
 let activeHandshake: HostHandshake | null = null;
 let activeIpcSecret = '';
@@ -72,9 +74,10 @@ const hostManager = new DesktopHostProcessManager({
   logBuffer: hostLogBuffer,
   isAppQuitting: () => appQuitting,
   onUnexpectedExit: (info) => {
-    const secretsToRedact = activeBridgeToken
-      ? [...info.secretsToRedact, activeBridgeToken]
-      : info.secretsToRedact;
+    void surfaceSlot.close();
+    const secretsToRedact = [...info.secretsToRedact];
+    if (activeBridgeToken) secretsToRedact.push(activeBridgeToken);
+    if (surfaceSlot.currentToken) secretsToRedact.push(surfaceSlot.currentToken);
     void getRecoveryController().handleFailure({
       phase: 'runtime',
       safeMode: info.safeMode,
@@ -156,6 +159,12 @@ function getMainWindowLike(): MainWindowLike | null {
   };
 }
 
+function getTrustedIpcWindows(): MainWindowLike[] {
+  return [getMainWindowLike(), surfaceSlot.getFloatingBarWindowLike()].filter(
+    (win): win is MainWindowLike => win !== null,
+  );
+}
+
 function assertTrustedSender(event: Electron.IpcMainInvokeEvent): void {
   assertTrustedIpcSender(event, getMainWindowLike(), activeTrustedOrigins);
 }
@@ -164,9 +173,11 @@ async function ensureHostEnv(): Promise<NodeJS.ProcessEnv> {
   if (cachedHostEnv) {
     return cachedHostEnv;
   }
-  // Hydrate login-shell PATH BEFORE generating AGISTACK_IPC_SECRET so shell rc files never see it.
+  // Hydrate login-shell PATH BEFORE generating secrets so shell rc files never see them.
   const baseEnv: NodeJS.ProcessEnv = { ...process.env };
   delete baseEnv.AGISTACK_IPC_SECRET;
+  delete baseEnv.AGISTACK_DESKTOP_SURFACE_TOKEN;
+  delete baseEnv.AGISTACK_DESKTOP_SURFACE_PORT;
   const result = await readLoginShellEnvironment(baseEnv, resolveLoginShellConfig(baseEnv));
   cachedHostEnv = result.environment;
   return cachedHostEnv;
@@ -194,7 +205,7 @@ function closeActiveBridge(): Promise<void> {
 }
 
 function stopHost(): Promise<void> {
-  return Promise.all([hostManager.stop(), closeActiveBridge()]).then(() => {});
+  return Promise.all([hostManager.stop(), closeActiveBridge(), surfaceSlot.close()]).then(() => {});
 }
 
 function attachIpcSecretInjector(
@@ -208,7 +219,7 @@ function attachIpcSecretInjector(
       details.requestHeaders,
       'x-agistack-ipc-secret',
     );
-    if (shouldInjectIpcSecret(details, getMainWindowLike(), trustedOrigins)) {
+    if (shouldInjectIpcSecret(details, getTrustedIpcWindows(), trustedOrigins)) {
       callback({
         requestHeaders: {
           ...cleanedHeaders,
@@ -328,6 +339,10 @@ function createWindow(handshake: HostHandshake): void {
   win.on('closed', () => {
     pageRecovery.reset();
     mainWindow = null;
+    if (!appQuitting && process.platform !== 'darwin' && !surfaceSlot.hasActiveTray()) {
+      void surfaceSlot.close();
+      app.quit();
+    }
   });
 }
 
@@ -436,12 +451,23 @@ function installAppMenu(locale = 'en'): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function focusOrCreateMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (activeHandshake) createWindow(activeHandshake);
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
 async function startAndConnectHost(opts: { disableExternalPlugins: boolean }): Promise<void> {
   pageRecovery.reset();
   await stopHost();
   session.defaultSession.webRequest.onBeforeSendHeaders(null);
   hostLogBuffer.clear();
   activeBridgeToken = '';
+  surfaceSlot.resetToken();
 
   const baseEnv = await ensureHostEnv();
   const dataDir = resolveDataDir();
@@ -451,6 +477,8 @@ async function startAndConnectHost(opts: { disableExternalPlugins: boolean }): P
   const hostEnv: NodeJS.ProcessEnv = { ...baseEnv };
   delete hostEnv.AGISTACK_DESKTOP_BRIDGE_TOKEN;
   delete hostEnv.AGISTACK_DESKTOP_BRIDGE_PORT;
+  delete hostEnv.AGISTACK_DESKTOP_SURFACE_TOKEN;
+  delete hostEnv.AGISTACK_DESKTOP_SURFACE_PORT;
   const bridge =
     app.isPackaged || opts.disableExternalPlugins
       ? null
@@ -467,6 +495,29 @@ async function startAndConnectHost(opts: { disableExternalPlugins: boolean }): P
   }
   activeBridge = bridge;
 
+  const surfaceRuntime = opts.disableExternalPlugins
+    ? null
+    : await startDesktopSurfaceRuntime({
+        getBaseUrl: () => process.env.AGISTACK_WEB_DEV_URL || activeHandshake?.url || null,
+        getTrustedOrigins: () => activeTrustedOrigins,
+        focusMainWindow: focusOrCreateMainWindow,
+        openSettingsInMain: () => {
+          focusOrCreateMainWindow();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('desktop:menu-command', 'open-settings');
+          }
+        },
+        quitApp: () => app.quit(),
+      }).catch(() => {
+        hostLogBuffer.pushLine('DESKTOP_SURFACE_BRIDGE_UNAVAILABLE');
+        return null;
+      });
+  if (surfaceRuntime) {
+    hostEnv.AGISTACK_DESKTOP_SURFACE_TOKEN = surfaceRuntime.token;
+    hostEnv.AGISTACK_DESKTOP_SURFACE_PORT = String(surfaceRuntime.port);
+  }
+  surfaceSlot.set(surfaceRuntime);
+
   const readyTimeoutMs = app.isPackaged ? 15_000 : 60_000;
   let handshake: HostHandshake;
   try {
@@ -478,24 +529,16 @@ async function startAndConnectHost(opts: { disableExternalPlugins: boolean }): P
       readyTimeoutMs,
     });
     const spawnedChild = hostManager.child;
-    if (bridge && spawnedChild) {
+    if (spawnedChild && (bridge || surfaceRuntime)) {
       spawnedChild.once('close', () => {
-        if (activeBridge === bridge) {
-          void closeActiveBridge();
-        } else {
-          void bridge.close().catch(() => undefined);
-        }
+        if (bridge) void (activeBridge === bridge ? closeActiveBridge() : bridge.close().catch(() => undefined));
+        if (surfaceRuntime) void surfaceSlot.closeRuntime(surfaceRuntime);
       });
     }
     handshake = await spawnPromise;
   } catch (err) {
-    if (bridge) {
-      if (activeBridge === bridge) {
-        await closeActiveBridge();
-      } else {
-        await bridge.close().catch(() => undefined);
-      }
-    }
+    if (bridge) await (activeBridge === bridge ? closeActiveBridge() : bridge.close().catch(() => undefined));
+    if (surfaceRuntime) await surfaceSlot.closeRuntime(surfaceRuntime);
     throw err;
   }
 
@@ -658,12 +701,7 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore();
-      }
-      mainWindow.focus();
-    }
+    focusOrCreateMainWindow();
   });
 
   app.whenReady().then(async () => {
@@ -671,8 +709,8 @@ if (!gotSingleInstanceLock) {
     initUpdater();
 
     // The shell owns cross-surface UI. Neither plugins nor the main renderer
-    // may use the OS notification API in place of the host's scoped channel.
-    // The workbench's Copy actions use a sanitized clipboard write.
+    // may use the OS notification API or mic/screen media APIs in place of the
+    // host's scoped channels. Only sanitized clipboard writes on mainWindow are allowed.
     function permits(contents: Electron.WebContents | null, permission: string,
       details: {isMainFrame:boolean; requestingUrl?:string}) {
       return permission === 'clipboard-sanitized-write' && details.isMainFrame &&
@@ -683,25 +721,19 @@ if (!gotSingleInstanceLock) {
       permits(contents,permission,details));
     session.defaultSession.setPermissionRequestHandler((contents,permission,respond,details) =>
       respond(permits(contents,permission,details)));
+    session.defaultSession.setDisplayMediaRequestHandler((_req, callback) => callback({}));
 
-    app.on('activate', () => {
-      if (mainWindow) {
-        mainWindow.focus();
-      } else if (BrowserWindow.getAllWindows().length === 0 && activeHandshake) {
-        createWindow(activeHandshake);
-      }
-    });
+    app.on('activate', focusOrCreateMainWindow);
 
     try {
       await startAndConnectHost({ disableExternalPlugins: initialSafeMode });
     } catch {
-      const secretsToRedact = [...hostManager.activeSecrets];
-      if (activeIpcSecret) {
-        secretsToRedact.push(activeIpcSecret);
-      }
-      if (activeBridgeToken) {
-        secretsToRedact.push(activeBridgeToken);
-      }
+      const secretsToRedact = [
+        ...hostManager.activeSecrets,
+        activeIpcSecret,
+        activeBridgeToken,
+        surfaceSlot.currentToken,
+      ].filter(Boolean);
       await getRecoveryController().handleFailure({
         phase: 'startup',
         safeMode: initialSafeMode,
@@ -730,7 +762,8 @@ app.on('before-quit', (event) => {
     hostManager.isAlive() ||
     hostManager.hasPendingStop ||
     activeBridge !== null ||
-    pendingBridgeClose !== null
+    pendingBridgeClose !== null ||
+    surfaceSlot.hasPendingWork
   ) {
     event.preventDefault();
     appQuitting = true;
@@ -743,7 +776,6 @@ app.on('before-quit', (event) => {
 app.on('will-quit', disposeUpdater);
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
+  if (process.platform === 'darwin' || surfaceSlot.hasActiveTray()) return;
+  app.quit();
 });

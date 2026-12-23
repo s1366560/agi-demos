@@ -25,6 +25,10 @@ pub use crate::openai::{OpenAiCompatibleClient, OpenAiStreamAccumulator};
 pub use crate::openai_responses::{
     build_responses_request_body, OpenAiResponsesAccumulator, OpenAiResponsesClient,
 };
+pub use crate::realtime::{
+    GeminiLiveBroker, OpenAiRealtimeBroker, RealtimeClientFrame, RealtimeModelBroker,
+    RealtimeServerEvent, RealtimeSession, RealtimeSessionConfig,
+};
 pub use crate::sse::{SseEvent, SseParser};
 
 /// Construct a concrete streaming `SurfaceModelPort` from `LlmProviderConfig`.

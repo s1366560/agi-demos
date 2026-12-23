@@ -1,0 +1,346 @@
+.opensky-bar-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-composer);
+  color: var(--text-primary);
+  font-size: var(--font-size-text);
+}
+
+.opensky-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.opensky-bar-brand,
+.opensky-bar-actions,
+.opensky-header-actions,
+.opensky-row-actions,
+.opensky-row-title,
+.opensky-inline-title,
+.opensky-inline-controls,
+.opensky-consent-header,
+.opensky-trouble-header,
+.opensky-trouble-actions,
+.opensky-badges-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.opensky-bar-brand {
+  flex-shrink: 0;
+}
+
+.opensky-bar-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.opensky-bar-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.opensky-bar-strip,
+.opensky-reply-panel,
+.opensky-bar-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+}
+
+.opensky-reply-text {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.opensky-consent-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+  color: var(--text-primary);
+}
+
+.opensky-consent-banner p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.opensky-hand-warning {
+  color: var(--warning-text);
+  font-weight: 500;
+}
+
+.opensky-trouble-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--text-primary);
+}
+
+.opensky-trouble-message {
+  margin: 0;
+  font-size: 13px;
+  color: var(--danger-text);
+}
+
+.opensky-voice-waveform {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 4px;
+}
+
+.opensky-voice-bar {
+  width: 3px;
+  min-height: 4px;
+  max-height: 18px;
+  border-radius: 2px;
+  background: var(--text-primary);
+  transition: height 80ms linear;
+}
+
+.opensky-voice-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-control);
+  color: var(--text-primary);
+}
+
+.opensky-voice-setup p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.opensky-page {
+  width: min(100%, 880px);
+  height: 100%;
+  margin-inline: auto;
+  padding: clamp(14px, 3vw, 28px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--text-primary);
+  font-size: var(--font-size-text);
+}
+
+.opensky-page :is(h2, h3, h4, p, ul) {
+  margin: 0;
+}
+
+.opensky-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.opensky-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.opensky-muted {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.opensky-card,
+.opensky-live-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.opensky-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.opensky-subsection-header {
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.opensky-checklist,
+.opensky-list,
+.opensky-timeline-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.opensky-check-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.opensky-icon-ok {
+  color: var(--success-text);
+}
+
+.opensky-icon-warn {
+  color: var(--warning-text);
+}
+
+.opensky-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.opensky-list-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.opensky-var-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.opensky-var-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.opensky-subform,
+.opensky-field-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.opensky-learning-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.opensky-lesson-draft {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  white-space: pre-wrap;
+}
+
+.opensky-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  cursor: pointer;
+}
+
+.opensky-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--success-soft);
+  border: 1px solid var(--success-border);
+  color: var(--success-text);
+  font-size: 13px;
+}
+
+.opensky-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-text);
+  font-size: 13px;
+}
+
+.opensky-live-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  color: var(--text-primary);
+}
+
+.opensky-live-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.opensky-timeline-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}

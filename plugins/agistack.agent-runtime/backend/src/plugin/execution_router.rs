@@ -22,31 +22,49 @@ pub(super) fn local_only(scoped: &ScopedHostApi) -> bool {
         .any(|cap| ROUTING_CAPABILITIES.contains(&cap.as_str()))
 }
 
+pub(super) struct BailDispatchInput<'a> {
+    pub session_id: &'a str,
+    pub tenant_id: &'a str,
+    pub message: &'a str,
+    pub preset_id: Option<&'a str>,
+    pub attachment_ids: &'a [String],
+    pub has_overrides: bool,
+    pub has_inline_attachments: bool,
+}
+
 pub(super) async fn bail_dispatch(
     scoped: &ScopedHostApi,
     principal: &PrincipalContext,
-    session_id: &str,
-    tenant_id: &str,
-    message: &str,
-    preset_id: Option<&str>,
-    attachment_ids: &[String],
+    input: BailDispatchInput<'_>,
 ) -> RuntimeResult<Option<Value>> {
     if local_only(scoped) {
         return Ok(None);
     }
-    scoped
-        .events_bail(
-            principal,
-            TOPIC_AGENT_EXECUTION_DISPATCH,
-            json!({
-                "session_id": session_id,
-                "tenant_id": tenant_id,
-                "message": message,
-                "preset_id": preset_id,
-                "attachment_ids": attachment_ids,
-            }),
-        )
-        .await
+    let mut payload = json!({
+        "session_id": input.session_id,
+        "tenant_id": input.tenant_id,
+        "message": input.message,
+        "preset_id": input.preset_id,
+        "attachment_ids": input.attachment_ids,
+    });
+    if input.has_overrides {
+        payload["has_overrides"] = json!(true);
+        payload["query_only"] = json!(true);
+    }
+    if input.has_inline_attachments {
+        payload["has_inline_attachments"] = json!(true);
+        payload["query_only"] = json!(true);
+    }
+    let bailed = scoped
+        .events_bail(principal, TOPIC_AGENT_EXECUTION_DISPATCH, payload)
+        .await?;
+    if bailed.is_some() && (input.has_overrides || input.has_inline_attachments) {
+        return Err(agistack_plugin_sdk::native::RuntimeError::Other(
+            "unsupported remote request: turn overrides and inline attachments require local execution"
+                .into(),
+        ));
+    }
+    Ok(bailed)
 }
 
 pub(super) async fn bail_control(

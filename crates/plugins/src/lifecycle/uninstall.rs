@@ -71,6 +71,14 @@ impl PluginManager {
         }
         self.recover_config(&manifest).await?;
 
+        let was_active = self.runtime().plugin_registry().is_active(plugin_id);
+        let had_desktop = super::manifest_declares_desktop_capabilities(&manifest)
+            || self
+                .kernel
+                .permissions()
+                .plugin_grants(plugin_id)
+                .iter()
+                .any(|cap| super::is_desktop_capability(cap));
         let change = self.stage_lifecycle(std::iter::once(plugin_id))?;
         let mut next = self
             .ledger
@@ -169,6 +177,10 @@ impl PluginManager {
         let recovery = self.recover_policy_change().await;
         let (notify, result) = publication?;
         self.kernel.events().revoke_executions(plugin_id);
+        if was_active && had_desktop {
+            self.revoke_desktop_leases_if_applicable(&[plugin_id.to_string()])
+                .await;
+        }
         drop(serial);
         notify.await;
         recovery?;

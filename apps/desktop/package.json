@@ -7,14 +7,16 @@
   "homepage": "https://github.com/s1366560/agi-stack",
   "main": "dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "copy-worklet": "node -e \"const fs=require('node:fs');fs.mkdirSync('dist',{recursive:true});fs.copyFileSync('electron/pcmWorklet.js','dist/pcmWorklet.js')\"",
+    "build": "tsc -p tsconfig.json && pnpm run copy-worklet",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "tsc -p tsconfig.json && node --test tests/*.test.mjs",
-    "start": "tsc -p tsconfig.json && electron dist/main.js",
-    "pack:dir": "tsc -p tsconfig.json && electron-builder --dir --config electron-builder.yml --publish never"
+    "test": "tsc -p tsconfig.json && pnpm run copy-worklet && node --test tests/*.test.mjs",
+    "start": "tsc -p tsconfig.json && pnpm run copy-worklet && electron dist/main.js",
+    "pack:dir": "tsc -p tsconfig.json && pnpm run copy-worklet && electron-builder --dir --config electron-builder.yml --publish never"
   },
   "dependencies": {
-    "electron-updater": "^6.8.12"
+    "electron-updater": "^6.8.12",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -22,7 +24,6 @@
     "electron": "^35.2.0",
     "electron-builder": "^26.18.1",
     "playwright-core": "^1.66.0",
-    "typescript": "^5.8.3",
-    "ws": "^8.23.1"
+    "typescript": "^5.8.3"
   }
 }

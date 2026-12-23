@@ -37,6 +37,11 @@ mod sweeper;
 pub use sweeper::IdleSweepReport;
 pub mod turn_executor;
 mod turn_flush;
+pub mod turn_overrides;
+pub use turn_overrides::{
+    narrow_allowed_tools, persist_inline_attachments, InlineAttachmentInput, SendOperationOptions,
+    TurnExecutionOverrides,
+};
 mod upgrade;
 pub use upgrade::AgentAdmission;
 mod workspace_model;

@@ -115,9 +115,7 @@ impl CompositeToolHost {
     }
 
     pub fn with_allowed_patterns(mut self, patterns: Vec<String>) -> Self {
-        if !patterns.is_empty() {
-            self.allowed_patterns = patterns;
-        }
+        self.allowed_patterns = patterns;
         self
     }
 

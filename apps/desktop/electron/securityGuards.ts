@@ -117,15 +117,30 @@ export function stripHeaderCaseInsensitive(
   return cleaned;
 }
 
+export const FLOATING_BAR_IPC_CHANNELS = Object.freeze([
+  'surface:bar-resize',
+  'surface:bar-hide',
+  'surface:focus-main',
+] as const);
+
+export type FloatingBarIpcChannel = (typeof FLOATING_BAR_IPC_CHANNELS)[number];
+
 export function shouldInjectIpcSecret(
   details: BeforeSendHeadersLike,
-  mainWin: MainWindowLike | null,
+  trustedWindows: MainWindowLike | readonly (MainWindowLike | null | undefined)[] | null,
   trustedOrigins: ReadonlySet<string>,
 ): boolean {
-  if (!mainWin || mainWin.destroyed || !mainWin.mainFrame) {
+  if (!trustedWindows) {
     return false;
   }
-  if (details.webContentsId !== mainWin.webContentsId) {
+  const candidates: readonly (MainWindowLike | null | undefined)[] = Array.isArray(trustedWindows)
+    ? trustedWindows
+    : [trustedWindows as MainWindowLike];
+  const matchedWin = candidates.find(
+    (win): win is MainWindowLike =>
+      Boolean(win && !win.destroyed && win.mainFrame && details.webContentsId === win.webContentsId),
+  );
+  if (!matchedWin || !matchedWin.mainFrame) {
     return false;
   }
   if (details.resourceType === 'subFrame') {
@@ -133,7 +148,7 @@ export function shouldInjectIpcSecret(
   }
 
   if (details.frame != null) {
-    if (details.frame !== mainWin.mainFrame) {
+    if (details.frame !== matchedWin.mainFrame) {
       return false;
     }
     if (details.frame.top !== undefined && details.frame.top !== details.frame) {
@@ -177,30 +192,47 @@ export function shouldInjectIpcSecret(
   return true;
 }
 
-export function assertTrustedIpcSender(
+function assertPinnedWindowIpcSender(
   event: IpcSenderEventLike,
-  mainWin: MainWindowLike | null,
+  targetWin: MainWindowLike | null,
   trustedOrigins: ReadonlySet<string>,
+  label: string,
 ): void {
-  if (!mainWin || mainWin.destroyed || event.sender.id !== mainWin.webContentsId) {
-    throw new Error('Untrusted IPC sender');
+  if (!targetWin || targetWin.destroyed || event.sender.id !== targetWin.webContentsId) {
+    throw new Error(`Untrusted ${label}IPC sender`);
   }
-  if (!event.senderFrame || !mainWin.mainFrame || event.senderFrame !== mainWin.mainFrame) {
-    throw new Error('IPC forbidden from subframe or missing senderFrame');
+  if (!event.senderFrame || !targetWin.mainFrame || event.senderFrame !== targetWin.mainFrame) {
+    throw new Error(`${label ? `${label.trim()} ` : ''}IPC forbidden from subframe or missing senderFrame`);
   }
   const frameUrl = event.senderFrame.url;
   if (!frameUrl) {
-    throw new Error('Untrusted IPC senderFrame URL');
+    throw new Error(`Untrusted ${label}IPC senderFrame URL`);
   }
   let origin: string;
   try {
     origin = new URL(frameUrl).origin;
   } catch {
-    throw new Error('Malformed IPC senderFrame URL');
+    throw new Error(`Malformed ${label}IPC senderFrame URL`);
   }
   if (origin === 'null' || !trustedOrigins.has(origin)) {
-    throw new Error('Untrusted IPC sender origin');
+    throw new Error(`Untrusted ${label}IPC sender origin`);
   }
+}
+
+export function assertTrustedIpcSender(
+  event: IpcSenderEventLike,
+  mainWin: MainWindowLike | null,
+  trustedOrigins: ReadonlySet<string>,
+): void {
+  assertPinnedWindowIpcSender(event, mainWin, trustedOrigins, '');
+}
+
+export function assertFloatingBarIpcSender(
+  event: IpcSenderEventLike,
+  barWin: MainWindowLike | null,
+  trustedOrigins: ReadonlySet<string>,
+): void {
+  assertPinnedWindowIpcSender(event, barWin, trustedOrigins, 'floating bar ');
 }
 
 export function isTrustedNavigationUrl(

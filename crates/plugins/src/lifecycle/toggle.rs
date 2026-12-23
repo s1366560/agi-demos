@@ -172,9 +172,15 @@ impl PluginManager {
             })
             .await?;
         if !enabled {
+            let mut desktop_revoked = Vec::new();
             for id in &result.affected_plugins {
                 self.kernel.events().revoke_executions(id);
+                if was_active && self.has_desktop_capabilities(id, &[]) {
+                    desktop_revoked.push(id.clone());
+                }
             }
+            self.revoke_desktop_leases_if_applicable(&desktop_revoked)
+                .await;
         }
         drop(serial);
         notify.await;

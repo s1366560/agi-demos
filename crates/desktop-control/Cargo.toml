@@ -1,0 +1,23 @@
+[package]
+name = "agistack-desktop-control"
+description = "Unified Desktop hardware arbiter, consent token registry, Electron surface bridge client, and native OS drivers."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agistack-runtime = { path = "../runtime" }
+async-trait.workspace = true
+base64 = "0.22"
+futures.workspace = true
+getrandom = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2"
+tokio.workspace = true
+tokio-tungstenite = "0.24"
+tracing.workspace = true
+uuid.workspace = true

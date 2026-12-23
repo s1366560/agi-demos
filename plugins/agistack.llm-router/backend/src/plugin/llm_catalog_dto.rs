@@ -16,6 +16,7 @@ use agistack_plugin_sdk::native::ScopedHostApi;
 use crate::plugin::llm_secrets::{
     list_configured_providers_via_host, list_vault_providers, EndpointKey,
 };
+use crate::plugin::realtime::RealtimeSlotState;
 
 pub const ACTIVE_BINDING_STORAGE_KEY: &str = "active_binding";
 
@@ -25,6 +26,11 @@ pub struct LlmRouteDeps {
     pub active_meta: Arc<RwLock<(String, String, bool)>>,
     pub(super) bound_endpoint: Arc<RwLock<String>>,
     pub active_base_url: Arc<RwLock<String>>,
+    /// Independent optional Realtime multimodal model slot state.
+    pub realtime_state: Arc<RwLock<RealtimeSlotState>>,
+    /// Monotonic generation counter invalidated on every realtime bind, unbind, and dispose
+    /// so previously cloned `BoundRealtimeBrokerHandle` instances fail closed immediately.
+    pub realtime_gen: Arc<AtomicU64>,
     /// Monotonic generation counter shared between `on_settings_change`, `POST /configure`,
     /// and `on_dispose_sync` so slower earlier rebinds never overwrite newer active state.
     pub rebind_gen: Arc<AtomicU64>,

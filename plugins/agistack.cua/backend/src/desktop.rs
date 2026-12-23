@@ -44,6 +44,9 @@ impl Mount {
             if !helper.is_empty() {
                 builder = builder.helper_path(PathBuf::from(&helper));
             }
+            if let Some(arbiter) = &plugin.hardware_arbiter {
+                builder = builder.hardware_arbiter(Arc::clone(arbiter));
+            }
             let connection = Arc::new(builder.build());
             client = Some(Arc::clone(&connection));
             Arc::new(HelperCuaProvider::new(
@@ -66,6 +69,14 @@ impl Mount {
 }
 
 impl Desktop {
+    pub(super) async fn active_client(&self) -> Option<Arc<CuaClient>> {
+        self.0
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|mount| mount.client.clone())
+    }
+
     pub(super) async fn acquire(
         &self,
         plugin: &CuaPlugin,

@@ -31,6 +31,7 @@ agistack-core = { path = "../../crates/core" }
 agistack-orchestration-contracts = { path = "../../plugins/agistack.orchestration/contracts", features = ["services"] }
 agistack-plan-todo-contracts = { path = "../../plugins/agistack.plan-todo/contracts" }
 agistack-workflows-contracts = { path = "../../plugins/agistack.workflows/contracts", features = ["services"] }
+agistack-desktop-control = { path = "../../crates/desktop-control" }
 agistack-harness = { path = "../../crates/harness" }
 agistack-net-guard = { path = "../../crates/net-guard" }
 agistack-llm = { path = "../../crates/llm" }

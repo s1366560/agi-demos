@@ -8,9 +8,17 @@ rust-version.workspace = true
 publish = false
 
 [dev-dependencies]
+agistack-adapters-cua = { path = "../../crates/adapters-cua" }
+agistack-adapters-mem = { path = "../../crates/adapters-mem" }
+agistack-agent-runtime = { path = "../../plugins/agistack.agent-runtime/backend", features = ["in-host"] }
+agistack-agent-runtime-contracts = { path = "../../plugins/agistack.agent-runtime/contracts" }
+agistack-desktop-control = { path = "../../crates/desktop-control" }
+agistack-dev-workspace-contracts = { path = "../../plugins/agistack.dev-workspace/contracts", features = ["in-host"] }
 agistack-guest-adapters = { path = "../../apps/guest-adapters", features = ["skills-rules"] }
 agistack-lsp-plugin = { path = "../../plugins/agistack.lsp/backend", default-features = false }
 agistack-mcp-plugin = { path = "../../plugins/agistack.mcp/backend", features = ["in-host"] }
+agistack-opensky-contracts = { path = "../../plugins/agistack.opensky/contracts" }
+agistack-opensky-plugin = { path = "../../plugins/agistack.opensky/backend", features = ["in-host"] }
 agistack-orchestration-plugin = { path = "../../plugins/agistack.orchestration/backend", features = ["in-host"] }
 agistack-skills-rules-plugin = { path = "../../plugins/agistack.skills-rules/backend", features = ["in-host"] }
 agistack-workflows-plugin = { path = "../../plugins/agistack.workflows/backend", features = ["in-host"] }

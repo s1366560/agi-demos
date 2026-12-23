@@ -31,10 +31,15 @@ use crate::ws_routes::{HostWsRouteRegistry, ScopedWsPort};
 use crate::{EffectStack, EffectState, ScopePath};
 
 pub use crate::host_ports::{
-    HostModelBinding, HostModelMetadata, HostSandboxProviderBinding, HostSandboxProviderMetadata,
-    InMemoryScopedStorage, SandboxAvailability, SandboxExecRequest, SandboxExecResult,
-    SandboxFsEntry, SandboxFsOp, SandboxFsRequest, SandboxFsResult, ScopedSandboxPort,
-    ScopedSecretPort, ScopedStoragePort,
+    DesktopAudioFrame, DesktopAudioOpenRequest, DesktopAudioRequest, DesktopAudioResponse,
+    DesktopAudioStream, DesktopBrowserRequest, DesktopBrowserResponse, DesktopConsentProposal,
+    DesktopConsentVerdict, DesktopHotkeyBinding, DesktopInputRequest, DesktopInputResponse,
+    DesktopInspectRequest, DesktopInspectResponse, DesktopLeaseScope, DesktopMouseButton,
+    DesktopSurfaceRequest, DesktopSurfaceResponse, HostModelBinding, HostModelMetadata,
+    HostRealtimeModelBinding, HostRealtimeModelMetadata, HostSandboxProviderBinding,
+    HostSandboxProviderMetadata, InMemoryScopedStorage, SandboxAvailability, SandboxExecRequest,
+    SandboxExecResult, SandboxFsEntry, SandboxFsOp, SandboxFsRequest, SandboxFsResult,
+    ScopedDesktopPort, ScopedSandboxPort, ScopedSecretPort, ScopedStoragePort,
 };
 pub use crate::scoped_api::ScopedHostApi;
 
@@ -63,12 +68,15 @@ pub struct HostKernel {
     permissions: PermissionGrantTable,
     active_manifests: Arc<Registry<BTreeMap<String, ActiveManifestEntry>>>,
     next_manifest_id: Arc<AtomicU64>,
+    next_generation: Arc<AtomicU64>,
     secrets: Arc<RwLock<Option<Arc<dyn ScopedSecretPort>>>>,
     storage: Arc<RwLock<Arc<dyn ScopedStoragePort>>>,
     pub(crate) session_artifacts: Arc<std::sync::OnceLock<Arc<dyn crate::SessionArtifactPort>>>,
     pub(crate) journal: crate::journal::JournalPorts,
     sandbox: Arc<RwLock<Option<Arc<dyn ScopedSandboxPort>>>>,
+    desktop: Arc<RwLock<Option<Arc<dyn ScopedDesktopPort>>>>,
     active_model: Arc<Registry<Option<HostModelBinding>>>,
+    active_realtime_model: Arc<Registry<Option<HostRealtimeModelBinding>>>,
     active_sandbox_provider: Arc<Registry<Option<HostSandboxProviderBinding>>>,
     pub(crate) settings_default_overlays: Arc<RwLock<BTreeMap<String, Value>>>,
 }
@@ -108,12 +116,15 @@ impl HostKernel {
             permissions,
             active_manifests: Default::default(),
             next_manifest_id: Default::default(),
+            next_generation: Default::default(),
             secrets: Arc::new(RwLock::new(None)),
             storage: Arc::new(RwLock::new(Arc::new(InMemoryScopedStorage::new()))),
             session_artifacts: Default::default(),
             journal: Default::default(),
             sandbox: Arc::new(RwLock::new(None)),
+            desktop: Arc::new(RwLock::new(None)),
             active_model,
+            active_realtime_model: Default::default(),
             active_sandbox_provider: Default::default(),
             settings_default_overlays: Arc::new(RwLock::new(BTreeMap::new())),
         }
@@ -262,6 +273,16 @@ impl HostKernel {
         self.sandbox.read().ok().and_then(|g| g.clone())
     }
 
+    pub fn attach_desktop_port(&self, port: Arc<dyn ScopedDesktopPort>) {
+        if let Ok(mut guard) = self.desktop.write() {
+            *guard = Some(port);
+        }
+    }
+
+    pub fn desktop_port(&self) -> Option<Arc<dyn ScopedDesktopPort>> {
+        self.desktop.read().ok().and_then(|g| g.clone())
+    }
+
     pub(crate) fn set_active_model(
         &self,
         effects: &crate::effect::EffectStack,
@@ -325,6 +346,104 @@ impl HostKernel {
     /// Clear the active model binding if it is owned by `plugin_id`.
     pub fn clear_active_model_if_owner(&self, plugin_id: &str) {
         if let Ok(mut guard) = self.active_model.write() {
+            if guard
+                .as_ref()
+                .is_some_and(|binding| binding.metadata.owner_plugin == plugin_id)
+            {
+                *guard = None;
+            }
+        }
+    }
+
+    /// Bind the active realtime model handle for an active plugin [`EffectStack`].
+    pub fn set_active_realtime_model(
+        &self,
+        effects: &crate::effect::EffectStack,
+        binding: HostRealtimeModelBinding,
+    ) -> RuntimeResult<()> {
+        let mut guard = self
+            .active_realtime_model
+            .write()
+            .map_err(|_| RuntimeError::Other("active realtime model lock poisoned".into()))?;
+        if effects.state() != crate::effect::EffectState::Active {
+            return Err(RuntimeError::Other(format!(
+                "plugin '{}' is disposing or disposed; cannot bind active realtime model",
+                binding.metadata.owner_plugin
+            )));
+        }
+        *guard = Some(binding);
+        Ok(())
+    }
+
+    pub(crate) fn active_realtime_model_binding(&self) -> Option<HostRealtimeModelBinding> {
+        self.active_realtime_model
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+    }
+
+    /// Return metadata for the currently bound active realtime model.
+    pub fn active_realtime_model_metadata(&self) -> Option<HostRealtimeModelMetadata> {
+        self.active_realtime_model
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|b| b.metadata.clone()))
+    }
+
+    /// Return both metadata and downcast handle for the currently bound active realtime model.
+    pub fn active_realtime_model_handle<T: Send + Sync + 'static>(
+        &self,
+    ) -> Option<(HostRealtimeModelMetadata, Arc<T>)> {
+        let binding = self.active_realtime_model_binding()?;
+        let typed = binding.downcast::<T>()?;
+        Some((binding.metadata, typed))
+    }
+
+    /// Clear the active realtime model binding if owned by `(plugin_id, owner_generation)`
+    /// for an active [`EffectStack`].
+    pub(crate) fn clear_active_realtime_model(
+        &self,
+        effects: &crate::effect::EffectStack,
+        plugin_id: &str,
+        owner_generation: u64,
+    ) -> RuntimeResult<()> {
+        let mut guard = self
+            .active_realtime_model
+            .write()
+            .map_err(|_| RuntimeError::Other("active realtime model lock poisoned".into()))?;
+        if effects.state() != crate::effect::EffectState::Active {
+            return Err(RuntimeError::Other(format!(
+                "plugin '{plugin_id}' is disposing or disposed; cannot clear active realtime model"
+            )));
+        }
+        if guard.as_ref().is_some_and(|binding| {
+            binding.metadata.owner_plugin == plugin_id
+                && binding.owner_generation() == owner_generation
+        }) {
+            *guard = None;
+        }
+        Ok(())
+    }
+
+    /// Clear the active realtime model binding only if owned by `(plugin_id, owner_generation)`.
+    pub(crate) fn clear_active_realtime_model_if_owner_generation(
+        &self,
+        plugin_id: &str,
+        owner_generation: u64,
+    ) {
+        if let Ok(mut guard) = self.active_realtime_model.write() {
+            if guard.as_ref().is_some_and(|binding| {
+                binding.metadata.owner_plugin == plugin_id
+                    && binding.owner_generation() == owner_generation
+            }) {
+                *guard = None;
+            }
+        }
+    }
+
+    /// Clear the active realtime model binding if it is owned by `plugin_id`.
+    pub fn clear_active_realtime_model_if_owner(&self, plugin_id: &str) {
+        if let Ok(mut guard) = self.active_realtime_model.write() {
             if guard
                 .as_ref()
                 .is_some_and(|binding| binding.metadata.owner_plugin == plugin_id)

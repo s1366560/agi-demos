@@ -37,6 +37,7 @@ pub fn mount_plan_mode_policy(bus: &HostEventBus, plans: PlanService, effects: &
                         read_only: env.payload["read_only"].as_bool().unwrap_or(false),
                         mutating: env.payload["mutating"].as_bool().unwrap_or(true),
                         elevated: env.payload["elevated"].as_bool().unwrap_or(true),
+                        host_consent_surface: false,
                     },
                     arguments: Arc::new(env.payload["arguments"].clone()),
                     parent_token: None,

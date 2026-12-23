@@ -85,9 +85,16 @@ export interface AgiStackDesktopBridge {
   updater?: DesktopUpdaterBridge;
 }
 
+export interface AgiStackSurfaceBarBridge {
+  resize: (width: number, height: number) => Promise<boolean>;
+  hide: () => Promise<boolean>;
+  focusMain: () => Promise<boolean>;
+}
+
 declare global {
   interface Window {
     agistackDesktop?: AgiStackDesktopBridge;
+    agistackSurfaceBar?: AgiStackSurfaceBarBridge;
   }
 }
 

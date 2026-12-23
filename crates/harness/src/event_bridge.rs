@@ -86,6 +86,7 @@ pub struct DiscoveredEventTool {
     pub read_only: bool,
     pub mutating: bool,
     pub elevated: bool,
+    pub host_consent_surface: bool,
 }
 
 /// Snapshot of tools dynamically advertised by all active plugins via `tools.catalog`.
@@ -213,6 +214,17 @@ impl EventBusToolHost {
                     let ro = raw_ro && !muta && !elev;
                     (ro, muta, elev)
                 };
+                let declared_consent = item
+                    .get("host_consent_surface")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let host_consent_surface = !contradictory
+                    && declared_consent
+                    && requests.provider_holds_capability(
+                        &tool_invoke_topic(name),
+                        &plugin_id,
+                        "desktop:consent",
+                    );
 
                 tools.insert(
                     name.to_string(),
@@ -226,6 +238,7 @@ impl EventBusToolHost {
                         read_only,
                         mutating,
                         elevated,
+                        host_consent_surface,
                     },
                 );
             }
@@ -360,6 +373,7 @@ impl ToolHost for EventBusToolHost {
                 read_only: t.read_only,
                 mutating: t.mutating,
                 elevated: t.elevated,
+                host_consent_surface: t.host_consent_surface,
             })
             .unwrap_or_else(ToolRiskMetadata::fail_closed)
     }
@@ -633,6 +647,7 @@ impl PreExecutePolicy for EventBusToolPolicy {
                         "read_only": exec.risk.read_only,
                         "mutating": exec.risk.mutating,
                         "elevated": exec.risk.elevated,
+                        "host_consent_surface": exec.risk.host_consent_surface,
                         "denied_reason": null,
                     }),
                 ),
@@ -758,3 +773,6 @@ pub use registration::{
 #[cfg(test)]
 #[path = "event_bridge_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod consent_tests;

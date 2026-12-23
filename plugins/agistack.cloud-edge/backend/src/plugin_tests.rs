@@ -236,6 +236,26 @@ async fn session_execution_target_defaults_to_local_and_switches_to_cloud() {
     let resp = (get.handler)(req).await;
     let body = body_json(resp);
     assert_eq!(body["target"]["mode"], "cloud");
+
+    // Remote Cloud target MUST reject turn overrides and inline attachments fail-closed.
+    for extra in [
+        json!({ "session_id": "s-1", "tenant_id": "default", "message": "hi", "has_overrides": true }),
+        json!({ "session_id": "s-1", "tenant_id": "default", "message": "hi", "has_inline_attachments": true }),
+    ] {
+        let env = agistack_runtime::EventEnvelope::new(
+            TOPIC_AGENT_EXECUTION_DISPATCH,
+            "agistack.agent-runtime",
+            &PrincipalContext::local_desktop(),
+            extra,
+        );
+        let err = kernel.events().request_bail(env).await.expect_err(
+            "remote cloud session MUST reject overrides/inline_attachments fail-closed",
+        );
+        assert!(
+            err.to_string().contains("unsupported remote request"),
+            "expected explicit unsupported remote request error, got: {err}"
+        );
+    }
 }
 
 #[path = "dispatch_recovery_tests.rs"]
