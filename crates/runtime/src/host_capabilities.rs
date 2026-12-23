@@ -588,7 +588,7 @@ pub fn contract_version_satisfies(version: &str, range: &str) -> Result<bool, St
         return Err("contract range must not be empty".into());
     }
     if trimmed == "*" {
-        return Ok(true);
+        return Ok(ver.pre.is_none());
     }
     let mut has_clause = false;
     for or_clause in trimmed.split("||") {
@@ -599,20 +599,24 @@ pub fn contract_version_satisfies(version: &str, range: &str) -> Result<bool, St
         has_clause = true;
         let mut all_ok = true;
         let mut has_token = false;
+        let mut prerelease_opted_in = ver.pre.is_none();
         for token in clause
             .split(|c: char| c.is_ascii_whitespace() || c == ',')
             .filter(|t| !t.is_empty())
         {
             has_token = true;
-            if !matches_comparator(&ver, token)? {
+            let (matched, opt_in) = matches_comparator(&ver, token)?;
+            if opt_in {
+                prerelease_opted_in = true;
+            }
+            if !matched {
                 all_ok = false;
-                break;
             }
         }
         if !has_token {
             return Err(format!("empty comparator in range '{range}'"));
         }
-        if all_ok {
+        if all_ok && prerelease_opted_in {
             return Ok(true);
         }
     }
@@ -657,21 +661,32 @@ fn validate_semver_range(range: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<bool, String> {
+fn same_core_prerelease(ver: &ParsedSemVer, base: &ParsedSemVer) -> bool {
+    base.pre.is_some()
+        && ver.major == base.major
+        && ver.minor == base.minor
+        && ver.patch == base.patch
+}
+
+fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<(bool, bool), String> {
     if matches!(comp, "*" | "x" | "X") {
-        return Ok(true);
+        return Ok((true, false));
     }
     if let Some(rest) = comp.strip_prefix(">=") {
-        return Ok(ver >= &ParsedSemVer::parse(rest)?);
+        let base = ParsedSemVer::parse(rest)?;
+        return Ok((ver >= &base, same_core_prerelease(ver, &base)));
     }
     if let Some(rest) = comp.strip_prefix("<=") {
-        return Ok(ver <= &ParsedSemVer::parse(rest)?);
+        let base = ParsedSemVer::parse(rest)?;
+        return Ok((ver <= &base, same_core_prerelease(ver, &base)));
     }
     if let Some(rest) = comp.strip_prefix('>') {
-        return Ok(ver > &ParsedSemVer::parse(rest)?);
+        let base = ParsedSemVer::parse(rest)?;
+        return Ok((ver > &base, same_core_prerelease(ver, &base)));
     }
     if let Some(rest) = comp.strip_prefix('<') {
-        return Ok(ver < &ParsedSemVer::parse(rest)?);
+        let base = ParsedSemVer::parse(rest)?;
+        return Ok((ver < &base, same_core_prerelease(ver, &base)));
     }
     if let Some(rest) = comp.strip_prefix('^') {
         let base = ParsedSemVer::parse(rest)?;
@@ -697,7 +712,10 @@ fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<bool, String> {
                 pre: None,
             }
         };
-        return Ok(ver >= &base && ver < &upper);
+        return Ok((
+            ver >= &base && ver < &upper,
+            same_core_prerelease(ver, &base),
+        ));
     }
     if let Some(rest) = comp.strip_prefix('~') {
         let base = ParsedSemVer::parse(rest)?;
@@ -707,10 +725,14 @@ fn matches_comparator(ver: &ParsedSemVer, comp: &str) -> Result<bool, String> {
             patch: 0,
             pre: None,
         };
-        return Ok(ver >= &base && ver < &upper);
+        return Ok((
+            ver >= &base && ver < &upper,
+            same_core_prerelease(ver, &base),
+        ));
     }
     let rest = comp.strip_prefix('=').unwrap_or(comp);
-    Ok(ver == &ParsedSemVer::parse(rest)?)
+    let base = ParsedSemVer::parse(rest)?;
+    Ok((ver == &base, same_core_prerelease(ver, &base)))
 }
 
 fn is_valid_service_name(name: &str) -> bool {
