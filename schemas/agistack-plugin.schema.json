@@ -36,6 +36,15 @@
         { "$ref": "#/$defs/processGrant" },
         { "const": "ui:notify" }
       ]
+    },
+    "toolGrant": {
+      "type": "string",
+      "anyOf": [
+        { "enum": ["event:intercept:tools.catalog", "session:delegate:management"] },
+        { "pattern": "^event:handle:tools\\.invoke\\.[A-Za-z0-9_-]+$" },
+        { "pattern": "^event:request:host\\.plugins\\.(manage|market|runtime_inspect|session_plugin|recommend)$" },
+        { "$ref": "#/$defs/externalRequest" }
+      ]
     }
   },
   "allOf": [
@@ -57,7 +66,7 @@
     {
       "if": { "properties": { "runtime": { "anyOf": [
         { "required": ["execution"] },
-        { "required": ["activation"] }
+        { "required": ["activation"], "properties": { "activation": { "const": "on_request" } } }
       ] } } },
       "then": {
         "required": ["routes", "permissions"],
@@ -116,6 +125,74 @@
             "settings_view": { "type": "null" },
             "commands": { "items": { "properties": { "event_topic": { "type": "null" } } } }
           } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "runtime": {
+        "required": ["activation"], "properties": { "activation": { "const": "on_tool" } }
+      } } },
+      "then": {
+        "required": ["provides", "events", "permissions"],
+        "properties": {
+          "schema_version": { "const": "2.2" },
+          "runtime": {
+            "required": ["parallel", "tools"],
+            "properties": {
+              "kind": { "const": "wasm_module" },
+              "parallel": { "const": true },
+              "execution": false,
+              "tools": {
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "properties": { "name": { "pattern": "^[A-Za-z0-9_-]+$" } } }
+              },
+              "allowed_host_tools": { "maxItems": 0 },
+              "mcp_servers": { "maxItems": 0 }
+            }
+          },
+          "provides": { "minItems": 1, "uniqueItems": true, "items": { "pattern": "^tool:[A-Za-z0-9_-]+$" } },
+          "permissions": {
+            "required": ["required"],
+            "properties": {
+              "required": {
+                "contains": { "const": "event:intercept:tools.catalog" },
+                "allOf": [{ "contains": { "pattern": "^event:handle:tools\\.invoke\\." } }],
+                "items": { "$ref": "#/$defs/toolGrant" }
+              },
+              "optional": { "items": { "$ref": "#/$defs/toolGrant" } },
+              "declares": { "maxItems": 0 }
+            }
+          },
+          "events": {
+            "required": ["handles", "intercepts"],
+            "properties": {
+              "publishes": { "maxItems": 0 },
+              "subscribes": { "maxItems": 0 },
+              "handles": {
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "properties": { "topic": { "pattern": "^tools\\.invoke\\.[A-Za-z0-9_-]+$" } } }
+              },
+              "intercepts": {
+                "minItems": 1,
+                "maxItems": 1,
+                "items": { "properties": { "topic": { "const": "tools.catalog" }, "short_circuit": { "const": false } } }
+              }
+            }
+          },
+          "routes": { "maxItems": 0 },
+          "projections": { "maxItems": 0 },
+          "settings": { "$ref": "#/$defs/defaultSettings" },
+          "assets": { "additionalProperties": { "type": "null" } },
+          "ui": {
+            "properties": {
+              "settings_view": { "type": "null" },
+              "isolation": false,
+              "notifications": false
+            },
+            "additionalProperties": { "maxItems": 0 }
+          }
         }
       }
     }
@@ -261,8 +338,8 @@
           "description": "Use a dedicated worker for a trusted signed Wasm module. Schema 2.2 requires activation = on_request."
         },
         "activation": {
-          "const": "on_request",
-          "description": "on_request starts the worker on the first authorized request. Omit both execution and activation to keep the existing runtime."
+          "enum": ["on_request", "on_tool"],
+          "description": "on_request starts the worker on the first authorized request. on_tool uses the signed static catalog and starts in-process event handlers on demand. Omit both execution and activation to keep the existing runtime."
         },
         "kind": {
           "type": "string",
