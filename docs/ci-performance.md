@@ -11,7 +11,15 @@
 | 签名包 E2E | 把测试加入对应的 `test-plugin-*` 目标。Catalog 覆盖目录、首装和 Profile，Sessions 覆盖会话和数据，Automation 覆盖 Bot 和调度，Tools E2E 覆盖工作区、进程和 MCP。仅 Tools E2E 安装 clangd。按实测耗时平衡分组，迁移后检查用例没有丢失或重复。 |
 | Web 与 Electron | 先运行架构检查。安装依赖时跳过不需要的 Electron 二进制下载。工作区类型检查只跑一次，随后执行 `make test-web` 和 `make ci-web-bundle`，保留 JS gzip 总量小于 512000 字节的限制。独立 Web 构建仍需类型检查。 |
 
-保留原有检查名称。`rust-check` 汇总 `rust` 和 `bench`，`tools-check` 汇总 `tools-rust` 和 `tools-e2e`。两个汇总作业都要在上游失败时运行，并逐项要求 `success`。新增依赖时同步检查 `needs` 和成功条件，避免跳过、取消或失败被当作通过。保留其他签名套件各自的结果。
+保留原有检查名称。`rust-check` 汇总 `rust` 和 `bench`，`tools-check` 汇总 `tools-rust` 和 `tools-e2e`。两个汇总作业都要在上游失败时运行，并依据 `plan` 的输出逐项要求执行作业为 `success`、未触发作业为 `skipped`，避免规划失败、取消或非授权跳过被当作通过。`signed-catalog`、`signed-sessions`、`signed-automation` 共享 `&signed-steps` 锚点并保留各自原检查名称。
+
+## PR 增量规划与全量兜底
+
+- [ci-impact.mjs](../scripts/ci-impact.mjs) 与 [ci-graph.mjs](../scripts/lib/ci-graph.mjs) 在 `plan` 作业中用纯 Node.js 解析 Cargo 依赖图（正向与反向闭包）及签名 E2E 映射，无需下载 Rust 工具链即可计算本次 PR 需要执行的作业、受影响的 crate 子集、受影响的 wasm32 目标（由 [ci-run-wasm.mjs](../scripts/ci-run-wasm.mjs) 执行）以及受影响的 `ts-rs` 输出目录（由 `scripts/export-ts.mjs --check --packages ...` 执行）。
+- **Fail-Closed 与全量兜底**：`push` 到 `main`、`workflow_dispatch`、带 `ci:full` PR 标签、提交信息含 `[ci full]`、改动全局构建或工作流文件（`Cargo.toml`、`Cargo.lock`、`Makefile`、`rust-toolchain.toml`、`.node-version`、`.github/workflows/ci.yml` 及 `scripts/ci-impact.mjs` / `scripts/lib/ci-graph.mjs` / `scripts/plugin-governance/toml.mjs` / `scripts/ci-run-wasm.mjs` / `scripts/export-ts.mjs`）、增删未注册成员 `Cargo.toml`、`git diff` 失败或为空，或出现未归类路径 / 未映射新插件时，自动回退全量 CI；反向受影响 crate 达到 60 个以上时，自动将 `rust_scope` 与 `wasm_plan` 升级为全工作区执行。
+- **零测试丢失**：`plan` 作业在每次运行必跑 `scripts/check-arch-constraints.mjs`、`scripts/check-toolchains.mjs`，改动 `scripts/`、`tests/e2e/lib/`、`tests/e2e/cua/window_filter*.mjs`、`Dockerfile*`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`packages/plugin-sdk/package.json` 或插件清单/`package.json` 时运行纯 Node 的 `make test-scripts-node`（`Dockerfile*` 同时触发 `make test-k8s`）；依赖 `cargo` 的 `scripts/plugin-workspace.test.mjs`、`scripts/export-ts.test.mjs` 与聚合入口 `scripts/plugin-governance.test.mjs`（含 `inventory-deps.test.mjs` 的真实清单、版本一致性与 `pnpm-lock.yaml` 校验）留在 `rust` 作业并在相关脚本、依赖闭包、`pnpm-lock.yaml` / `pnpm-workspace.yaml`（对称覆盖）或插件清单/UI `package.json` 改动时自动触发 `run_rust=true`；依赖已编译 `agistack-host` 与 `pnpm` 依赖的 `scripts/plugin-governance/policy-parity.test.mjs` 随 `make test-plugin-catalog` 在 `signed-catalog` 与市场验证中真实执行，`scripts/lib/check-market-publication.test.mjs` 由市场工作流 `build-and-verify` 直接触发覆盖，不在 `ci.yml` 无效重复。
+- **市场只读 PR 跳过无关 6 平台编译**：[plugin-market-index.yml](../.github/workflows/plugin-market-index.yml) 在 `pull_request` 上向 [plugin-programs.yml](../.github/workflows/plugin-programs.yml) 传入 `changed_only=true`。仅当改动触及 `agistack-browser-mcp` / `agistack-lsp-mcp` 的 5-crate 闭包、`plugins/agistack.{browser,lsp}`、`apps/host/src/plugin_cli`、`crates/plugins/src/program.rs`、`scripts/plugin-programs.mjs` 或市场工作流本身（以及 `ci:full` / `[ci full]`）时才触发 6 平台交叉编译；主分支推送、定时任务和手动发布逻辑保持不变。
+- **防漂移维护**：新增官方插件、签名 E2E 文件、跨目录脚本助手或 `make wasm` 目标 crate 时，同步更新 [ci-graph.mjs](../scripts/lib/ci-graph.mjs) 与 [ci-impact.mjs](../scripts/ci-impact.mjs)，[ci-impact.test.mjs](../scripts/ci-impact.test.mjs)（含全部 12 类 CI 测试套件的传递导入闭合守卫）与 [export-ts.test.mjs](../scripts/export-ts.test.mjs) 会自动检测覆盖漂移。本地可用 `make ci-plan` 预览已提交分支相对 `main` 的增量执行计划。
 
 ## 构建一次，隔离签名
 
@@ -43,7 +51,8 @@ CI 和[市场工作流](../.github/workflows/plugin-market-index.yml)分别按 P
 ```sh
 actionlint
 make -n test-plugin-packages
-node --test scripts/ci-timings.test.mjs scripts/signed-packages.test.mjs
+make ci-plan
+node --test scripts/ci-impact.test.mjs scripts/export-ts.test.mjs scripts/ci-timings.test.mjs scripts/signed-packages.test.mjs
 ```
 
 `make -n` 只展示命令。实际运行受影响的目标，例如 `make test-plugin-tools` 同时覆盖原生测试和 Tools E2E。`make ci` 覆盖本地平台检查、编译基准和 Web 构建，四组签名测试另跑 `make test-plugin-packages`。修改工作流后查看 GitHub 上真实的作业依赖、失败传播和执行耗时。
