@@ -316,7 +316,7 @@ async fn health(State(state): State<ApiState>) -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok".into(),
         profile: state.profile.clone(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: state.plugin_manager.host_version().to_owned(),
         active_capabilities: state.kernel.context().active_capabilities(),
         active_plugins: state
             .kernel
@@ -329,4 +329,68 @@ async fn health(State(state): State<ApiState>) -> Json<HealthResponse> {
 
 async fn get_profile(State(state): State<ApiState>) -> Json<HealthResponse> {
     health(State(state)).await
+}
+
+#[cfg(test)]
+mod health_version_tests {
+    use super::*;
+    use agistack_plugins::PluginManager;
+    use agistack_runtime::HostKernel;
+    use agistack_vault_auth::TenantUserStore;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    use crate::tests::NoopWasmJsExecutor;
+
+    async fn fetch_health_json(app: &Router, uri: &str) -> HealthResponse {
+        let req = Request::builder()
+            .uri(uri)
+            .header("x-host-version", "9.9.9-spoofed")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn health_and_profile_reflect_immutable_host_version_and_match_snapshot() {
+        let cases = [
+            (None, "0.2.0"),
+            (Some(""), "0.2.0"),
+            (Some("   "), "0.2.0"),
+            (Some("0.3.0-beta.1"), "0.3.0-beta.1"),
+            (Some("0.3.0"), "0.3.0"),
+        ];
+        for (raw_version, expected) in cases {
+            let dir = std::env::temp_dir().join(format!("agistack-health-ver-{}", Uuid::new_v4()));
+            let kernel = HostKernel::new("desktop");
+            let pm = PluginManager::new_with_host_version(
+                "desktop",
+                &dir,
+                kernel.clone(),
+                Arc::new(NoopWasmJsExecutor),
+                raw_version,
+            )
+            .unwrap();
+            let snapshot = pm.host_capabilities_snapshot();
+            assert_eq!(snapshot.host_version, expected);
+            assert_eq!(snapshot.host_api, "0.2.0");
+
+            let identity = Arc::new(TenantUserStore::open_in_memory().unwrap());
+            let state = ApiState::new("desktop", kernel, pm, identity).with_require_auth(false);
+            let app = build_router(state, None);
+
+            let health = fetch_health_json(&app, "/health?version=9.9.9").await;
+            let profile = fetch_health_json(&app, "/api/v1/profile?version=9.9.9").await;
+            assert_eq!(health.version, expected);
+            assert_eq!(profile.version, expected);
+            assert_eq!(health.version, snapshot.host_version);
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

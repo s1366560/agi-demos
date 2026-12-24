@@ -140,9 +140,10 @@ where appropriate).
    - `package` completes all 6 targets (`linux-x64`, `linux-arm64`, `darwin-x64`,
      `darwin-arm64`, `win32-x64`, `win32-arm64`), including `Sign, notarize, and staple macOS
      DMG`, `verify-packaged`, and `desktop-verify-os-signature`.
-   - `publish` verifies all 23 staged release files (6 installers, 2 DMGs, 4 blockmaps,
-     5 manifests, 5 Ed25519 `.sig` files, and `SHA256SUMS.txt`) and writes a summary showing
-     `Apple OS Signed: true` and `Windows OS Signed: false`.
+   - `publish` verifies all 25 staged release files (6 installers, 2 DMGs, 4 blockmaps,
+     5 manifests, 5 manifest Ed25519 `.sig` files, `host-contracts.json`, `host-contracts.json.sig`,
+     and `SHA256SUMS.txt`) and writes a summary showing `Apple OS Signed: true`,
+     `Windows OS Signed: false`, and per-platform embedded Host binary SHA-256 receipts.
 
 ### 4.2 Real-Machine macOS Acceptance Check (Quarantine + Gatekeeper + Stapler)
 
@@ -198,3 +199,21 @@ Once macOS acceptance checks pass:
    variables), set `DESKTOP_REQUIRE_OS_SIGNING` to `true`.
 2. Verify all future `desktop-v*` tag releases fail closed if any Apple signing or notarization
    credential is removed, expired, or misconfigured.
+
+## 5. Host Contracts Export & Minimal Version Sync (`0.3.0-beta.1` -> `0.3.0`)
+
+Each of the 6 `package` matrix runners compiles `agistack-host` with
+`AGISTACK_RELEASE_VERSION=<desktop-version>` (sourced from `apps/desktop/package.json` and
+validated against the release tag/input in `preflight`) while keeping root `Cargo.toml`
+`[workspace.package] version = "0.2.0"` and `Cargo.lock` untouched so `host_api = "0.2.0"`
+remains compatible with all existing `^0.2.0` plugins and avoids unrelated plugin payload drift.
+
+After packaging and OS code-signature verification, each runner executes its actual packaged
+`agistack-host export-contracts --profile desktop --expected-version <version> --expected-os-arch <os-arch> --require-plugin-host`
+binary in pure in-memory mode. The `publish` job merges all 6 platform exports into a single
+canonical `host-contracts.json`, binds real-byte installer/blockmap/DMG SHA-256 and SHA-512
+digests plus per-platform embedded `agistack-host` and `agistack-plugin-host` SHA-256 digests,
+signs `host-contracts.json.sig` with `DESKTOP_UPDATE_SIGNING_KEY_B64`, records all 24 payloads in
+`SHA256SUMS.txt` (25 total release assets), and enforces all release-readiness gates (beta cannot
+unlock stable, missing platform / signature mismatch / unsupported platform / unknown contract /
+same-version content drift all fail closed).
