@@ -1,7 +1,7 @@
 //! Contract-Aware Market Index v2 (`/v2/index.json`) generation, parsing, and
 //! signed host-compatibility baseline policy (`market/host-compatibility.json`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,10 @@ pub struct HostCompatibilityPolicy {
     #[serde(default)]
     pub legacy_v1_caps: BTreeMap<String, String>,
     #[serde(default)]
+    pub legacy_v1_allowed_versions: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub legacy_v1_upgrade_notes: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
     pub package_overrides: BTreeMap<String, PackageContractOverride>,
 }
 
@@ -61,6 +65,25 @@ impl HostCompatibilityPolicy {
                 "unsupported compatibility policy schema_version {}, expected 1",
                 policy.schema_version
             ));
+        }
+        for (plugin_id, allowed) in &policy.legacy_v1_allowed_versions {
+            if !policy.legacy_v1_caps.contains_key(plugin_id) {
+                return Err(format!(
+                    "legacy_v1_allowed_versions for '{plugin_id}' requires a matching legacy_v1_caps entry"
+                ));
+            }
+            if allowed.is_empty() {
+                return Err(format!(
+                    "legacy_v1_allowed_versions for '{plugin_id}' must not be empty"
+                ));
+            }
+        }
+        for plugin_id in policy.legacy_v1_upgrade_notes.keys() {
+            if !policy.legacy_v1_caps.contains_key(plugin_id) {
+                return Err(format!(
+                    "legacy_v1_upgrade_notes for '{plugin_id}' requires a matching legacy_v1_caps entry"
+                ));
+            }
         }
         Ok(policy)
     }
@@ -112,6 +135,142 @@ impl HostCompatibilityPolicy {
             }
         }
         Ok(())
+    }
+
+    /// Filter Legacy v1 `versions[]` for a capped plugin so frozen 0.2.0 clients
+    /// see only verified compatible releases (never exposing upgrade-gated
+    /// versions such as 0.4.0 in Details or Installed-tab update pickers).
+    pub(super) fn filter_legacy_v1_versions(
+        &self,
+        plugin_id: &str,
+        cap_ver: &semver::Version,
+        all_versions: &BTreeMap<semver::Version, Value>,
+    ) -> Result<Vec<Value>, String> {
+        let filtered: Vec<Value> = if let Some(allowed) =
+            self.legacy_v1_allowed_versions.get(plugin_id)
+        {
+            let mut allowed_set = BTreeSet::new();
+            for raw in allowed {
+                let parsed = semver::Version::parse(raw).map_err(|_| {
+                    format!("invalid legacy_v1_allowed_versions entry '{raw}' for {plugin_id}")
+                })?;
+                if &parsed > cap_ver {
+                    return Err(format!(
+                        "legacy_v1_allowed_versions entry {plugin_id}@{raw} exceeds legacy_v1_caps {cap_ver}"
+                    ));
+                }
+                if !all_versions.contains_key(&parsed) {
+                    return Err(format!(
+                        "legacy_v1_allowed_versions requires {plugin_id}@{raw}, which is missing from verified releases"
+                    ));
+                }
+                allowed_set.insert(parsed);
+            }
+            if !allowed_set.contains(cap_ver) {
+                return Err(format!(
+                    "legacy_v1_allowed_versions for {plugin_id} must include legacy_v1_caps version {cap_ver}"
+                ));
+            }
+            all_versions
+                .iter()
+                .rev()
+                .filter(|(ver, _)| allowed_set.contains(*ver))
+                .map(|(_, desc)| desc.clone())
+                .collect()
+        } else {
+            all_versions
+                .iter()
+                .rev()
+                .filter(|(ver, desc)| {
+                    if *ver > cap_ver {
+                        return false;
+                    }
+                    if *ver == cap_ver {
+                        return true;
+                    }
+                    let has_upgrade_gate = desc
+                        .get("contracts")
+                        .and_then(Value::as_object)
+                        .is_some_and(|c| {
+                            c.get("min_host_version").and_then(Value::as_str).is_some()
+                                || c.get("min_client_version")
+                                    .and_then(Value::as_str)
+                                    .is_some()
+                        });
+                    !has_upgrade_gate
+                })
+                .map(|(_, desc)| desc.clone())
+                .collect()
+        };
+        if filtered.is_empty() {
+            return Err(format!(
+                "legacy v1 filter removed all versions for {plugin_id} (cap {cap_ver})"
+            ));
+        }
+        Ok(filtered)
+    }
+
+    /// Append optional localized plain-text upgrade guidance to Legacy v1 summary
+    /// metadata ONLY when newer upgrade-gated releases exist above `cap_ver`.
+    /// Never mutates `.agipkg` manifests or v2 index entries.
+    pub(super) fn apply_legacy_v1_upgrade_note(
+        &self,
+        plugin_id: &str,
+        cap_ver: &semver::Version,
+        all_versions: &BTreeMap<semver::Version, Value>,
+        v1_value: &mut Value,
+    ) {
+        if !all_versions.keys().any(|ver| ver > cap_ver) {
+            return;
+        }
+        let Some(notes) = self.legacy_v1_upgrade_notes.get(plugin_id) else {
+            return;
+        };
+        let base_desc = v1_value
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if let Some(en_note) = notes.get("en").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            let combined = if base_desc.is_empty() {
+                en_note.to_owned()
+            } else {
+                format!("{base_desc} {en_note}")
+            };
+            v1_value["description"] = Value::String(combined);
+        }
+        if let Some(obj) = v1_value.as_object_mut() {
+            let locales = obj.entry("locales").or_insert_with(|| json!({}));
+            if let Some(locale_map) = locales.as_object_mut() {
+                for (lang, raw_note) in notes {
+                    let note = raw_note.trim();
+                    if note.is_empty() {
+                        continue;
+                    }
+                    if let Some(meta) = locale_map.get_mut(lang).and_then(Value::as_object_mut) {
+                        let cur = meta
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&base_desc)
+                            .trim();
+                        let combined = if cur.is_empty() {
+                            note.to_owned()
+                        } else {
+                            format!("{cur} {note}")
+                        };
+                        meta.insert("description".into(), Value::String(combined));
+                    } else {
+                        let combined = if base_desc.is_empty() {
+                            note.to_owned()
+                        } else {
+                            format!("{base_desc} {note}")
+                        };
+                        locale_map.insert(lang.clone(), json!({ "description": combined }));
+                    }
+                }
+            }
+        }
     }
 }
 
