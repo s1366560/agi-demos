@@ -59,6 +59,8 @@ fn inspect(root: &Path, path: PathBuf) -> Result<(Version, Release), String> {
             format!("data:image/svg+xml;base64,{}", STANDARD.encode(icon.bytes))
         }
     });
+    let contracts =
+        crate::compat_resolver::extract_version_contracts_from_manifest(&manifest, &pkg.contracts);
     let entry = MarketVersionEntry {
         install_spec: Some(spec.clone()),
         signer_key_id: pkg.signer_key_id,
@@ -68,6 +70,8 @@ fn inspect(root: &Path, path: PathBuf) -> Result<(Version, Release), String> {
         published_at: published_at.clone(),
         download_url: None,
         sha256: Some(digest),
+        contracts: Some(contracts),
+        visibility: None,
     };
     let summary = MarketPluginSummary {
         locales: locales(&pkg.files)?,
@@ -94,6 +98,7 @@ fn inspect(root: &Path, path: PathBuf) -> Result<(Version, Release), String> {
         installed_version: None,
         update_available: false,
         compatibility: None,
+        resolution: None,
     };
     Ok((
         version,

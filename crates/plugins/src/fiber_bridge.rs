@@ -215,6 +215,16 @@ pub struct PluginUpdateCandidate {
     pub compatibility: CompatibilityReport,
     #[serde(default)]
     pub available_versions: Vec<String>,
+    #[serde(default)]
+    pub requires_client_upgrade: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_host_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_client_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_contracts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

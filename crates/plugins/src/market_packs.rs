@@ -27,10 +27,15 @@ pub(crate) fn official_remote(
     if item.install_spec != item.id || !agistack_runtime::is_valid_plugin_id(&item.id) {
         return Err("invalid or preview-only market entry".into());
     }
+    let target_version = item
+        .resolution
+        .as_ref()
+        .and_then(|r| r.latest_installable_version.as_deref())
+        .unwrap_or(&item.version);
     let version = item
         .versions
         .iter()
-        .find(|v| v.version == item.version)
+        .find(|v| v.version == target_version)
         .ok_or("missing market release")?;
     let url = version
         .download_url

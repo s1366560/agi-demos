@@ -1,0 +1,23 @@
+[package]
+name = "agistack-saas-governance"
+description = "Shared PostgreSQL authoritative quota ledger, platform RBAC/session revocation, double-confirm challenges, durable audit trail, and external resource attribution for AGI Stack SaaS."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agistack-admin-contracts = { path = "../admin-contracts" }
+agistack-vault-auth = { path = "../vault-auth" }
+async-trait.workspace = true
+base64 = "0.22"
+chrono = "0.4"
+hmac = "0.12"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "json"] }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

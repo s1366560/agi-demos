@@ -12,6 +12,7 @@ type LoadAdapter = Box<dyn FnOnce() -> Arc<dyn PluginFactory> + Send + Sync>;
 
 pub(crate) struct ServiceBinding {
     contract: PluginManifestV2,
+    supported_contracts: Vec<crate::ServiceContractSpec>,
     factory: LazyLock<Arc<dyn PluginFactory>, LoadAdapter>,
 }
 
@@ -124,6 +125,18 @@ impl HostKernel {
         contract: PluginManifestV2,
         load: impl FnOnce() -> Arc<dyn PluginFactory> + Send + Sync + 'static,
     ) -> RuntimeResult<()> {
+        self.register_guest_adapter_with_contracts(contract, Vec::new(), load)
+    }
+
+    /// Declare a platform continuation along with explicit supported service
+    /// contract revisions so contract discovery, capability snapshots, and
+    /// preflight checks evaluate metadata lazily without running `load`.
+    pub fn register_guest_adapter_with_contracts(
+        &self,
+        contract: PluginManifestV2,
+        supported_contracts: Vec<crate::ServiceContractSpec>,
+        load: impl FnOnce() -> Arc<dyn PluginFactory> + Send + Sync + 'static,
+    ) -> RuntimeResult<()> {
         let name = service_name(&contract)?
             .filter(|_| {
                 !contract.id.is_empty()
@@ -131,6 +144,22 @@ impl HostKernel {
             })
             .ok_or_else(|| RuntimeError::Other("invalid guest adapter contract".into()))?
             .to_owned();
+        for spec in &supported_contracts {
+            let valid_service = spec.service == name
+                && service_name(&spec.manifest)?.is_some_and(|svc| svc == name);
+            let valid_version =
+                crate::contract_version_satisfies(&spec.contract_version, "*").is_ok();
+            if !valid_service
+                || !valid_version
+                || spec.manifest.id != contract.id
+                || spec.manifest.runtime.kind != crate::PluginRuntimeKind::WasmModule
+                || (spec.parallel && !contract.runtime.parallel)
+            {
+                return Err(RuntimeError::Other(format!(
+                    "invalid supported service contract for '{name}'"
+                )));
+            }
+        }
         let mut services = self.services.write().expect("guest services");
         if services.contains_key(&name) {
             return Err(RuntimeError::Other(format!(
@@ -141,6 +170,7 @@ impl HostKernel {
             name,
             Arc::new(ServiceBinding {
                 contract,
+                supported_contracts,
                 factory: LazyLock::new(Box::new(load)),
             }),
         );
@@ -148,10 +178,116 @@ impl HostKernel {
     }
 
     pub fn preflight_guest_service(&self, manifest: &PluginManifestV2) -> RuntimeResult<()> {
+        self.preflight_guest_service_with_contracts(
+            manifest,
+            &crate::CompatibilityContracts::default(),
+        )
+    }
+
+    /// Authoritative preflight verifying profile restrictions, required host
+    /// capabilities, explicit `compatibility.service_contracts` requirements,
+    /// and guest service authorization surface compatibility.
+    pub fn preflight_guest_service_with_contracts(
+        &self,
+        manifest: &PluginManifestV2,
+        contracts: &crate::CompatibilityContracts,
+    ) -> RuntimeResult<()> {
+        contracts.validate().map_err(RuntimeError::Other)?;
+        let profile = self.context().label();
+        if !contracts.allows_profile(profile) {
+            return Err(RuntimeError::Other(format!(
+                "plugin '{}' does not support host profile '{profile}' (allowed: [{}])",
+                manifest.id,
+                contracts.profiles.join(", ")
+            )));
+        }
+        if !contracts.required_capabilities.is_empty() {
+            let available = self
+                .host_capabilities
+                .read()
+                .map_err(|_| RuntimeError::Other("host capabilities lock poisoned".into()))?;
+            for req_cap in &contracts.required_capabilities {
+                if !available.contains(req_cap) {
+                    return Err(RuntimeError::Other(format!(
+                        "plugin '{}' requires unsupported host capability '{req_cap}'",
+                        manifest.id
+                    )));
+                }
+            }
+        }
+        for (req_service, req_range) in &contracts.service_contracts {
+            let binding = self
+                .services
+                .read()
+                .ok()
+                .and_then(|s| s.get(req_service).cloned())
+                .ok_or_else(|| {
+                    RuntimeError::Other(format!(
+                        "unavailable guest service: {req_service} (requires '{req_range}')"
+                    ))
+                })?;
+            let specs = effective_service_contracts(req_service, &binding);
+            let satisfied = specs.iter().any(|spec| {
+                spec.service == *req_service
+                    && crate::contract_version_satisfies(&spec.contract_version, req_range)
+                        .unwrap_or(false)
+            });
+            if !satisfied {
+                return Err(RuntimeError::Other(format!(
+                    "incompatible guest service contract: {req_service} (requires '{req_range}')"
+                )));
+            }
+        }
         if let Some(name) = service_name(manifest)? {
-            self.service_binding(manifest, name)?;
+            self.service_binding_with_contracts(manifest, contracts, name)?;
         }
         Ok(())
+    }
+
+    /// Collect all Host-supported service contract summaries across registered
+    /// guest adapters without triggering lazy native adapter loaders.
+    pub fn service_contract_summaries(
+        &self,
+    ) -> BTreeMap<String, Vec<crate::ServiceContractSummary>> {
+        let bindings: Vec<(String, Arc<ServiceBinding>)> = self
+            .services
+            .read()
+            .expect("guest services")
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut out = BTreeMap::new();
+        for (name, binding) in bindings {
+            let summaries = effective_service_contracts(&name, &binding)
+                .iter()
+                .map(crate::ServiceContractSpec::summary)
+                .collect();
+            out.insert(name, summaries);
+        }
+        out
+    }
+
+    /// Build an authoritative [`crate::HostCapabilitiesSnapshot`] describing
+    /// this Host's API version, profile, platform target, capabilities, and
+    /// registered service contract revisions.
+    pub fn capabilities_snapshot(
+        &self,
+        host_version: impl Into<String>,
+        host_api: impl Into<String>,
+        os_arch: impl Into<String>,
+        capabilities: Vec<String>,
+    ) -> crate::HostCapabilitiesSnapshot {
+        let mut merged: std::collections::BTreeSet<String> =
+            self.host_capabilities().into_iter().collect();
+        merged.extend(capabilities);
+        crate::HostCapabilitiesSnapshot::new(
+            host_version,
+            host_api,
+            self.context().label(),
+            os_arch,
+            merged.into_iter().collect(),
+            self.service_contract_summaries(),
+        )
     }
 
     pub fn retains_policy(&self, m: &PluginManifestV2) -> RuntimeResult<bool> {
@@ -219,12 +355,48 @@ impl HostKernel {
         spec
     }
 
+    /// Run authoritative preflight for `manifest` with explicit sidecar
+    /// `contracts` and, on success, bind those verified `service_contracts`
+    /// declarations to `(id, version, authorization_contract_fingerprint)` so
+    /// subsequent runtime service lookups (`retains_policy`, `policy_journal`,
+    /// `policy_in_use`, `effective_settings`, `activate_guest_service`) honor
+    /// them without weakening undeclared `preflight_guest_service`.
+    pub fn record_verified_package_contracts(
+        &self,
+        manifest: &PluginManifestV2,
+        contracts: &crate::CompatibilityContracts,
+    ) -> RuntimeResult<()> {
+        self.preflight_guest_service_with_contracts(manifest, contracts)?;
+        if !contracts.service_contracts.is_empty() {
+            let key = (
+                manifest.id.clone(),
+                manifest.version.clone(),
+                crate::authorization_contract_fingerprint(manifest),
+            );
+            if let Ok(mut guard) = self.verified_package_contracts.write() {
+                guard.insert(key, contracts.clone());
+            }
+        }
+        Ok(())
+    }
+
     fn service_factory(
         &self,
         manifest: &PluginManifestV2,
         name: &str,
     ) -> RuntimeResult<Arc<dyn PluginFactory>> {
-        let binding = self.service_binding(manifest, name)?;
+        let recorded = self.verified_package_contracts.read().ok().and_then(|map| {
+            let key = (
+                manifest.id.clone(),
+                manifest.version.clone(),
+                crate::authorization_contract_fingerprint(manifest),
+            );
+            map.get(&key).cloned()
+        });
+        let binding = match recorded.as_ref() {
+            Some(contracts) => self.service_binding_with_contracts(manifest, contracts, name)?,
+            None => self.service_binding(manifest, name)?,
+        };
         // Do not call an initializer under the registry lock.
         let factory = LazyLock::force(&binding.factory);
         if factory.guest_contract() != binding.contract {
@@ -240,18 +412,87 @@ impl HostKernel {
         manifest: &PluginManifestV2,
         name: &str,
     ) -> RuntimeResult<Arc<ServiceBinding>> {
+        self.service_binding_with_contracts(
+            manifest,
+            &crate::CompatibilityContracts::default(),
+            name,
+        )
+    }
+
+    fn service_binding_with_contracts(
+        &self,
+        manifest: &PluginManifestV2,
+        contracts: &crate::CompatibilityContracts,
+        name: &str,
+    ) -> RuntimeResult<Arc<ServiceBinding>> {
         let binding = self
             .services
             .read()
             .ok()
             .and_then(|s| s.get(name).cloned())
             .ok_or_else(|| RuntimeError::Other(format!("unavailable guest service: {name}")))?;
+        let profile = self.context().label();
+
+        // Explicit service contract declarations must match both SemVer range
+        // and the declared contract authorization surface (fail closed) using
+        // declaration metadata only so rejected packages never force `load`.
+        if let Some(req_range) = contracts.service_contracts.get(name) {
+            if manifest.id != binding.contract.id
+                || manifest.runtime.kind != crate::PluginRuntimeKind::WasmModule
+            {
+                return Err(RuntimeError::Other(format!(
+                    "incompatible guest service contract: {name}"
+                )));
+            }
+            if effective_service_contracts(name, &binding)
+                .iter()
+                .any(|spec| {
+                    spec.service == name
+                        && crate::contract_version_satisfies(&spec.contract_version, req_range)
+                            .unwrap_or(false)
+                        && (!manifest.runtime.parallel || spec.parallel)
+                        && matches_contract(manifest, &spec.manifest)
+                })
+            {
+                return Ok(binding);
+            }
+            return Err(RuntimeError::Other(format!(
+                "incompatible guest service contract: {name} (requires '{req_range}')"
+            )));
+        }
+
         if matches_contract(manifest, &binding.contract) {
             return Ok(binding);
         }
-        // Older parallel contracts must be explicitly versioned by their
-        // adapter. Legacy serial factories often derive a profile contract
-        // from today's template, which cannot opt an old package into leases.
+        // Check eagerly declared supported service contract revisions lazily
+        // before falling back to legacy native factory hooks.
+        let base_version = manifest
+            .version
+            .split(['-', '+'])
+            .next()
+            .unwrap_or_default();
+        if manifest.id == binding.contract.id
+            && manifest.runtime.kind == crate::PluginRuntimeKind::WasmModule
+            && binding.supported_contracts.iter().any(|spec| {
+                spec.service == name
+                    && (spec.legacy_versions.is_empty()
+                        || spec.legacy_versions.iter().any(|v| v == base_version))
+                    && (!manifest.runtime.parallel || spec.parallel)
+                    && matches_contract(manifest, &spec.manifest)
+            })
+        {
+            return Ok(binding);
+        }
+        // Adapters declaring `supported_contracts` enumerate every supported
+        // contract revision up front, so rejected packages never force `load`.
+        if !binding.supported_contracts.is_empty() {
+            return Err(RuntimeError::Other(format!(
+                "incompatible guest service contract: {name}"
+            )));
+        }
+        // Older parallel contracts on adapters without `supported_contracts`
+        // must be explicitly declared via versioned `legacy_guest_contract`.
+        // Reject non-earlier parallel versions before forcing the lazy loader.
         if manifest.id == binding.contract.id
             && manifest.runtime.kind == crate::PluginRuntimeKind::WasmModule
         {
@@ -268,7 +509,7 @@ impl HostKernel {
             let factory = LazyLock::force(&binding.factory);
             if factory.guest_contract() == binding.contract
                 && factory
-                    .legacy_guest_contract(self.context().label(), version)
+                    .legacy_guest_contract(profile, version)
                     .is_some_and(|expected| {
                         (!manifest.runtime.parallel
                             || (binding.contract.runtime.parallel && expected.version == version))
@@ -297,28 +538,33 @@ fn earlier_release(version: &str, current: &str) -> bool {
     matches!((number(version), number(current)), (Some(v), Some(c)) if v < c)
 }
 
+fn effective_service_contracts(
+    name: &str,
+    binding: &ServiceBinding,
+) -> Vec<crate::ServiceContractSpec> {
+    if binding.supported_contracts.is_empty() {
+        vec![crate::ServiceContractSpec::from_manifest(
+            name.to_owned(),
+            binding.contract.version.clone(),
+            binding.contract.clone(),
+        )]
+    } else {
+        binding.supported_contracts.clone()
+    }
+}
+
 fn matches_contract(manifest: &PluginManifestV2, expected: &PluginManifestV2) -> bool {
-    // Bind the authorization contract, including route roles and tool risk.
-    // UI, localized descriptions, version and profile defaults may change.
+    // Bind the canonical authorization contract (routes, backend permissions,
+    // events, tools, host tools, MCP servers, dependencies, provides, settings
+    // schema/secrets/scope) while ignoring cosmetic UI/description/version copy.
     manifest.runtime.kind == crate::PluginRuntimeKind::WasmModule
         && (!manifest.runtime.parallel || expected.runtime.parallel)
         && manifest.id == expected.id
-        && manifest.routes == expected.routes
         && (manifest
             .permissions
             .same_backend_permissions(&expected.permissions)
             || first_ui_transition(manifest, expected))
-        && manifest.events == expected.events
-        && manifest.runtime.tools == expected.runtime.tools
-        && manifest.runtime.allowed_host_tools == expected.runtime.allowed_host_tools
-        && manifest.runtime.mcp_servers == expected.runtime.mcp_servers
-        && manifest.dependencies == expected.dependencies
-        && manifest.provides == expected.provides
-        && manifest.multi_instance == expected.multi_instance
-        && manifest.settings.schema == expected.settings.schema
-        && manifest.settings.effective_secret_fields()
-            == expected.settings.effective_secret_fields()
-        && manifest.settings.scope == expected.settings.scope
+        && crate::host_capabilities::canonical_non_permission_surface_eq(manifest, expected)
 }
 
 impl ScopedHostApi {

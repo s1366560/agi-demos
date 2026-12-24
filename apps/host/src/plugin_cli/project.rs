@@ -146,7 +146,8 @@ pub(super) fn build_checked(
     if fs::read_dir(&stage).map_err(io)?.next().is_some() {
         return Err("build stage is not empty".into());
     }
-    let mut manifest = check::source(&dir, strict, enforce_version_parity)?;
+    let (mut manifest, contracts) =
+        check::source_with_contracts(&dir, strict, enforce_version_parity)?;
     stage_assets(&dir, &stage)?;
     check::locales(&stage, strict)?;
     for subdir in ["backend", "ui"] {
@@ -210,11 +211,14 @@ pub(super) fn build_checked(
     if manifest.assets.ui_dir.is_some() {
         toolchain::node(&dir, &stage, &manifest, "ui")?;
     }
-    write(
-        &stage,
-        "agistack-plugin.json",
-        serde_json::to_vec(&manifest).map_err(io)?,
-    )?;
+    let manifest_bytes = if contracts.is_empty() {
+        serde_json::to_vec(&manifest).map_err(io)?
+    } else {
+        let mut doc = serde_json::to_value(&manifest).map_err(io)?;
+        contracts.merge_into_manifest_value(&mut doc);
+        serde_json::to_vec(&doc).map_err(io)?
+    };
+    write(&stage, "agistack-plugin.json", manifest_bytes)?;
     agistack_plugins::verify_package_entries(&stage, &manifest)?;
     Ok(manifest)
 }

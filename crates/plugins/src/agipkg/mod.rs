@@ -31,6 +31,7 @@ type Files = BTreeMap<String, Vec<u8>>;
 
 pub struct VerifiedPackage {
     pub manifest: PluginManifestV2,
+    pub contracts: agistack_runtime::CompatibilityContracts,
     pub files: BTreeMap<String, Vec<u8>>,
     pub signer_key_id: Option<String>,
     pub trusted: bool,
@@ -168,9 +169,11 @@ pub fn pack(stage: &Path, output: &Path) -> Result<(), String> {
     if files.contains_key(CHECKSUMS) || files.contains_key(SIGNATURE) {
         return Err("staged package contains stale signature or checksums".into());
     }
-    let mut manifest: PluginManifestV2 =
+    let raw_doc: Value =
         serde_json::from_slice(files.get(MANIFEST).ok_or("missing agistack-plugin.json")?)
             .map_err(err)?;
+    let contracts = agistack_runtime::CompatibilityContracts::from_manifest_value(&raw_doc)?;
+    let mut manifest: PluginManifestV2 = serde_json::from_value(raw_doc).map_err(err)?;
     manifest.validate()?;
     if manifest.schema_version == agistack_runtime::PLUGIN_SCHEMA_VERSION_V2 {
         manifest.schema_version = PLUGIN_SCHEMA_VERSION_V2_1.into();
@@ -185,6 +188,7 @@ pub fn pack(stage: &Path, output: &Path) -> Result<(), String> {
         }
     }
     let mut envelope = serde_json::to_value(manifest).map_err(err)?;
+    contracts.merge_into_manifest_value(&mut envelope);
     envelope["sdk_api_version"] = Value::String(crate::AGISTACK_PLUGIN_API_VERSION.into());
     envelope["artifact_hashes"] = payload_hashes(&files);
     files.insert(MANIFEST.into(), canonical(&envelope)?);
@@ -251,11 +255,13 @@ fn verify_envelope(files: Files, trusted_keys: Option<&Path>) -> Result<Verified
             "incompatible sdk_api_version '{sdk_ver}' for host API '{host_ver}'"
         ));
     }
+    let contracts = agistack_runtime::CompatibilityContracts::from_manifest_value(&document)?;
     let manifest: PluginManifestV2 = serde_json::from_value(document).map_err(err)?;
     validate_manifest(&manifest, &files)?;
     let (signer_key_id, trusted) = signature::check(&files, trusted_keys)?;
     Ok(VerifiedPackage {
         manifest,
+        contracts,
         files,
         signer_key_id,
         trusted,

@@ -1,4 +1,5 @@
 use super::*;
+use agistack_runtime::PluginRuntimeKind;
 
 #[test]
 fn official_market_follows_github_rename_without_resetting_user_choices() {
@@ -130,12 +131,15 @@ fn merge_market_summary_combines_versions_and_promotes_newer_semver() {
             published_at: Some("2026-01-01T00:00:00Z".into()),
             download_url: Some("https://a.example/1.0.0.agipkg".into()),
             sha256: None,
+            contracts: None,
+            visibility: None,
         }],
         install_spec: "acme.demo".into(),
         installed: false,
         installed_version: None,
         update_available: false,
         compatibility: None,
+        resolution: None,
     };
     let newer = MarketPluginSummary {
         version: "1.2.0".into(),
@@ -153,6 +157,8 @@ fn merge_market_summary_combines_versions_and_promotes_newer_semver() {
                 published_at: Some("2026-02-01T00:00:00Z".into()),
                 download_url: Some("https://b.example/1.2.0.agipkg".into()),
                 sha256: None,
+                contracts: None,
+                visibility: None,
             },
             MarketVersionEntry {
                 install_spec: None,
@@ -163,6 +169,8 @@ fn merge_market_summary_combines_versions_and_promotes_newer_semver() {
                 published_at: None,
                 download_url: Some("https://b.example/1.0.0.agipkg".into()),
                 sha256: None,
+                contracts: None,
+                visibility: None,
             },
         ],
         ..base.clone()
@@ -255,6 +263,7 @@ async fn stale_market_cache_retains_usable_packages_without_hiding_failed_refres
     let record = CachedIndexFile {
         fetched_at_secs: 0,
         items: parse_dsh_v1_index(&body, &index.id, "https://example.org/catalog.json").unwrap(),
+        host_releases: Vec::new(),
     };
     std::fs::create_dir_all(&market.cache_dir).unwrap();
     std::fs::write(
@@ -300,6 +309,7 @@ async fn stale_market_cache_retains_usable_packages_without_hiding_failed_refres
     let available = CachedIndexFile {
         fetched_at_secs: now_epoch_secs(),
         items: parse_dsh_v1_index(&body, &healthy.id, &healthy.url).unwrap(),
+        host_releases: Vec::new(),
     };
     std::fs::write(
         market.cache_path(&healthy),

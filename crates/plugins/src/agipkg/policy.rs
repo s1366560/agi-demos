@@ -44,6 +44,18 @@ fn has_markers(dir: &Path) -> Result<bool, String> {
     Ok(has_metadata(&serde_json::from_slice(&data).map_err(err)?))
 }
 
+fn read_dir_compatibility_contracts(
+    dir: &Path,
+) -> Result<agistack_runtime::CompatibilityContracts, String> {
+    let path = dir.join(MANIFEST);
+    if !path.try_exists().map_err(err)? {
+        return Ok(agistack_runtime::CompatibilityContracts::default());
+    }
+    let data = codec::read_file(&path, crate::archive::MAX_ARCHIVE_FILE_BYTES)?;
+    let doc: Value = serde_json::from_slice(&data).map_err(err)?;
+    agistack_runtime::CompatibilityContracts::from_manifest_value(&doc)
+}
+
 /// These host request handlers were removed. A valid signature or a local risk
 /// override cannot make a required handler available. Optional grants may have
 /// a fallback, and independent implementations may use any package ID.
@@ -116,24 +128,71 @@ impl PluginManager {
         &self,
         dir: &Path,
     ) -> Result<(PluginManifestV2, PackageTrust), String> {
-        let (manifest, trust) = self.read_package_metadata(dir)?;
+        let (manifest, contracts, trust) = self.read_package_metadata_with_contracts(dir)?;
+        for cap in &contracts.required_capabilities {
+            if cap == "execution:process" && crate::plugin_host_executable().is_err() {
+                return Err(format!(
+                    "ERR_CLIENT_UPGRADE_REQUIRED: plugin '{}' v{} requires host capability '{cap}' which is unavailable on this client",
+                    manifest.id, manifest.version
+                ));
+            }
+        }
+        if manifest.runtime.kind == agistack_runtime::PluginRuntimeKind::Mcp
+            && manifest.runtime.parallel
+        {
+            let target = crate::compat_resolver::current_host_os_arch();
+            for server in &manifest.runtime.mcp_servers {
+                if let Some(variants) = server.get("program_variants").and_then(Value::as_object) {
+                    if !variants.contains_key(&target) {
+                        return Err(format!(
+                            "ERR_UNSUPPORTED_ENVIRONMENT: plugin '{}' v{} does not ship a signed MCP program for target '{target}'",
+                            manifest.id, manifest.version
+                        ));
+                    }
+                }
+            }
+        }
         self.kernel
-            .preflight_guest_service(&manifest)
-            .map_err(err)?;
+            .record_verified_package_contracts(&manifest, &contracts)
+            .map_err(|error| {
+                let message = error.to_string();
+                if message.contains("incompatible guest service contract")
+                    || message.contains("unavailable guest service")
+                {
+                    format!("ERR_CLIENT_UPGRADE_REQUIRED: {message}")
+                } else {
+                    err(message)
+                }
+            })?;
         Ok((manifest, trust))
     }
 
-    /// Signed metadata only. Loading or running a package requires read_candidate.
-    pub(crate) fn read_package_metadata(
+    /// Signed metadata plus sidecar compatibility constraints only. Loading or
+    /// running a package requires `read_candidate`.
+    pub(crate) fn read_package_metadata_with_contracts(
         &self,
         dir: &Path,
-    ) -> Result<(PluginManifestV2, PackageTrust), String> {
+    ) -> Result<
+        (
+            PluginManifestV2,
+            agistack_runtime::CompatibilityContracts,
+            PackageTrust,
+        ),
+        String,
+    > {
         let portable = has_markers(dir)?;
-        let (manifest, signer_key_id, trusted) = if portable {
+        let (manifest, contracts, signer_key_id, trusted) = if portable {
             let verified = verified_directory(dir, &self.profile_dir)?;
-            (verified.manifest, verified.signer_key_id, verified.trusted)
+            (
+                verified.manifest,
+                verified.contracts,
+                verified.signer_key_id,
+                verified.trusted,
+            )
         } else {
-            (load_package_manifest(dir)?, None, false)
+            let manifest = load_package_manifest(dir)?;
+            let contracts = read_dir_compatibility_contracts(dir)?;
+            (manifest, contracts, None, false)
         };
         check_host_requirements(&manifest)?;
         crate::manifest::check_package_transport(&manifest)?;
@@ -146,6 +205,7 @@ impl PluginManager {
         }
         Ok((
             manifest,
+            contracts,
             PackageTrust {
                 portable,
                 signer_key_id,

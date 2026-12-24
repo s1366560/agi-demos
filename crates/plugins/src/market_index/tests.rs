@@ -514,6 +514,7 @@ async fn directory_source_prerelease_and_signed_index_verification() {
         title: "Beta Market".into(),
         sign_key: Some(key.clone()),
         include_prerelease: true,
+        ..Default::default()
     };
     let count = generate(&input, &out, &opts, &mock).await.unwrap();
     assert_eq!(count, 1);

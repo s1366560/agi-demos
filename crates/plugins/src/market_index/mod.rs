@@ -18,6 +18,9 @@ mod sources;
 #[cfg(test)]
 mod tests;
 pub(crate) mod transport;
+pub(crate) mod v2;
+#[cfg(test)]
+mod v2_tests;
 
 pub(crate) const MAX_PACKAGE: usize = 64 * 1024 * 1024;
 const GIT_DOWNLOADS: usize = 4;
@@ -25,6 +28,7 @@ const MAX_INDEX: usize = 8 * 1024 * 1024;
 
 struct Package {
     manifest: PluginManifestV2,
+    contracts: agistack_runtime::CompatibilityContracts,
     signer_key_id: Option<String>,
     files: BTreeMap<String, Vec<u8>>,
 }
@@ -114,6 +118,7 @@ impl sources::Candidate {
             let verified = crate::agipkg::verify_index_release(bytes, keys)?;
             Package {
                 manifest: verified.manifest,
+                contracts: verified.contracts,
                 files: verified.files,
                 signer_key_id: verified.signer_key_id,
             }
@@ -136,6 +141,7 @@ impl sources::Candidate {
 #[derive(Default)]
 struct Record {
     versions: BTreeMap<Version, Value>,
+    summaries: BTreeMap<Version, (Value, Option<output::Icon>)>,
     descriptors_size: usize,
     summary_size: usize,
     latest: Option<(Version, Value, Option<output::Icon>)>,
@@ -175,6 +181,8 @@ impl Record {
         url: String,
         digest: String,
         candidate_published_at: Option<String>,
+        policy: Option<&v2::HostCompatibilityPolicy>,
+        emit_contracts: bool,
     ) -> Result<(), String> {
         let manifest = pkg.manifest;
         let version = Version::parse(&manifest.version).map_err(|_| "invalid package version")?;
@@ -202,6 +210,47 @@ impl Record {
         });
         if let Some(ts) = published_at {
             descriptor["published_at"] = Value::String(ts);
+        }
+        if emit_contracts || policy.is_some() || !pkg.contracts.is_empty() {
+            let mut contracts = crate::compat_resolver::extract_version_contracts_from_manifest(
+                &manifest,
+                &pkg.contracts,
+            );
+            if let Some(compat_policy) = policy {
+                compat_policy.apply_to_contracts(
+                    &manifest.id,
+                    &manifest.version,
+                    &digest,
+                    &mut contracts,
+                )?;
+                if compat_policy
+                    .legacy_v1_caps
+                    .get(&manifest.id)
+                    .is_some_and(|capped| capped == &manifest.version)
+                {
+                    let (summary_val, summary_icon) = Self::build_summary(&manifest, &pkg.files)?;
+                    self.summaries
+                        .insert(version.clone(), (summary_val, summary_icon));
+                }
+            }
+            let mut hints = serde_json::Map::new();
+            if let Some(min_h) = &contracts.min_host_version {
+                hints.insert("min_host_version".into(), Value::String(min_h.clone()));
+            }
+            if let Some(min_c) = &contracts.min_client_version {
+                hints.insert("min_client_version".into(), Value::String(min_c.clone()));
+            }
+            if !contracts.verified_baselines.is_empty() {
+                hints.insert(
+                    "verified_baselines".into(),
+                    json!(contracts.verified_baselines),
+                );
+            }
+            descriptor["contracts"] =
+                serde_json::to_value(&contracts).map_err(|e| e.to_string())?;
+            if !hints.is_empty() {
+                descriptor["compatibility_hints"] = Value::Object(hints);
+            }
         }
         self.descriptors_size += descriptor.to_string().len();
         self.versions.insert(version.clone(), descriptor);
@@ -233,6 +282,8 @@ pub struct IndexGenOptions {
     pub title: String,
     pub sign_key: Option<std::path::PathBuf>,
     pub include_prerelease: bool,
+    pub compatibility_policy: Option<std::path::PathBuf>,
+    pub v2_output: Option<std::path::PathBuf>,
 }
 
 impl Default for IndexGenOptions {
@@ -241,6 +292,8 @@ impl Default for IndexGenOptions {
             title: "AGI Stack Market".into(),
             sign_key: None,
             include_prerelease: false,
+            compatibility_policy: None,
+            v2_output: None,
         }
     }
 }
@@ -295,7 +348,8 @@ pub fn verify_market_index(
     let bytes = read_file(index_path, MAX_INDEX)?;
     let payload: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("invalid index JSON: {e}"))?;
-    let parsed = crate::parse_dsh_v1_index(&payload, "verify", "https://index.local/index.json")?;
+    let (parsed, _) =
+        v2::parse_market_index_any(&payload, "verify", "https://index.local/index.json")?;
     let title = payload["title"].as_str().map(str::to_owned);
     let sig_file = output::sig_path(index_path);
     let (signer_key_id, trusted) = if sig_file.try_exists().map_err(|e| e.to_string())? {
@@ -342,6 +396,11 @@ async fn generate_at(
         .map_err(|e| format!("invalid market sources: {e}"))?;
     let root = input.parent().unwrap_or(Path::new("."));
     let keys = config.trusted_keys.map(|p| root.join(p));
+    let policy = options
+        .compatibility_policy
+        .as_deref()
+        .map(v2::HostCompatibilityPolicy::load)
+        .transpose()?;
     let mut records = BTreeMap::<String, Record>::new();
     let mut total = 0;
     for (index, source) in config.sources.into_iter().enumerate() {
@@ -379,49 +438,116 @@ async fn generate_at(
             if record.fallback_homepage.is_none() {
                 record.fallback_homepage = candidate.homepage;
             }
-            record.add(package, candidate.url, digest, candidate.published_at)?;
+            record.add(
+                package,
+                candidate.url,
+                digest,
+                candidate.published_at,
+                policy.as_ref(),
+                options.v2_output.is_some(),
+            )?;
             total += record.size();
             if total > MAX_PACKAGE {
                 return Err("market metadata and icons exceed 64 MiB".into());
             }
         }
     }
-    let mut entries = Vec::new();
-    let mut icons = Vec::new();
-    for (id, record) in records {
+    let mut v1_entries = Vec::new();
+    let mut v1_icons = Vec::new();
+    let mut v2_entries = Vec::new();
+    let mut v2_icons = Vec::new();
+    for (id, mut record) in records {
         let chosen = record.latest.or_else(|| {
             options
                 .include_prerelease
                 .then_some(record.latest_prerelease)
                 .flatten()
         });
-        let (_, mut value, icon) = chosen.ok_or_else(|| format!("{id} has no stable release"))?;
-        if let Some(ts) = record.latest_updated_at {
-            value["updated_at"] = Value::String(ts);
-        }
-        if record.stars > 0 {
-            value["stars"] = Value::from(record.stars);
-        }
-        if record.forks > 0 {
-            value["forks"] = Value::from(record.forks);
-        }
-        if value["repository"].is_null() {
-            if let Some(repo) = record.fallback_repository {
-                value["repository"] = Value::String(repo);
+        let (_, mut v2_value, v2_icon) =
+            chosen.ok_or_else(|| format!("{id} has no stable release"))?;
+        let versions_array: Vec<Value> = record.versions.values().rev().cloned().collect();
+
+        let apply_common = |value: &mut Value, versions: Vec<Value>, updated_at: Option<&str>| {
+            if let Some(ts) = updated_at {
+                value["updated_at"] = Value::String(ts.to_owned());
             }
-        }
-        if value["homepage"].is_null() {
-            if let Some(home) = record.fallback_homepage {
-                value["homepage"] = Value::String(home);
+            if record.stars > 0 {
+                value["stars"] = Value::from(record.stars);
             }
+            if record.forks > 0 {
+                value["forks"] = Value::from(record.forks);
+            }
+            if value["repository"].is_null() {
+                if let Some(repo) = &record.fallback_repository {
+                    value["repository"] = Value::String(repo.clone());
+                }
+            }
+            if value["homepage"].is_null() {
+                if let Some(home) = &record.fallback_homepage {
+                    value["homepage"] = Value::String(home.clone());
+                }
+            }
+            value["versions"] = Value::Array(versions);
+        };
+
+        apply_common(
+            &mut v2_value,
+            versions_array,
+            record.latest_updated_at.as_deref(),
+        );
+
+        // Apply optional legacy v1 cap (e.g. Desktop 0.2.0 baseline): Legacy v1
+        // exposes ONLY verified compatible versions (<= cap / explicit allowlist)
+        // so frozen 0.2.0 Details and Installed-tab updates never offer 0.4.0,
+        // while Contract-Aware v2 retains the complete immutable version history.
+        let (mut v1_value, v1_icon) = if let Some((compat_policy, cap_ver_str)) = policy
+            .as_ref()
+            .and_then(|p| p.legacy_v1_caps.get(&id).map(|v| (p, v)))
+        {
+            let cap_ver = Version::parse(cap_ver_str)
+                .map_err(|_| format!("invalid legacy_v1_caps version '{cap_ver_str}' for {id}"))?;
+            let (mut capped_val, capped_icon) = record.summaries.remove(&cap_ver).ok_or_else(|| {
+                format!(
+                    "legacy_v1_caps requires {id}@{cap_ver_str}, which is missing from verified releases"
+                )
+            })?;
+            let v1_versions =
+                compat_policy.filter_legacy_v1_versions(&id, &cap_ver, &record.versions)?;
+            let v1_updated_at = v1_versions
+                .iter()
+                .filter_map(|v| v.get("published_at").and_then(Value::as_str))
+                .max()
+                .map(str::to_owned);
+            apply_common(&mut capped_val, v1_versions, v1_updated_at.as_deref());
+            compat_policy.apply_legacy_v1_upgrade_note(
+                &id,
+                &cap_ver,
+                &record.versions,
+                &mut capped_val,
+            );
+            (capped_val, capped_icon)
+        } else {
+            (
+                v2_value.clone(),
+                v2_icon.as_ref().map(|icon| output::Icon {
+                    url: icon.url.clone(),
+                    bytes: icon.bytes.clone(),
+                }),
+            )
+        };
+
+        // Ensure top-level v1 entry has canonical fields.
+        let _ = &mut v1_value;
+        v1_entries.push(v1_value);
+        if let Some(icon) = v1_icon {
+            v1_icons.push(icon);
         }
-        value["versions"] = Value::Array(record.versions.into_values().rev().collect());
-        entries.push(value);
-        if let Some(icon) = icon {
-            icons.push(icon);
+        v2_entries.push(v2_value);
+        if let Some(icon) = v2_icon {
+            v2_icons.push(icon);
         }
     }
-    if entries.is_empty() {
+    if v1_entries.is_empty() {
         return Err("empty plugin market".into());
     }
     let generated_at = timestamp.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -431,12 +557,24 @@ async fn generate_at(
             "version": 1,
             "title": options.title,
             "generated_at": generated_at,
-            "packages": entries,
+            "packages": v1_entries,
         }),
-        icons,
+        v1_icons,
     )?;
     if let Some(key) = &options.sign_key {
         output::sign_index(output, key)?;
     }
-    Ok(entries.len())
+    if let Some(v2_path) = &options.v2_output {
+        let host_releases = policy
+            .as_ref()
+            .map(|p| p.host_releases.as_slice())
+            .unwrap_or(&[]);
+        let v2_doc =
+            v2::build_v2_index_document(&options.title, &generated_at, host_releases, v2_entries);
+        output::publish(v2_path, &v2_doc, v2_icons)?;
+        if let Some(key) = &options.sign_key {
+            output::sign_index(v2_path, key)?;
+        }
+    }
+    Ok(v1_entries.len())
 }

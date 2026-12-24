@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "legacy_v1_client_note": "Shipped Desktop 0.2.0 reads only Legacy v1 index.json and has no 3-state UI parser. Legacy v1 caps protect 0.2.0 users by serving empirically verified compatible releases (Bot 0.3.7 and 0.3.6 pass on 0.2.0 Host; 0.4.0 is rejected), while full 3-state visibility and disabled upgrade prompts activate on clients supporting v2 index resolution.",
+  "host_releases": [
+    {
+      "id": "desktop-0.2.0",
+      "host_version": "0.2.0",
+      "client_version": "0.2.0",
+      "host_api": "0.2.0",
+      "max_schema_version": "2.2",
+      "channel": "stable",
+      "capabilities": [
+        "execution:process"
+      ],
+      "service_contracts": {
+        "bot": [
+          "2.0.0"
+        ]
+      }
+    }
+  ],
+  "legacy_v1_caps": {
+    "agistack.bot": "0.3.7"
+  },
+  "legacy_v1_allowed_versions": {
+    "agistack.bot": [
+      "0.3.7",
+      "0.3.6"
+    ]
+  },
+  "legacy_v1_upgrade_notes": {
+    "agistack.bot": {
+      "en": "Newer release v0.4.0 requires a newer AGI Stack Desktop/Host supporting Bot contract v2.1 (incompatible with v0.2.0); this client shows verified compatible versions up to v0.3.7.",
+      "zh-CN": "新版本 v0.4.0 需要支持 Bot v2.1 契约的更新版 AGI Stack Desktop/Host（当前 v0.2.0 不兼容，待新版客户端正式发布后可用）；当前客户端仅展示已验证兼容版本（最高 v0.3.7）。"
+    }
+  },
+  "package_overrides": {
+    "agistack.bot@0.3.6": {
+      "service_contracts": {
+        "bot": "^2.0.0"
+      },
+      "verified_baselines": [
+        "desktop-0.2.0"
+      ]
+    },
+    "agistack.bot@0.3.7": {
+      "service_contracts": {
+        "bot": "^2.0.0"
+      },
+      "verified_baselines": [
+        "desktop-0.2.0"
+      ]
+    },
+    "agistack.bot@0.4.0": {
+      "service_contracts": {
+        "bot": "^2.1.0"
+      },
+      "min_host_version": "0.3.0",
+      "min_client_version": "0.3.0"
+    },
+    "agistack.dev-workspace@*": {
+      "profiles": [
+        "desktop"
+      ]
+    }
+  }
+}

@@ -99,6 +99,7 @@ pub(super) fn inspect(bytes: &[u8], expected_name: Option<&str>) -> Result<Packa
     }
     Ok(Package {
         manifest,
+        contracts: agistack_runtime::CompatibilityContracts::default(),
         files,
         signer_key_id: None,
     })
