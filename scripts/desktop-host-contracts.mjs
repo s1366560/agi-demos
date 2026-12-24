@@ -231,9 +231,15 @@ export function validatePlatformHostExport(raw, {
     if (!Number.isSafeInteger(raw.plugin_host_binary_size) || raw.plugin_host_binary_size <= 0) {
       fail(`Missing or invalid plugin_host_binary_size for ${raw.os_arch}`);
     }
-  } else if (raw.plugin_host_binary_sha256 !== null && raw.plugin_host_binary_sha256 !== undefined) {
-    if (typeof raw.plugin_host_binary_sha256 !== 'string' || !SHA256_HEX_RE.test(raw.plugin_host_binary_sha256)) {
+  } else {
+    const hasSha = raw.plugin_host_binary_sha256 !== null && raw.plugin_host_binary_sha256 !== undefined;
+    const hasSize = raw.plugin_host_binary_size !== null && raw.plugin_host_binary_size !== undefined;
+    if (hasSha !== hasSize) fail(`Mismatched optional plugin_host_binary_sha256/size presence for ${raw.os_arch}`);
+    if (hasSha && (typeof raw.plugin_host_binary_sha256 !== 'string' || !SHA256_HEX_RE.test(raw.plugin_host_binary_sha256))) {
       fail(`Invalid plugin_host_binary_sha256 for ${raw.os_arch}`);
+    }
+    if (hasSize && (!Number.isSafeInteger(raw.plugin_host_binary_size) || raw.plugin_host_binary_size <= 0)) {
+      fail(`Invalid plugin_host_binary_size for ${raw.os_arch}`);
     }
   }
 
@@ -314,11 +320,15 @@ export function verifyDirectorySha256Sums({ dir, expectedFiles = null } = {}) {
   return { ok: true, entries, verifiedCount: nonSumsDisk.length };
 }
 
-function loadManifestMap(dir, expectedVersion) {
+function loadManifestMap(dir, expectedVersion, trustedKeys = null) {
   const map = new Map();
   for (const name of UNIFIED_MANIFEST_NAMES) {
     const { full } = assertSafeRegularFile(dir, name);
-    const parsed = parseManifestYaml(fs.readFileSync(full, 'utf8'));
+    const bytes = fs.readFileSync(full);
+    if (trustedKeys) {
+      verifyDetachedEd25519(bytes, fs.readFileSync(assertSafeRegularFile(dir, `${name}.sig`).full, 'utf8'), trustedKeys);
+    }
+    const parsed = parseManifestYaml(bytes.toString('utf8'));
     if (parsed.version !== expectedVersion) {
       fail(`${name} version mismatch: expected '${expectedVersion}', got '${parsed.version}'`);
     }
@@ -479,15 +489,15 @@ export function verifyNoSameVersionDrift({
   if (!candidateDir || !fs.existsSync(candidateDir) || !fs.statSync(candidateDir).isDirectory()) {
     fail(`Candidate release directory not found: ${candidateDir}`);
   }
-  const candidateSums = parseSha256Sums(
-    fs.readFileSync(assertSafeRegularFile(candidateDir, SHA256SUMS_FILENAME).full, 'utf8'),
-  );
+  // Reconcile actual candidate bytes on disk before comparing against baseline sums.
+  const candidateSums = verifyDirectorySha256Sums({ dir: candidateDir }).entries;
   const baselineSums = parseSha256Sums(baselineSumsText);
 
   let candidateContracts = null;
-  const candidateContractsPath = path.join(candidateDir, HOST_CONTRACTS_FILENAME);
-  if (fs.existsSync(candidateContractsPath)) {
-    candidateContracts = JSON.parse(fs.readFileSync(candidateContractsPath, 'utf8'));
+  if (fs.existsSync(path.join(candidateDir, HOST_CONTRACTS_FILENAME))) {
+    const cf = assertSafeRegularFile(candidateDir, HOST_CONTRACTS_FILENAME);
+    if (cf.size > MAX_CONTRACTS_BYTES) fail('Oversized host-contracts.json');
+    candidateContracts = JSON.parse(fs.readFileSync(cf.full, 'utf8'));
   }
 
   let baselineContracts = null;
@@ -570,12 +580,19 @@ export function verifyHostContractsRelease({
   if (doc.profile !== 'desktop') fail(`Expected desktop profile in host-contracts.json, got '${String(doc.profile)}'`);
   assertValidReleaseRepo(doc.release_repo);
 
-  const canonicalChannel = resolveReleaseChannel(expectedVersion, doc.channel);
-  if (expectedChannel && expectedChannel !== 'auto' && canonicalChannel !== expectedChannel) {
-    fail(`Channel mismatch: expected '${expectedChannel}', got '${canonicalChannel}'`);
+  if (doc.channel !== 'beta' && doc.channel !== 'stable') {
+    fail(`Invalid host-contracts.json channel '${String(doc.channel)}': expected 'beta' or 'stable'`);
   }
-  if (requiredChannel === 'stable' && (canonicalChannel === 'beta' || isPrereleaseSemver(expectedVersion))) {
-    fail(`BETA_CANNOT_UNLOCK_STABLE: prerelease/beta Desktop '${expectedVersion}' cannot satisfy stable channel`);
+  const canonicalChannel = resolveReleaseChannel(expectedVersion, doc.channel);
+  if (expectedChannel !== null && expectedChannel !== undefined && expectedChannel !== '' && expectedChannel !== 'auto') {
+    if (expectedChannel !== 'beta' && expectedChannel !== 'stable') fail(`Unsupported expectedChannel: '${String(expectedChannel)}'`);
+    if (canonicalChannel !== expectedChannel) fail(`Channel mismatch: expected '${expectedChannel}', got '${canonicalChannel}'`);
+  }
+  if (requiredChannel !== null && requiredChannel !== undefined && requiredChannel !== '') {
+    if (requiredChannel !== 'beta' && requiredChannel !== 'stable') fail(`Unsupported requiredChannel: '${String(requiredChannel)}'`);
+    if (requiredChannel === 'stable' && (canonicalChannel === 'beta' || isPrereleaseSemver(expectedVersion))) {
+      fail(`BETA_CANNOT_UNLOCK_STABLE: prerelease/beta Desktop '${expectedVersion}' cannot satisfy stable channel`);
+    }
   }
 
   const capabilities = normalizeCapabilities(doc.capabilities, { requireExecutionProcess: true });
@@ -599,13 +616,14 @@ export function verifyHostContractsRelease({
       expectedFiles: requireAllArches ? expectedReleaseAssetNames(expectedVersion) : null,
     })
     : null;
-  const manifests = requireAllArches ? loadManifestMap(dir, expectedVersion) : new Map();
+  const manifests = requireAllArches ? loadManifestMap(dir, expectedVersion, trustedKeys) : new Map();
 
   for (const plat of declaredPlatforms) {
     const rec = doc.platforms[plat];
     if (!isPlainObj(rec)) fail(`Invalid platform record for '${plat}'`);
     if (rec.os_arch !== plat) fail(`Platform os_arch mismatch for '${plat}': got '${String(rec.os_arch)}'`);
     if (rec.host_version !== expectedVersion) fail(`Platform '${plat}' host_version mismatch: '${String(rec.host_version)}'`);
+    if (rec.cargo_pkg_version !== doc.cargo_pkg_version) fail(`Platform '${plat}' cargo_pkg_version mismatch: '${String(rec.cargo_pkg_version)}'`);
     if (rec.host_api !== doc.host_api || rec.max_schema_version !== doc.max_schema_version) fail(`Platform '${plat}' host_api/max_schema_version mismatch`);
     if (typeof rec.host_binary_sha256 !== 'string' || !SHA256_HEX_RE.test(rec.host_binary_sha256) || !Number.isSafeInteger(rec.host_binary_size) || rec.host_binary_size <= 0) fail(`Invalid host binary digest/size on '${plat}'`);
     if (typeof rec.plugin_host_binary_sha256 !== 'string' || !SHA256_HEX_RE.test(rec.plugin_host_binary_sha256) || !Number.isSafeInteger(rec.plugin_host_binary_size) || rec.plugin_host_binary_size <= 0) fail(`Invalid plugin-host binary digest/size on '${plat}'`);
@@ -617,21 +635,26 @@ export function verifyHostContractsRelease({
     if (rec.installer_size !== inst.size || rec.installer_sha256 !== inst.sha256 || rec.installer_sha512 !== inst.sha512) fail(`Real-byte installer digest mismatch for '${spec.installerFile}' on '${plat}'`);
     if (sumsResult && sumsResult.entries.get(spec.installerFile) !== rec.installer_sha256) fail(`SHA256SUMS.txt disagrees with host-contracts.json for '${spec.installerFile}'`);
     const manifest = manifests.get(spec.manifestFile);
-    if (manifest) {
-      const mfEntry = manifest.files.find((f) => f.url === spec.installerFile);
-      if (!mfEntry || mfEntry.sha512 !== rec.installer_sha512 || mfEntry.size !== rec.installer_size) fail(`${spec.manifestFile} disagrees with host-contracts.json for '${spec.installerFile}'`);
+    const mfEntry = manifest ? manifest.files.find((f) => f.url === spec.installerFile) : null;
+    if (manifest && (!mfEntry || mfEntry.sha512 !== rec.installer_sha512 || mfEntry.size !== rec.installer_size)) {
+      fail(`${spec.manifestFile} disagrees with host-contracts.json for '${spec.installerFile}'`);
     }
     if (spec.blockmapFile) {
       if (rec.blockmap_file !== spec.blockmapFile) fail(`Unexpected blockmap_file on '${plat}'`);
       const bm = hashFileDigests(assertSafeRegularFile(dir, spec.blockmapFile).full);
       if (rec.blockmap_size !== bm.size || rec.blockmap_sha256 !== bm.sha256) fail(`Real-byte blockmap digest mismatch for '${spec.blockmapFile}' on '${plat}'`);
+      if (mfEntry && mfEntry.blockMapSize !== undefined && mfEntry.blockMapSize !== bm.size) fail(`${spec.manifestFile} blockMapSize disagrees with disk for '${spec.blockmapFile}'`);
       if (sumsResult && sumsResult.entries.get(spec.blockmapFile) !== rec.blockmap_sha256) fail(`SHA256SUMS.txt disagrees with host-contracts.json for '${spec.blockmapFile}'`);
+    } else if (rec.blockmap_file !== undefined) {
+      fail(`Unexpected blockmap_file on '${plat}'`);
     }
     if (spec.dmgFile) {
       if (rec.dmg_file !== spec.dmgFile) fail(`Unexpected dmg_file on '${plat}'`);
       const dmg = hashFileDigests(assertSafeRegularFile(dir, spec.dmgFile).full);
       if (rec.dmg_size !== dmg.size || rec.dmg_sha256 !== dmg.sha256) fail(`Real-byte DMG digest mismatch for '${spec.dmgFile}' on '${plat}'`);
       if (sumsResult && sumsResult.entries.get(spec.dmgFile) !== rec.dmg_sha256) fail(`SHA256SUMS.txt disagrees with host-contracts.json for '${spec.dmgFile}'`);
+    } else if (rec.dmg_file !== undefined) {
+      fail(`Unexpected dmg_file on '${plat}'`);
     }
   }
 

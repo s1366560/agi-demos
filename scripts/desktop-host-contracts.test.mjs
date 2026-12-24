@@ -630,6 +630,74 @@ test('same-version content drift hard-blocks on installer, host binary digest, o
     });
     assert.equal(nextCheck.ok, true);
     assert.equal(nextCheck.sameVersion, false);
+
+    // Standalone check-drift reconciles real disk bytes even if SHA256SUMS.txt is untouched.
+    const linuxInstaller = path.join(baseline.stageDir, expectedArtifactsForPlatform('linux-x86_64', '0.3.0-beta.1').installerFile);
+    const origInstaller = fs.readFileSync(linuxInstaller);
+    const tampered = Buffer.from(origInstaller);
+    tampered[0] ^= 0xff;
+    fs.writeFileSync(linuxInstaller, tampered);
+    assert.throws(
+      () => verifyNoSameVersionDrift({ candidateDir: baseline.stageDir, baselineSumsText: baseline.sumsText, baselineContractsRaw }),
+      /SHA-256 mismatch/,
+    );
+    fs.writeFileSync(linuxInstaller, origInstaller);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('standalone verifyHostContractsRelease strictly rejects missing/auto channel, invalid requiredChannel, tampered manifest sig, and mismatched optional plugin-host fields', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agistack-c6-strict-'));
+  try {
+    const keypair = makeKeypair();
+    const fix = createReleaseFixture({ rootDir: tmp, version: '0.3.0', keypair, seed: 'strict' });
+    const contractsPath = path.join(fix.stageDir, HOST_CONTRACTS_FILENAME);
+    const originalDoc = JSON.parse(fs.readFileSync(contractsPath, 'utf8'));
+
+    // Invalid requiredChannel / expectedChannel fail closed instead of silently passing.
+    assert.throws(
+      () => verifyHostContractsRelease({ dir: fix.stageDir, trustedKeys: keypair.trustedKeys, expectedVersion: '0.3.0', requiredChannel: 'canary' }),
+      /Unsupported requiredChannel/,
+    );
+    assert.throws(
+      () => verifyHostContractsRelease({ dir: fix.stageDir, trustedKeys: keypair.trustedKeys, expectedVersion: '0.3.0', expectedChannel: 'canary' }),
+      /Unsupported expectedChannel/,
+    );
+
+    // Missing or 'auto' channel inside signed host-contracts.json fails closed.
+    for (const badChannel of [undefined, '', 'auto', null]) {
+      const badDoc = { ...originalDoc };
+      if (badChannel === undefined) delete badDoc.channel;
+      else badDoc.channel = badChannel;
+      fs.writeFileSync(contractsPath, `${JSON.stringify(badDoc, null, 2)}\n`, 'utf8');
+      fs.writeFileSync(path.join(fix.stageDir, HOST_CONTRACTS_SIG_FILENAME), signPayloadEd25519(fs.readFileSync(contractsPath), keypair.pkcs8Der), 'utf8');
+      writeSha256Sums(fix.stageDir);
+      assert.throws(
+        () => verifyHostContractsRelease({ dir: fix.stageDir, trustedKeys: keypair.trustedKeys, expectedVersion: '0.3.0' }),
+        /Invalid host-contracts\.json channel/,
+      );
+    }
+
+    // Restore valid contracts, then tamper latest-linux.yml.sig -> standalone verify must fail closed.
+    fs.writeFileSync(contractsPath, `${JSON.stringify(originalDoc, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(path.join(fix.stageDir, HOST_CONTRACTS_SIG_FILENAME), signPayloadEd25519(fs.readFileSync(contractsPath), keypair.pkcs8Der), 'utf8');
+    const rogue = makeKeypair();
+    fs.writeFileSync(path.join(fix.stageDir, 'latest-linux.yml.sig'), signPayloadEd25519(fs.readFileSync(path.join(fix.stageDir, 'latest-linux.yml')), rogue.pkcs8Der), 'utf8');
+    writeSha256Sums(fix.stageDir);
+    assert.throws(
+      () => verifyHostContractsRelease({ dir: fix.stageDir, trustedKeys: keypair.trustedKeys, expectedVersion: '0.3.0' }),
+      /is not trusted/,
+    );
+
+    // Optional plugin-host sha/size mismatch when requirePluginHost=false fails closed.
+    assert.throws(
+      () => validatePlatformHostExport(
+        makePlatformExport('linux-x86_64', '0.3.0', { capabilities: [], plugin_host_binary_size: null }),
+        { requirePluginHost: false },
+      ),
+      /Mismatched optional plugin_host_binary_sha256\/size/,
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
