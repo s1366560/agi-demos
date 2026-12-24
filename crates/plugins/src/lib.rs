@@ -6,6 +6,9 @@ pub mod archive;
 pub mod builtin_catalog;
 pub mod client_slots;
 pub mod compat;
+pub mod compat_resolver;
+#[cfg(test)]
+mod compat_resolver_tests;
 mod config;
 pub mod diagnostics;
 pub mod dsh_preview;
@@ -37,6 +40,11 @@ pub use execution::wasm_host;
 
 pub use archive::extract_archive_safe;
 pub use builtin_catalog::{find_curated_plugin, official_curated_plugins, CuratedPluginEntry};
+pub use compat_resolver::{
+    current_host_os_arch, extract_version_contracts_from_manifest, resolve_market_item,
+    HostReleaseBaseline, MarketPluginResolution, MarketResolutionStatus, MarketVersionContracts,
+    ResolvedVersionCompatibility, VersionVisibilityState,
+};
 pub use config::patch::{BundleSelection, BundleToggle};
 pub use diagnostics::{IndexHealthCheck, PluginDiagnosticsReport};
 pub use fiber_bridge::{

@@ -18,7 +18,7 @@ const HELP: &str = "Usage: agistack-host plugin <command>
   sign <package.agipkg> --key <publisher.key>
   verify <package.agipkg> [--trusted-keys <keys.json>] [--same-payload-as <file>]
   publish <dir-or-agipkg> --key <publisher.key> --target <oci://...|dir://...> [--base-url <https://...>] [--index-out <index.json>] [--title <title>] [--sign-index] [--include-prerelease] [--prebuilt] [--dry-run]
-  index-gen --input <sources.yaml> --output <index.json> [--title <title>] [--sign-key <publisher.key>] [--include-prerelease]
+  index-gen --input <sources.yaml> --output <index.json> [--v2-output <v2/index.json>] [--compat-policy <host-compatibility.json>] [--title <title>] [--sign-key <publisher.key>] [--include-prerelease]
   index-verify <index.json> [--trusted-keys <keys.json>]";
 
 struct Args {
@@ -50,7 +50,14 @@ impl Args {
             ),
             "index-gen" => (
                 false,
-                &["--input", "--output", "--title", "--sign-key"],
+                &[
+                    "--input",
+                    "--output",
+                    "--v2-output",
+                    "--compat-policy",
+                    "--title",
+                    "--sign-key",
+                ],
                 &["--include-prerelease"],
             ),
             "index-verify" => (true, &["--trusted-keys"], &[]),
@@ -225,6 +232,8 @@ pub(crate) async fn run(args: &[String]) -> Result<(), String> {
                     .unwrap_or_else(|| "AGI Stack Market".into()),
                 sign_key: args.opts.get("--sign-key").map(PathBuf::from),
                 include_prerelease: args.flags.contains("--include-prerelease"),
+                compatibility_policy: args.opts.get("--compat-policy").map(PathBuf::from),
+                v2_output: args.opts.get("--v2-output").map(PathBuf::from),
             };
             let count =
                 agistack_plugins::generate_market_index_with_options(input, output, &options)
@@ -360,6 +369,7 @@ async fn publish_package(args: &Args) -> Result<(), String> {
                 .contains("--sign-index")
                 .then(|| key.to_path_buf()),
             include_prerelease: args.flags.contains("--include-prerelease"),
+            ..Default::default()
         };
         let count = agistack_plugins::generate_market_index_with_options(
             &sources_file,

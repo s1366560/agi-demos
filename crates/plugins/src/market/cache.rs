@@ -7,7 +7,11 @@ use std::sync::{
 };
 use tokio::sync::OnceCell;
 
-type Response = Result<Vec<MarketPluginSummary>, String>;
+type CachedPayload = (
+    Vec<MarketPluginSummary>,
+    Vec<crate::compat_resolver::HostReleaseBaseline>,
+);
+type Response = Result<CachedPayload, String>;
 type Flight = OnceCell<Response>;
 
 #[derive(Default)]
@@ -48,7 +52,14 @@ impl PluginMarketService {
         &self,
         idx: &MarketIndexConfig,
         refresh: bool,
-    ) -> Result<(Vec<MarketPluginSummary>, Vec<String>), String> {
+    ) -> Result<
+        (
+            Vec<MarketPluginSummary>,
+            Vec<crate::compat_resolver::HostReleaseBaseline>,
+            Vec<String>,
+        ),
+        String,
+    > {
         let generation = self.requests.generation.load(Ordering::Acquire);
         let path = self.cache_path(idx);
         let now = now_epoch_secs();
@@ -67,36 +78,37 @@ impl PluginMarketService {
                 .filter(|c| now - c.fetched_at_secs < CACHE_TTL_SECS)
             {
                 let _guard = self.current(idx, generation)?;
-                return Ok((c.items.clone(), Vec::new()));
+                return Ok((c.items.clone(), c.host_releases.clone(), Vec::new()));
             }
         }
         let flight = self.requests.flight(generation, &path)?;
         let result = flight
             .get_or_init(|| async {
-                let items = self.fetch_remote_index(idx).await?;
+                let (items, host_releases) = self.fetch_remote_index(idx).await?;
                 let _guard = self.current(idx, generation)?;
                 let record = CachedIndexFile {
                     fetched_at_secs: now_epoch_secs(),
                     items: items.clone(),
+                    host_releases: host_releases.clone(),
                 };
                 if let Ok(data) = serde_json::to_vec(&record) {
                     let _ = std::fs::create_dir_all(&self.cache_dir);
                     let _ = crate::agipkg::write_atomic(&path, &data);
                 }
-                Ok(items)
+                Ok((items, host_releases))
             })
             .await
             .clone();
         let _guard = self.current(idx, generation)?;
         match result {
-            Ok(items) => Ok((items, Vec::new())),
+            Ok((items, host_releases)) => Ok((items, host_releases, Vec::new())),
             Err(err) if !refresh && !err.contains("signature") => {
                 // Stale hits remain usable, but misses cannot establish absence.
                 let Some(cached) = cached else {
                     return Err(err);
                 };
                 let warning = format!("index '{}' unavailable: {err}", idx.id);
-                Ok((cached.items, vec![warning]))
+                Ok((cached.items, cached.host_releases, vec![warning]))
             }
             Err(err) => Err(err),
         }

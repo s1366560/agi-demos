@@ -11,166 +11,35 @@
 mod cache;
 pub(crate) mod errors;
 mod local;
+mod types;
 pub use local::{LOCAL_INDEX_ID, LOCAL_SPEC_PREFIX};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+pub use types::{
+    MarketIndexConfig, MarketIndexKind, MarketIndexRefreshResult, MarketPluginSummary,
+    MarketSearchQuery, MarketSearchResponse, MarketVersionEntry,
+};
 
 use agistack_net_guard::{
     read_response_bytes_strict, validate_url_static, NetGuardPolicy, ValidatedHttpClient,
 };
-use agistack_runtime::PluginRuntimeKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::builtin_catalog::{find_curated_plugin, official_curated_plugins};
-use crate::manifest::{CompatibilityReport, CompatibilityStore, SemVer};
+use crate::manifest::{CompatibilityStore, SemVer};
 
 const CACHE_TTL_SECS: u64 = 3600;
 const MARKET_MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MarketIndexKind {
-    Builtin,
-    DshV1,
-    DshHubApi,
-    LocalDir,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MarketIndexConfig {
-    pub id: String,
-    pub name: String,
-    pub url: String,
-    pub kind: MarketIndexKind,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub priority: i32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub public_key: Option<String>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-impl MarketIndexConfig {
-    // An unfiltered market request is the online view. Local disk access
-    // requires an explicit selection, including during a manual refresh.
-    fn selected(&self, index_id: Option<&str>) -> bool {
-        self.enabled
-            && match index_id.filter(|id| !id.trim().is_empty()) {
-                Some(id) => self.id == id,
-                None => self.kind != MarketIndexKind::LocalDir,
-            }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MarketIndexRefreshResult {
-    pub id: String,
-    pub name: String,
-    pub ok: bool,
-    pub item_count: usize,
-    pub signature_verified: bool,
-    pub fetched_at_ms: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MarketVersionEntry {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub install_spec: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key_id: Option<String>,
-    pub version: String,
-    #[serde(default)]
-    pub prerelease: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub engine_range: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub published_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub download_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
-}
-
-/// Normalized market plugin record across built-in, DSH v1, and `dsh-plugin.org` sources.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MarketPluginSummary {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub locales: BTreeMap<String, Value>,
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub author: String,
-    pub category: String,
-    pub kind: PluginRuntimeKind,
-    pub keywords: Vec<String>,
-    pub index_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub engine_range: Option<String>,
-    #[serde(default)]
-    pub platforms: Vec<String>,
-    #[serde(default)]
-    pub stars: u64,
-    #[serde(default)]
-    pub forks: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub homepage: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repository: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<String>,
-    #[serde(default)]
-    pub versions: Vec<MarketVersionEntry>,
-    pub install_spec: String,
-    #[serde(default)]
-    pub installed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub installed_version: Option<String>,
-    #[serde(default)]
-    pub update_available: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compatibility: Option<CompatibilityReport>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct MarketSearchQuery {
-    pub query: Option<String>,
-    pub category: Option<String>,
-    pub kind: Option<String>,
-    pub index_id: Option<String>,
-    pub sort: Option<String>,
-    pub installed_only: bool,
-    pub updates_only: bool,
-    pub force_refresh: bool,
-    pub page: usize,
-    pub page_size: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MarketSearchResponse {
-    pub items: Vec<MarketPluginSummary>,
-    pub total: usize,
-    pub page: usize,
-    pub page_size: usize,
-    pub categories: Vec<String>,
-    pub warnings: Vec<String>,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedIndexFile {
     fetched_at_secs: u64,
     items: Vec<MarketPluginSummary>,
+    #[serde(default)]
+    host_releases: Vec<crate::compat_resolver::HostReleaseBaseline>,
 }
 
 /// Manages market index configuration, remote/cached index parsing, and CJK-aware search.
@@ -273,7 +142,7 @@ impl PluginMarketService {
             let now_ms = chrono::Utc::now().timestamp_millis();
             let sig_required = idx.public_key.is_some();
             match self.load_index_items_with_refresh(&idx, true).await {
-                Ok((items, _)) => results.push(MarketIndexRefreshResult {
+                Ok((items, _, _)) => results.push(MarketIndexRefreshResult {
                     id: idx.id,
                     name: idx.name,
                     ok: true,
@@ -302,9 +171,22 @@ impl PluginMarketService {
         installed_versions: &BTreeMap<String, String>,
         compat: &CompatibilityStore,
     ) -> MarketSearchResponse {
+        self.search_with_host(query, installed_versions, compat, None, "stable")
+            .await
+    }
+
+    pub async fn search_with_host(
+        &self,
+        query: &MarketSearchQuery,
+        installed_versions: &BTreeMap<String, String>,
+        compat: &CompatibilityStore,
+        host: Option<&agistack_runtime::HostCapabilitiesSnapshot>,
+        channel: &str,
+    ) -> MarketSearchResponse {
         let indexes = self.list_indexes();
         let initial = indexes.clone();
         let mut merged: BTreeMap<String, MarketPluginSummary> = BTreeMap::new();
+        let mut host_releases: Vec<crate::compat_resolver::HostReleaseBaseline> = Vec::new();
         let mut warnings = Vec::new();
 
         for idx in indexes {
@@ -315,8 +197,13 @@ impl PluginMarketService {
                 .load_index_items_with_refresh(&idx, query.force_refresh)
                 .await
             {
-                Ok((items, notices)) => {
+                Ok((items, releases, notices)) => {
                     warnings.extend(notices);
+                    for rel in releases {
+                        if !host_releases.iter().any(|existing| existing.id == rel.id) {
+                            host_releases.push(rel);
+                        }
+                    }
                     for item in items {
                         merge_market_summary(&mut merged, item);
                     }
@@ -355,20 +242,66 @@ impl PluginMarketService {
                         _ => item.version != *inst_ver,
                     };
             }
-            item.compatibility = (!item.install_spec.is_empty()).then(|| {
-                compat.evaluate(
-                    &item.id,
-                    &item.version,
-                    item.engine_range.as_deref(),
-                    &item.platforms,
-                )
-            });
+            if let Some(host_snap) = host.filter(|_| !item.install_spec.is_empty()) {
+                let (resolution, per_version) = crate::compat_resolver::resolve_market_item(
+                    &item,
+                    host_snap,
+                    &host_releases,
+                    channel,
+                );
+                for (entry, vis) in item.versions.iter_mut().zip(per_version) {
+                    entry.visibility = Some(vis);
+                }
+                if let Some(installable) = resolution.latest_installable_version.as_deref() {
+                    item.version = installable.to_owned();
+                    if let Some(selected) = item.versions.iter().find(|v| v.version == installable)
+                    {
+                        if let Some(selected_spec) = selected.install_spec.clone() {
+                            item.install_spec = selected_spec;
+                        }
+                        if selected.engine_range.is_some() {
+                            item.engine_range = selected.engine_range.clone();
+                        }
+                    }
+                    if let Some(inst_ver) = item.installed_version.as_deref() {
+                        item.update_available =
+                            match (SemVer::parse(installable), SemVer::parse(inst_ver)) {
+                                (Ok(latest), Ok(cur)) => latest > cur,
+                                _ => installable != inst_ver,
+                            };
+                    }
+                } else if item.installed {
+                    item.update_available = false;
+                }
+                item.compatibility = Some(crate::compat_resolver::compat_report_from_resolution(
+                    &item,
+                    &resolution,
+                    compat,
+                    host_snap,
+                ));
+                item.resolution = Some(resolution);
+            } else {
+                item.compatibility = (!item.install_spec.is_empty()).then(|| {
+                    compat.evaluate(
+                        &item.id,
+                        &item.version,
+                        item.engine_range.as_deref(),
+                        &item.platforms,
+                    )
+                });
+            }
 
             if query.installed_only && !item.installed {
                 continue;
             }
-            if query.updates_only && !item.update_available {
-                continue;
+            if query.updates_only {
+                let upgrade_blocked = item.resolution.as_ref().is_some_and(|r| {
+                    r.status
+                        == crate::compat_resolver::MarketResolutionStatus::UpdateRequiresUpgrade
+                });
+                if !item.update_available && !upgrade_blocked {
+                    continue;
+                }
             }
             if let Some(cat) = query
                 .category
@@ -456,8 +389,17 @@ impl PluginMarketService {
     }
 
     pub async fn versions_for(&self, plugin_id: &str) -> Result<Vec<MarketVersionEntry>, String> {
+        self.versions_for_with_host(plugin_id, None, "stable").await
+    }
+
+    pub async fn versions_for_with_host(
+        &self,
+        plugin_id: &str,
+        host: Option<&agistack_runtime::HostCapabilitiesSnapshot>,
+        channel: &str,
+    ) -> Result<Vec<MarketVersionEntry>, String> {
         let resp = self
-            .search(
+            .search_with_host(
                 &MarketSearchQuery {
                     query: Some(plugin_id.to_string()),
                     page: 1,
@@ -466,6 +408,8 @@ impl PluginMarketService {
                 },
                 &BTreeMap::new(),
                 &CompatibilityStore::default(),
+                host,
+                channel,
             )
             .await;
         if let Some(found) = resp
@@ -485,6 +429,8 @@ impl PluginMarketService {
                 published_at: found.updated_at,
                 download_url: None,
                 sha256: None,
+                contracts: None,
+                visibility: None,
             }]);
         }
         if let Some(curated) = find_curated_plugin(plugin_id) {
@@ -497,6 +443,8 @@ impl PluginMarketService {
                 published_at: Some(curated.updated_at),
                 download_url: None,
                 sha256: None,
+                contracts: None,
+                visibility: None,
             }]);
         }
         if let Some(warning) = resp.warnings.into_iter().next() {
@@ -521,17 +469,26 @@ impl PluginMarketService {
                     && i.public_key == expected.public_key
             })
             .ok_or("official signed index disabled or changed")?;
-        self.cached_index(&idx, true).await.map(|(items, _)| items)
+        self.cached_index(&idx, true)
+            .await
+            .map(|(items, _, _)| items)
     }
 
     async fn load_index_items_with_refresh(
         &self,
         idx: &MarketIndexConfig,
         force_refresh: bool,
-    ) -> Result<(Vec<MarketPluginSummary>, Vec<String>), String> {
+    ) -> Result<
+        (
+            Vec<MarketPluginSummary>,
+            Vec<crate::compat_resolver::HostReleaseBaseline>,
+            Vec<String>,
+        ),
+        String,
+    > {
         if idx.kind == MarketIndexKind::LocalDir {
             let catalog = self.local_catalog(force_refresh).await?;
-            return Ok((catalog.items.clone(), catalog.warnings.clone()));
+            return Ok((catalog.items.clone(), Vec::new(), catalog.warnings.clone()));
         }
         if idx.kind == MarketIndexKind::Builtin {
             let items = official_curated_plugins()
@@ -564,15 +521,18 @@ impl PluginMarketService {
                         published_at: Some(c.updated_at),
                         download_url: None,
                         sha256: None,
+                        contracts: None,
+                        visibility: None,
                     }],
                     install_spec: c.id,
                     installed: false,
                     installed_version: None,
                     update_available: false,
                     compatibility: None,
+                    resolution: None,
                 })
                 .collect();
-            return Ok((items, Vec::new()));
+            return Ok((items, Vec::new(), Vec::new()));
         }
 
         self.cached_index(idx, force_refresh).await
@@ -581,16 +541,28 @@ impl PluginMarketService {
     async fn fetch_remote_index(
         &self,
         idx: &MarketIndexConfig,
-    ) -> Result<Vec<MarketPluginSummary>, String> {
-        self.fetch_remote_index_with_policy(idx, market_net_guard_policy())
+    ) -> Result<
+        (
+            Vec<MarketPluginSummary>,
+            Vec<crate::compat_resolver::HostReleaseBaseline>,
+        ),
+        String,
+    > {
+        self.fetch_remote_index_with_baselines(idx, market_net_guard_policy())
             .await
     }
 
-    pub(crate) async fn fetch_remote_index_with_policy(
+    async fn fetch_remote_index_with_baselines(
         &self,
         idx: &MarketIndexConfig,
         policy: NetGuardPolicy,
-    ) -> Result<Vec<MarketPluginSummary>, String> {
+    ) -> Result<
+        (
+            Vec<MarketPluginSummary>,
+            Vec<crate::compat_resolver::HostReleaseBaseline>,
+        ),
+        String,
+    > {
         let guard = ValidatedHttpClient::new(policy);
         let raw_bytes = fetch_index_bytes(&guard, &idx.url, MARKET_MAX_INDEX_BYTES).await?;
 
@@ -615,9 +587,13 @@ impl PluginMarketService {
             .map_err(|e| format!("decode JSON from {}: {e}", errors::host(&idx.url)))?;
 
         match idx.kind {
-            MarketIndexKind::DshV1 => parse_dsh_v1_index(&payload, &idx.id, &idx.url),
-            MarketIndexKind::DshHubApi => parse_dsh_hub_catalog(&payload, &idx.id),
-            MarketIndexKind::Builtin | MarketIndexKind::LocalDir => Ok(Vec::new()),
+            MarketIndexKind::DshV1 => {
+                crate::market_index::v2::parse_market_index_any(&payload, &idx.id, &idx.url)
+            }
+            MarketIndexKind::DshHubApi => {
+                Ok((parse_dsh_hub_catalog(&payload, &idx.id)?, Vec::new()))
+            }
+            MarketIndexKind::Builtin | MarketIndexKind::LocalDir => Ok((Vec::new(), Vec::new())),
         }
     }
 }

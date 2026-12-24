@@ -355,12 +355,48 @@ impl HostKernel {
         spec
     }
 
+    /// Run authoritative preflight for `manifest` with explicit sidecar
+    /// `contracts` and, on success, bind those verified `service_contracts`
+    /// declarations to `(id, version, authorization_contract_fingerprint)` so
+    /// subsequent runtime service lookups (`retains_policy`, `policy_journal`,
+    /// `policy_in_use`, `effective_settings`, `activate_guest_service`) honor
+    /// them without weakening undeclared `preflight_guest_service`.
+    pub fn record_verified_package_contracts(
+        &self,
+        manifest: &PluginManifestV2,
+        contracts: &crate::CompatibilityContracts,
+    ) -> RuntimeResult<()> {
+        self.preflight_guest_service_with_contracts(manifest, contracts)?;
+        if !contracts.service_contracts.is_empty() {
+            let key = (
+                manifest.id.clone(),
+                manifest.version.clone(),
+                crate::authorization_contract_fingerprint(manifest),
+            );
+            if let Ok(mut guard) = self.verified_package_contracts.write() {
+                guard.insert(key, contracts.clone());
+            }
+        }
+        Ok(())
+    }
+
     fn service_factory(
         &self,
         manifest: &PluginManifestV2,
         name: &str,
     ) -> RuntimeResult<Arc<dyn PluginFactory>> {
-        let binding = self.service_binding(manifest, name)?;
+        let recorded = self.verified_package_contracts.read().ok().and_then(|map| {
+            let key = (
+                manifest.id.clone(),
+                manifest.version.clone(),
+                crate::authorization_contract_fingerprint(manifest),
+            );
+            map.get(&key).cloned()
+        });
+        let binding = match recorded.as_ref() {
+            Some(contracts) => self.service_binding_with_contracts(manifest, contracts, name)?,
+            None => self.service_binding(manifest, name)?,
+        };
         // Do not call an initializer under the registry lock.
         let factory = LazyLock::force(&binding.factory);
         if factory.guest_contract() != binding.contract {
@@ -430,10 +466,17 @@ impl HostKernel {
         }
         // Check eagerly declared supported service contract revisions lazily
         // before falling back to legacy native factory hooks.
+        let base_version = manifest
+            .version
+            .split(['-', '+'])
+            .next()
+            .unwrap_or_default();
         if manifest.id == binding.contract.id
             && manifest.runtime.kind == crate::PluginRuntimeKind::WasmModule
             && binding.supported_contracts.iter().any(|spec| {
                 spec.service == name
+                    && (spec.legacy_versions.is_empty()
+                        || spec.legacy_versions.iter().any(|v| v == base_version))
                     && (!manifest.runtime.parallel || spec.parallel)
                     && matches_contract(manifest, &spec.manifest)
             })

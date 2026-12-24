@@ -77,6 +77,18 @@ impl PluginMarketService {
         spec: &str,
         preferred_index_id: Option<&str>,
     ) -> Result<Option<ResolvedRemotePackage>, String> {
+        self.resolve_remote_download_for_host(spec, preferred_index_id, None)
+            .await
+    }
+
+    /// Resolve a remote install spec using the running Host capabilities snapshot
+    /// so unversioned specs select `latest_installable_version` when present.
+    pub async fn resolve_remote_download_for_host(
+        &self,
+        spec: &str,
+        preferred_index_id: Option<&str>,
+        host: Option<&agistack_runtime::HostCapabilitiesSnapshot>,
+    ) -> Result<Option<ResolvedRemotePackage>, String> {
         let trimmed = spec.trim();
         if trimmed.starts_with("http://")
             || trimmed.starts_with("https://")
@@ -103,7 +115,7 @@ impl PluginMarketService {
 
         let (plugin_id, wanted_version) = split_plugin_spec_version(trimmed);
         let search_index = |index_filter: Option<String>| async move {
-            self.search(
+            self.search_with_host(
                 &MarketSearchQuery {
                     query: Some(plugin_id.to_string()),
                     index_id: index_filter,
@@ -113,6 +125,8 @@ impl PluginMarketService {
                 },
                 &BTreeMap::new(),
                 &CompatibilityStore::default(),
+                host,
+                "stable",
             )
             .await
         };
@@ -151,10 +165,15 @@ impl PluginMarketService {
                     })
                 })?
         } else {
+            let target_ver = found
+                .resolution
+                .as_ref()
+                .and_then(|r| r.latest_installable_version.as_deref())
+                .unwrap_or(&found.version);
             let Some(latest) = found
                 .versions
                 .iter()
-                .find(|entry| entry.version == found.version)
+                .find(|entry| entry.version == target_ver)
                 .or_else(|| found.versions.first())
             else {
                 return warning.map_or(Ok(None), Err);

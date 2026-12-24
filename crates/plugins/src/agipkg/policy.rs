@@ -129,9 +129,41 @@ impl PluginManager {
         dir: &Path,
     ) -> Result<(PluginManifestV2, PackageTrust), String> {
         let (manifest, contracts, trust) = self.read_package_metadata_with_contracts(dir)?;
+        for cap in &contracts.required_capabilities {
+            if cap == "execution:process" && crate::plugin_host_executable().is_err() {
+                return Err(format!(
+                    "ERR_CLIENT_UPGRADE_REQUIRED: plugin '{}' v{} requires host capability '{cap}' which is unavailable on this client",
+                    manifest.id, manifest.version
+                ));
+            }
+        }
+        if manifest.runtime.kind == agistack_runtime::PluginRuntimeKind::Mcp
+            && manifest.runtime.parallel
+        {
+            let target = crate::compat_resolver::current_host_os_arch();
+            for server in &manifest.runtime.mcp_servers {
+                if let Some(variants) = server.get("program_variants").and_then(Value::as_object) {
+                    if !variants.contains_key(&target) {
+                        return Err(format!(
+                            "ERR_UNSUPPORTED_ENVIRONMENT: plugin '{}' v{} does not ship a signed MCP program for target '{target}'",
+                            manifest.id, manifest.version
+                        ));
+                    }
+                }
+            }
+        }
         self.kernel
-            .preflight_guest_service_with_contracts(&manifest, &contracts)
-            .map_err(err)?;
+            .record_verified_package_contracts(&manifest, &contracts)
+            .map_err(|error| {
+                let message = error.to_string();
+                if message.contains("incompatible guest service contract")
+                    || message.contains("unavailable guest service")
+                {
+                    format!("ERR_CLIENT_UPGRADE_REQUIRED: {message}")
+                } else {
+                    err(message)
+                }
+            })?;
         Ok((manifest, trust))
     }
 

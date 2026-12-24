@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-subagent-team-plugin"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "agistack-agent-runtime-contracts",
  "agistack-core",
