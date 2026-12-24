@@ -649,7 +649,9 @@ impl LoopHookPort for BroadcastLoopHook {
         _turn: u32,
         _step: u32,
     ) -> CoreResult<()> {
-        crate::runtime::turn_quota::ensure_current_turn_active(None).await?;
+        // Post-tool cleanup also runs on the `aborted_mid_tools` cancellation path before
+        // `StepEnd` / `TurnEnd(Aborted)`. Quota admission remains enforced at `run_locked_turn`,
+        // `await_with_parent_yield`, `DynamicCompositeToolHost::call*`, and `on_before_model`.
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         for (parent_call_id, records) in self.host_slot.current().drain_ptc_records() {
             record_ptc_dispatches(session, &parent_call_id, &records, now_ms, "harness-v2")?;

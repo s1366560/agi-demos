@@ -408,3 +408,184 @@ async fn parent_resume_reauthorizes_live_state_and_blocks_if_suspended_or_quota_
         assert_eq!(quota.duplicate_releases(), 0, "{label}");
     }
 }
+
+#[tokio::test]
+async fn user_cancellation_mid_tool_preserves_post_tool_drain_terminal_events_and_releases_quota() {
+    use agistack_core::agent::loop_driver::LoopCancellation;
+    use agistack_core::ports::{CoreError, ToolHost, ToolResult};
+    use agistack_core::tool_definition::ToolDefinition;
+    use serde_json::json;
+    use tokio::sync::Notify;
+
+    struct CancellableBlockTool {
+        entered: Arc<Notify>,
+    }
+    #[async_trait]
+    impl ToolHost for CancellableBlockTool {
+        fn list_tools(&self) -> Vec<String> {
+            vec!["wait_cancel_probe".into()]
+        }
+        fn tool_definition(&self, name: &str) -> Option<ToolDefinition> {
+            (name == "wait_cancel_probe").then(|| {
+                ToolDefinition::new(
+                    "wait_cancel_probe",
+                    "blocks until cancelled",
+                    json!({"type": "object"}),
+                )
+            })
+        }
+        async fn call(&self, _tool: &str, _input: &str) -> CoreResult<String> {
+            Ok("ok".into())
+        }
+        async fn call_with_cancel(
+            &self,
+            _call_id: &str,
+            _tool: &str,
+            _input: &str,
+            cancel: Option<&LoopCancellation>,
+        ) -> CoreResult<ToolResult> {
+            self.entered.notify_waiters();
+            if let Some(tok) = cancel {
+                let _ = tok
+                    .until_cancelled(tokio::time::sleep(Duration::from_secs(10)))
+                    .await;
+                return Err(CoreError::Cancelled("user cancelled mid-tool".into()));
+            }
+            Ok(ToolResult::text("done"))
+        }
+    }
+
+    struct SpawnThenSlowModel(AtomicUsize);
+    #[async_trait]
+    impl SurfaceModelPort for SpawnThenSlowModel {
+        async fn generate_step(
+            &self,
+            _h: &EpochHeader,
+            messages: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            let is_child = messages.iter().any(|m| {
+                m.content.iter().any(
+                    |b| matches!(b, ContentBlock::Text { text } if text.contains("CANCEL_CHILD")),
+                )
+            });
+            if is_child {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                return Ok(ModelStepOutput {
+                    content: vec![ContentBlock::Text {
+                        text: "child-ok".into(),
+                    }],
+                    tool_calls: vec![],
+                    stream: vec![],
+                    usage: None,
+                    stop_reason: Some(StopReason::EndTurn),
+                    resolved_route: None,
+                });
+            }
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(ModelStepOutput {
+                    content: vec![],
+                    tool_calls: vec![
+                        ToolCallSpec {
+                            call_id: "c-spawn-drain".into(),
+                            name: "spawn_subagent".into(),
+                            raw_arguments: r#"{"prompt":"CANCEL_CHILD","role":"worker","mode":"spawn","wait":false}"#.into(),
+                        },
+                        ToolCallSpec {
+                            call_id: "c-slow-cancel".into(),
+                            name: "wait_cancel_probe".into(),
+                            raw_arguments: "{}".into(),
+                        },
+                    ],
+                    stream: vec![],
+                    usage: None,
+                    stop_reason: Some(StopReason::ToolUse),
+                    resolved_route: None,
+                })
+            } else {
+                Ok(ModelStepOutput {
+                    content: vec![ContentBlock::Text {
+                        text: "followup-ok".into(),
+                    }],
+                    tool_calls: vec![],
+                    stream: vec![],
+                    usage: None,
+                    stop_reason: Some(StopReason::EndTurn),
+                    resolved_route: None,
+                })
+            }
+        }
+    }
+
+    let quota = SyntheticTurnQuotaPort::new();
+    quota.set_limit("tenant-cancel", 1);
+    let entered = Arc::new(Notify::new());
+    let rt = HarnessRuntime::new(
+        HarnessConfig {
+            use_llm_compaction_summarizer: false,
+            ..HarnessConfig::default()
+        },
+        Arc::new(InMemorySessionPersistence::new()),
+        Arc::new(SpawnThenSlowModel(AtomicUsize::new(0))),
+    )
+    .with_tool_provider(Arc::new(CancellableBlockTool {
+        entered: Arc::clone(&entered),
+    }))
+    .with_turn_quota(Arc::new(quota.clone()))
+    .into_arc();
+
+    rt.create_session_header_if_absent_for_tenant("s-cancel", "tenant-cancel", None, None, None)
+        .await
+        .unwrap();
+    let rt_bg = Arc::clone(&rt);
+    let handle = tokio::spawn(async move {
+        rt_bg
+            .send_message_with_attachments_for_tenant("s-cancel", "tenant-cancel", "run", None, &[])
+            .await
+    });
+    entered.notified().await;
+    assert!(
+        rt.cancel_session_for_tenant("s-cancel", "tenant-cancel")
+            .await
+    );
+
+    let aborted = handle
+        .await
+        .unwrap()
+        .expect("aborted turn must finalize cleanly");
+    assert_eq!(aborted.reason, TurnEndReason::Aborted);
+
+    // Post-tool cleanup drained SubagentCatalogAdded and appended StepEnd + TurnEnd(Aborted).
+    let log = rt.load_session("s-cancel").await.unwrap();
+    let has_catalog = log
+        .iter_events()
+        .any(|e| matches!(e.payload, SessionEventPayload::SubagentCatalogAdded { .. }));
+    let has_step_end = log
+        .iter_events()
+        .any(|e| matches!(e.payload, SessionEventPayload::StepEnd { turn: 1, step: 1 }));
+    let has_turn_end = log.iter_events().any(|e| {
+        matches!(
+            e.payload,
+            SessionEventPayload::TurnEnd {
+                turn: 1,
+                reason: TurnEndReason::Aborted
+            }
+        )
+    });
+    assert!(
+        has_catalog,
+        "on_after_tool_batch must drain SubagentCatalogAdded after cancel"
+    );
+    assert!(has_step_end, "aborted turn must persist StepEnd");
+    assert!(has_turn_end, "aborted turn must persist TurnEnd(Aborted)");
+
+    // Quota reservation released cleanly with zero duplicates/leaks; next valid turn succeeds.
+    assert_eq!(quota.active_count("tenant-cancel"), 0);
+    assert_eq!(quota.duplicate_releases(), 0);
+    let next = rt
+        .send_message_with_attachments_for_tenant("s-cancel", "tenant-cancel", "after", None, &[])
+        .await
+        .unwrap();
+    assert_eq!(next.reason, TurnEndReason::Completed);
+    assert_eq!(quota.active_count("tenant-cancel"), 0);
+    assert_eq!(quota.duplicate_releases(), 0);
+}
