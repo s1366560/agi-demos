@@ -149,7 +149,7 @@ jobs:
           else
             node scripts/plugin-workspace.mjs
             if [ "$RUN_SCRIPT_RUST_TESTS" = "true" ]; then
-              node --test scripts/plugin-workspace.test.mjs scripts/export-ts.test.mjs scripts/plugin-governance/inventory-deps.test.mjs
+              node --test scripts/plugin-workspace.test.mjs scripts/export-ts.test.mjs scripts/plugin-governance.test.mjs
             fi
             if [ "$RUN_EXPORT_TS" = "true" ]; then
               if [ "$EXPORT_TS_SCOPE" = "full" ]; then

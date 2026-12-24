@@ -539,4 +539,127 @@ test('ci-impact CLI handles dash-prefixed commit messages and labels without par
   assert.ok(parsed.reasons.some((r) => r.includes('ci:full')));
 });
 
+function collectLocalScriptClosure(startFiles) {
+  const visited = new Set();
+  const queue = [...startFiles];
+  while (queue.length > 0) {
+    const rel = queue.shift();
+    if (visited.has(rel)) continue;
+    const abs = path.join(REPO_ROOT, rel);
+    if (!existsSync(abs)) continue;
+    visited.add(rel);
+    const src = readFileSync(abs, 'utf8');
+    for (const match of src.matchAll(/(?:import|from)\s+['"](\.[^'"]+)['"]/g)) {
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), match[1]));
+      if (!visited.has(target)) queue.push(target);
+    }
+  }
+  return [...visited].sort();
+}
 
+test('P2-1: planner direct and transitive local dependencies (including ci-graph TOML parser) fail closed to full mode', () => {
+  const plannerClosure = collectLocalScriptClosure(['scripts/ci-impact.mjs', 'scripts/lib/ci-graph.mjs']);
+  assert.ok(plannerClosure.includes('scripts/plugin-governance/toml.mjs'));
+  for (const file of plannerClosure) {
+    const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [file] });
+    assert.equal(plan.mode, 'full', `Expected mode=full for planner dependency ${file}`);
+  }
+
+  // Negative example: the TOML parser unit test stays incremental while running both Node and Rust-backed governance tests.
+  const tomlTest = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['scripts/plugin-governance/toml.test.mjs'] });
+  assert.equal(tomlTest.mode, 'incremental');
+  assert.equal(tomlTest.run_script_tests, true);
+  assert.equal(tomlTest.run_script_rust_tests, true);
+  assert.equal(tomlTest.run_rust, true);
+  assert.equal(tomlTest.rust_scope, 'none');
+});
+
+test('P2-2: plugin-governance aggregator script and its full dependency closure run in incremental PR CI', () => {
+  const ciWorkflow = readFileSync(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
+  assert.match(ciWorkflow, /node --test scripts\/plugin-workspace\.test\.mjs scripts\/export-ts\.test\.mjs scripts\/plugin-governance\.test\.mjs/);
+
+  // cli.test.mjs spawns cli.mjs via path.join rather than static import, so seed both entrypoints.
+  const aggClosure = collectLocalScriptClosure([
+    'scripts/plugin-governance.test.mjs',
+    'scripts/plugin-governance/cli.mjs',
+  ]);
+  assert.ok(aggClosure.includes('scripts/plugin-governance.test.mjs'));
+  assert.ok(aggClosure.includes('scripts/plugin-governance/contract-audit.mjs'));
+  assert.ok(aggClosure.includes('scripts/desktop-update-manifest.mjs'));
+
+  for (const file of aggClosure) {
+    const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [file] });
+    assert.equal(plan.run_rust, true, `Expected run_rust=true for aggregator dependency ${file}`);
+    assert.equal(plan.run_script_rust_tests, true, `Expected run_script_rust_tests=true for aggregator dependency ${file}`);
+  }
+
+  // Negative examples: standalone governance tests not imported by plugin-governance.test.mjs avoid spinning up rust.
+  const continuity = planCiImpact({
+    repoRoot: REPO_ROOT,
+    changedFiles: ['scripts/plugin-governance/contract-continuity.test.mjs'],
+  });
+  assert.equal(continuity.mode, 'incremental');
+  assert.equal(continuity.run_script_tests, true);
+  assert.equal(continuity.run_script_rust_tests, false);
+  assert.equal(continuity.run_rust, false);
+
+  const policyParity = planCiImpact({
+    repoRoot: REPO_ROOT,
+    changedFiles: ['scripts/plugin-governance/policy-parity.test.mjs'],
+  });
+  assert.equal(policyParity.run_signed_catalog, true);
+  assert.equal(policyParity.run_script_rust_tests, false);
+  assert.equal(policyParity.run_rust, false);
+});
+
+test('P2-3 & P3: lockfiles, pnpm-workspace symmetry, plugin manifests/UI package.json parity, and market publication entrypoint', () => {
+  // P2-3 positive: lockfiles and plugin manifest/package metadata run real-repo inventory & version-parity governance tests.
+  for (const file of [
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    'plugins/agistack.agent-runtime/ui/package.json',
+    'plugins/agistack.dev-workspace/ui/package.json',
+    'plugins/agistack.bot/contracts/package.json',
+    'plugins/agistack.browser/agistack-plugin.toml',
+    'packages/plugin-contracts/package.json',
+  ]) {
+    const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [file] });
+    assert.equal(plan.run_rust, true, `Expected run_rust=true for ${file}`);
+    assert.equal(plan.run_script_rust_tests, true, `Expected run_script_rust_tests=true for ${file}`);
+    assert.equal(plan.run_script_tests, true, `Expected run_script_tests=true for ${file}`);
+  }
+
+  // P2-3 negative: ordinary plugin UI source and desktop version-only bump do not run Rust governance job.
+  for (const file of ['plugins/agistack.memory-graph/ui/src/index.tsx', 'apps/desktop/package.json']) {
+    const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [file] });
+    assert.equal(plan.run_frontend, true, `Expected run_frontend=true for ${file}`);
+    assert.equal(plan.run_rust, false, `Expected run_rust=false for ${file}`);
+    assert.equal(plan.run_script_rust_tests, false, `Expected run_script_rust_tests=false for ${file}`);
+  }
+
+  // P3 symmetry: pnpm-workspace.yaml and pnpm-lock.yaml trigger identical job coverage.
+  const lockPlan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['pnpm-lock.yaml'] });
+  const wsPlan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['pnpm-workspace.yaml'] });
+  assert.deepEqual(wsPlan, lockPlan);
+  assert.equal(wsPlan.run_frontend, true);
+  assert.equal(wsPlan.run_quickjs, true);
+  assert.equal(wsPlan.run_signed_catalog, true);
+  assert.equal(wsPlan.run_signed_sessions, true);
+  assert.equal(wsPlan.run_signed_automation, true);
+  assert.equal(wsPlan.run_tools_e2e, true);
+  assert.equal(wsPlan.run_script_rust_tests, true);
+
+  // P3 market publication test entrypoint: covered directly by plugin-market-index.yml without duplicate CI signed-catalog.
+  const marketWf = readFileSync(path.join(REPO_ROOT, '.github/workflows/plugin-market-index.yml'), 'utf8');
+  assert.match(marketWf, /-\s+scripts\/lib\/check-market-publication\.test\.mjs/);
+  assert.match(marketWf, /node --test scripts\/lib\/check-market-publication\.test\.mjs/);
+
+  const marketPubTest = planCiImpact({
+    repoRoot: REPO_ROOT,
+    changedFiles: ['scripts/lib/check-market-publication.test.mjs'],
+  });
+  assert.equal(marketPubTest.mode, 'incremental');
+  assert.equal(marketPubTest.run_signed_catalog, false);
+  assert.equal(marketPubTest.run_plugin_host, false);
+  assert.equal(marketPubTest.run_market_programs, false);
+});

@@ -29,6 +29,7 @@ const GLOBAL_FULL_FILES = new Set([
   '.github/workflows/ci.yml',
   'scripts/ci-impact.mjs',
   'scripts/lib/ci-graph.mjs',
+  'scripts/plugin-governance/toml.mjs',
   'scripts/ci-run-wasm.mjs',
   'scripts/export-ts.mjs',
 ]);
@@ -47,7 +48,9 @@ const DOC_OR_META_PATTERNS = [
 const RUST_METADATA_SCRIPT_PATTERNS = [
   /^scripts\/plugin-workspace(?:\.test)?\.mjs$/,
   /^scripts\/export-ts(?:\.test)?\.mjs$/,
-  /^scripts\/plugin-governance\/(?:inventory-deps\.test|inventory|dependency-graph|cargo-cfg|toml|pnpm-lock)\.mjs$/,
+  /^scripts\/plugin-governance\.test\.mjs$/,
+  /^scripts\/plugin-governance\/(?!policy-parity\.test\.mjs$|client-first(?:-regression)?\.test\.mjs$|contract-continuity\.test\.mjs$|publisher-gate(?:-releases)?\.test\.mjs$).+\.mjs$/,
+  /^scripts\/desktop-update-manifest\.mjs$/,
   /^tests\/e2e\/lib\/(?:static_audit|source_parsers)\.mjs$/,
 ];
 
@@ -224,6 +227,16 @@ export function planCiImpact({
       if (file === `plugins/${pluginId}/agistack-plugin.toml`) {
         const backendDir = `plugins/${pluginId}/backend`;
         if (graph.byDir.has(backendDir)) directCrates.add(backendDir);
+        runScriptRustTests = true;
+        runScriptTests = true;
+      }
+      if (
+        file === `plugins/${pluginId}/ui/package.json`
+        || file === `plugins/${pluginId}/contracts/package.json`
+        || file === `plugins/${pluginId}/backend/package.json`
+      ) {
+        runScriptRustTests = true;
+        runScriptTests = true;
       }
       if (file === 'plugins/agistack.observability/tests/guest.mjs') {
         runObsJsTest = true;
@@ -250,9 +263,11 @@ export function planCiImpact({
       if (file.startsWith('apps/web/src/generated/')) {
         runExportTsFull = true;
       }
-      if (file === 'pnpm-lock.yaml') {
+      if (file === 'pnpm-lock.yaml' || file === 'pnpm-workspace.yaml') {
         runQuickjs = true;
         runAllSigned = true;
+        runScriptRustTests = true;
+        runScriptTests = true;
       }
     }
 
@@ -271,6 +286,10 @@ export function planCiImpact({
       } else if (pkgDir === 'plugin-contracts') {
         runQuickjs = true;
         runAllSigned = true;
+        if (file === 'packages/plugin-contracts/package.json') {
+          runScriptRustTests = true;
+          runScriptTests = true;
+        }
       } else if (pkgDir === 'cua-repl') {
         directPlugins.add('agistack.cua');
         if (graph.byDir.has('crates/adapters-cua')) directCrates.add('crates/adapters-cua');
