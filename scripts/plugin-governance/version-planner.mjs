@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { VERDICT } from './change-detector.mjs';
 import { evaluatePluginsClientReadiness } from './client-readiness.mjs';
 import { auditPluginContractChange } from './contract-audit.mjs';
+import { validatePolicyPackageOverrides } from './contract-continuity.mjs';
 import {
   PRERELEASE_TAGS,
   bumpVersion,
@@ -72,6 +73,8 @@ export function computePlanSha256({
             required_capabilities: [...(item.required_capabilities ?? [])].sort(),
             host_api_range: item.host_api_range ?? null,
             schema_version: item.schema_version ?? null,
+            min_host_version: item.min_host_version ?? null,
+            min_client_version: item.min_client_version ?? null,
           }
           : {}),
       })),
@@ -151,6 +154,9 @@ export function buildReleasePlan({
       plugin_id: '*',
       message: 'clientReleases must be an array when supplied',
     });
+  }
+  if (runContractAudit && hostCompatibilityPolicy) {
+    blockers.push(...validatePolicyPackageOverrides(hostCompatibilityPolicy));
   }
 
   for (const plugin of inventory.allPlugins) {
@@ -318,6 +324,8 @@ export function buildReleasePlan({
           required_capabilities: audit.requiredCapabilities,
           host_api_range: audit.hostApi,
           schema_version: audit.schemaVersion,
+          ...(audit.minHostVersion ? { min_host_version: audit.minHostVersion } : {}),
+          ...(audit.minClientVersion ? { min_client_version: audit.minClientVersion } : {}),
         };
       }
       items.push({
@@ -338,44 +346,6 @@ export function buildReleasePlan({
       });
       plannedVersions.set(plugin.id, plugin.version);
       continue;
-    }
-
-    let contractMeta = {};
-    if (runContractAudit && plugin.origin === 'official' && plugin.manifest) {
-      const audit = auditPluginContractChange({
-        manifest: plugin.manifest,
-        baselinePackage: basePkg,
-        hostCompatibilityPolicy,
-      });
-      if (audit.blocked) {
-        blockers.push({ code: audit.code, plugin_id: plugin.id, message: audit.message });
-        items.push({
-          plugin_id: plugin.id,
-          origin: plugin.origin,
-          action: 'blocked',
-          verdict: audit.code,
-          from_version: fromVersion,
-          to_version: fromVersion,
-          bump_source: 'none',
-          prerelease: isPrerelease(fromVersion),
-          input_digest: node.inputDigest,
-          content_digest: node.contentDigest,
-          expected_checksums_sha256: det.checksumsSha256 ?? null,
-          missing_variants: det.missingVariants ?? [],
-          trigger_reasons: [audit.message],
-          contract_fingerprint: audit.fingerprint,
-        });
-        plannedVersions.set(plugin.id, fromVersion);
-        continue;
-      }
-      contractMeta = {
-        requires_client_first: audit.requiresClientFirst,
-        contract_fingerprint: audit.fingerprint,
-        required_service_contracts: audit.requiredContracts,
-        required_capabilities: audit.requiredCapabilities,
-        host_api_range: audit.hostApi,
-        schema_version: audit.schemaVersion,
-      };
     }
 
     const agg = resolveAggregatedBump(pluginChanges);
@@ -426,6 +396,47 @@ export function buildReleasePlan({
       });
       plannedVersions.set(plugin.id, fromVersion);
       continue;
+    }
+
+    let contractMeta = {};
+    if (runContractAudit && plugin.origin === 'official' && plugin.manifest) {
+      const audit = auditPluginContractChange({
+        manifest: plugin.manifest,
+        baselinePackage: basePkg,
+        hostCompatibilityPolicy,
+        targetVersion: toVersion,
+      });
+      if (audit.blocked) {
+        blockers.push({ code: audit.code, plugin_id: plugin.id, message: audit.message });
+        items.push({
+          plugin_id: plugin.id,
+          origin: plugin.origin,
+          action: 'blocked',
+          verdict: audit.code,
+          from_version: fromVersion,
+          to_version: fromVersion,
+          bump_source: 'none',
+          prerelease: isPrerelease(fromVersion),
+          input_digest: node.inputDigest,
+          content_digest: node.contentDigest,
+          expected_checksums_sha256: det.checksumsSha256 ?? null,
+          missing_variants: det.missingVariants ?? [],
+          trigger_reasons: [audit.message],
+          contract_fingerprint: audit.fingerprint,
+        });
+        plannedVersions.set(plugin.id, fromVersion);
+        continue;
+      }
+      contractMeta = {
+        requires_client_first: audit.requiresClientFirst,
+        contract_fingerprint: audit.fingerprint,
+        required_service_contracts: audit.requiredContracts,
+        required_capabilities: audit.requiredCapabilities,
+        host_api_range: audit.hostApi,
+        schema_version: audit.schemaVersion,
+        ...(audit.minHostVersion ? { min_host_version: audit.minHostVersion } : {}),
+        ...(audit.minClientVersion ? { min_client_version: audit.minClientVersion } : {}),
+      };
     }
 
     if (publishedFloor && compareSemver(toVersion, publishedFloor) <= 0) {

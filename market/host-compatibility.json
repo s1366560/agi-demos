@@ -36,6 +36,7 @@
   },
   "package_overrides": {
     "agistack.bot@0.3.6": {
+      "expected_sha256": "be20cdb893be31779befeb4d0e853ea1cee8e7395c8e7218e013be6df5c5efd5",
       "service_contracts": {
         "bot": "^2.0.0"
       },
@@ -44,6 +45,7 @@
       ]
     },
     "agistack.bot@0.3.7": {
+      "expected_sha256": "2a4eabf7e134401f3ff80898c4f19be7d660079aef7596554a48268c31c0676d",
       "service_contracts": {
         "bot": "^2.0.0"
       },

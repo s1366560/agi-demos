@@ -122,10 +122,12 @@ const DESKTOP_020_POLICY = {
   legacy_v1_upgrade_notes: {},
   package_overrides: {
     'agistack.bot@0.3.6': {
+      expected_sha256: 'be20cdb893be31779befeb4d0e853ea1cee8e7395c8e7218e013be6df5c5efd5',
       service_contracts: { bot: '^2.0.0' },
       verified_baselines: ['desktop-0.2.0'],
     },
     'agistack.bot@0.3.7': {
+      expected_sha256: '2a4eabf7e134401f3ff80898c4f19be7d660079aef7596554a48268c31c0676d',
       service_contracts: { bot: '^2.0.0' },
       verified_baselines: ['desktop-0.2.0'],
     },
@@ -296,22 +298,33 @@ test('#276 regression: manifest schema/runtime feature activation=on_tool under 
     schema_version: 2,
     version: 2,
     host_releases: DESKTOP_020_POLICY.host_releases,
-    packages: inv0.officialPlugins.map((p) => ({
-      id: p.id,
-      version: p.version,
-      versions: [{
-        version: p.version,
-        contracts: {
-          schema_version: p.schemaVersion,
-          host_api: p.hostApiRange,
-          service_contracts: p.serviceContracts,
-          service_fingerprints: p.serviceNames.length > 0
-            ? Object.fromEntries(p.serviceNames.map((s) => [s, p.contractFingerprint]))
-            : {},
-          required_capabilities: p.requiredCapabilities,
-        },
-      }],
-    })),
+    packages: inv0.officialPlugins.map((p) => (
+      p.id === 'agistack.bot'
+        ? {
+          id: p.id,
+          version: '0.3.7',
+          versions: [
+            { version: '0.3.7', sha256: '2a4eabf7e134401f3ff80898c4f19be7d660079aef7596554a48268c31c0676d', contracts: { schema_version: p.schemaVersion, host_api: p.hostApiRange, service_contracts: { bot: '^2.0.0' } } },
+            { version: '0.3.6', sha256: 'be20cdb893be31779befeb4d0e853ea1cee8e7395c8e7218e013be6df5c5efd5', contracts: { schema_version: p.schemaVersion, host_api: p.hostApiRange, service_contracts: { bot: '^2.0.0' } } },
+          ],
+        }
+        : {
+          id: p.id,
+          version: p.version,
+          versions: [{
+            version: p.version,
+            contracts: {
+              schema_version: p.schemaVersion,
+              host_api: p.hostApiRange,
+              service_contracts: p.serviceContracts,
+              service_fingerprints: p.serviceNames.length > 0
+                ? Object.fromEntries(p.serviceNames.map((s) => [s, p.contractFingerprint]))
+                : {},
+              required_capabilities: p.requiredCapabilities,
+            },
+          }],
+        }
+    )),
   };
 
   // Step 2: Replicate #276 (plugin-tools 0.2.8): bump to schema_version 2.2 + runtime.activation = "on_tool"

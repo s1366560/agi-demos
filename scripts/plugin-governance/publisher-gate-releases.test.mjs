@@ -124,10 +124,12 @@ const DESKTOP_020_POLICY = {
   legacy_v1_upgrade_notes: {},
   package_overrides: {
     'agistack.bot@0.3.6': {
+      expected_sha256: 'be20cdb893be31779befeb4d0e853ea1cee8e7395c8e7218e013be6df5c5efd5',
       service_contracts: { bot: '^2.0.0' },
       verified_baselines: ['desktop-0.2.0'],
     },
     'agistack.bot@0.3.7': {
+      expected_sha256: '2a4eabf7e134401f3ff80898c4f19be7d660079aef7596554a48268c31c0676d',
       service_contracts: { bot: '^2.0.0' },
       verified_baselines: ['desktop-0.2.0'],
     },
@@ -229,11 +231,22 @@ test('fetchGithubDesktopReleases targets s1366560/agi-stack-releases v<semver> t
     schema_version: 2,
     version: 2,
     host_releases: DESKTOP_020_POLICY.host_releases,
-    packages: inv0.officialPlugins.map((p) => ({
-      id: p.id,
-      version: p.version,
-      versions: [{ version: p.version, contracts: { schema_version: p.schemaVersion, host_api: p.hostApiRange, required_capabilities: p.requiredCapabilities } }],
-    })),
+    packages: inv0.officialPlugins.map((p) => (
+      p.id === 'agistack.bot'
+        ? {
+          id: p.id,
+          version: '0.3.7',
+          versions: [
+            { version: '0.3.7', sha256: '2a4eabf7e134401f3ff80898c4f19be7d660079aef7596554a48268c31c0676d', contracts: { schema_version: p.schemaVersion, host_api: p.hostApiRange, service_contracts: { bot: '^2.0.0' } } },
+            { version: '0.3.6', sha256: 'be20cdb893be31779befeb4d0e853ea1cee8e7395c8e7218e013be6df5c5efd5', contracts: { schema_version: p.schemaVersion, host_api: p.hostApiRange, service_contracts: { bot: '^2.0.0' } } },
+          ],
+        }
+        : {
+          id: p.id,
+          version: p.version,
+          versions: [{ version: p.version, contracts: { schema_version: p.schemaVersion, host_api: p.hostApiRange, required_capabilities: p.requiredCapabilities } }],
+        }
+    )),
   };
   const agentDir = path.join(ws.root, 'plugins/agistack.agent-runtime');
   fs.writeFileSync(
@@ -358,16 +371,45 @@ test('P1 regression: evaluatePublisherGate merges wildcard and exact policy.pack
     version: 2,
     host_releases: DESKTOP_020_POLICY.host_releases,
     packages: inv.officialPlugins.map((p) => {
-      const publishedVer = p.id === 'agistack.bot' ? '0.3.7' : p.version;
+      if (p.id === 'agistack.bot') {
+        return {
+          id: p.id,
+          version: '0.3.7',
+          versions: [
+            {
+              version: '0.3.7',
+              sha256: '2a4eabf7e134401f3ff80898c4f19be7d660079aef7596554a48268c31c0676d',
+              contracts: {
+                schema_version: p.schemaVersion,
+                host_api: p.hostApiRange,
+                service_contracts: { bot: '^2.0.0' },
+                required_capabilities: p.requiredCapabilities,
+                verified_baselines: ['desktop-0.2.0'],
+              },
+            },
+            {
+              version: '0.3.6',
+              sha256: 'be20cdb893be31779befeb4d0e853ea1cee8e7395c8e7218e013be6df5c5efd5',
+              contracts: {
+                schema_version: p.schemaVersion,
+                host_api: p.hostApiRange,
+                service_contracts: { bot: '^2.0.0' },
+                required_capabilities: p.requiredCapabilities,
+                verified_baselines: ['desktop-0.2.0'],
+              },
+            },
+          ],
+        };
+      }
       return {
         id: p.id,
-        version: publishedVer,
+        version: p.version,
         versions: [{
-          version: publishedVer,
+          version: p.version,
           contracts: {
             schema_version: p.schemaVersion,
             host_api: p.hostApiRange,
-            service_contracts: p.id === 'agistack.bot' ? { bot: '^2.0.0' } : p.serviceContracts,
+            service_contracts: p.serviceContracts,
             required_capabilities: p.requiredCapabilities,
           },
         }],
@@ -465,19 +507,51 @@ test('P2 regression: verifyClientReleaseReadiness and evaluatePublisherGate requ
     schema_version: 2,
     version: 2,
     host_releases: DESKTOP_020_POLICY.host_releases,
-    packages: inv.officialPlugins.map((p) => ({
-      id: p.id,
-      version: p.id === 'agistack.bot' ? '0.3.7' : p.version,
-      versions: [{
-        version: p.id === 'agistack.bot' ? '0.3.7' : p.version,
-        contracts: {
-          schema_version: p.schemaVersion,
-          host_api: p.hostApiRange,
-          service_contracts: p.id === 'agistack.bot' ? { bot: '^2.0.0' } : p.serviceContracts,
-          required_capabilities: p.requiredCapabilities,
-        },
-      }],
-    })),
+    packages: inv.officialPlugins.map((p) => {
+      if (p.id === 'agistack.bot') {
+        return {
+          id: p.id,
+          version: '0.3.7',
+          versions: [
+            {
+              version: '0.3.7',
+              sha256: '2a4eabf7e134401f3ff80898c4f19be7d660079aef7596554a48268c31c0676d',
+              contracts: {
+                schema_version: p.schemaVersion,
+                host_api: p.hostApiRange,
+                service_contracts: { bot: '^2.0.0' },
+                required_capabilities: p.requiredCapabilities,
+                verified_baselines: ['desktop-0.2.0'],
+              },
+            },
+            {
+              version: '0.3.6',
+              sha256: 'be20cdb893be31779befeb4d0e853ea1cee8e7395c8e7218e013be6df5c5efd5',
+              contracts: {
+                schema_version: p.schemaVersion,
+                host_api: p.hostApiRange,
+                service_contracts: { bot: '^2.0.0' },
+                required_capabilities: p.requiredCapabilities,
+                verified_baselines: ['desktop-0.2.0'],
+              },
+            },
+          ],
+        };
+      }
+      return {
+        id: p.id,
+        version: p.version,
+        versions: [{
+          version: p.version,
+          contracts: {
+            schema_version: p.schemaVersion,
+            host_api: p.hostApiRange,
+            service_contracts: p.serviceContracts,
+            required_capabilities: p.requiredCapabilities,
+          },
+        }],
+      };
+    }),
   };
 
   // 1) Desktop 0.3.0 advertises bot@2.1.0 with a DIFFERENT fingerprint -> MUST BLOCK!
@@ -549,4 +623,126 @@ test('P2 regression: verifyClientReleaseReadiness and evaluatePublisherGate requ
   });
   assert.equal(gateExact.status, 'READY');
   assert.equal(gateExact.blockers.length, 0);
+});
+
+test('P3 stability: fetchGithubDesktopReleases retries transient network/5xx errors with strict bounds and never retries 4xx or relaxes validation', async () => {
+  const qualified030 = makeSignedDesktopRelease({
+    version: '0.3.0',
+    serviceContracts: { bot: ['2.0.0', '2.1.0'] },
+  });
+  const apiRelease = {
+    tag_name: 'v0.3.0',
+    draft: false,
+    prerelease: false,
+    assets: [...qualified030.release.asset_names, ...Object.keys(qualified030.release.assets)].map((name) => ({
+      name,
+      browser_download_url: `https://release-assets.test/v0.3.0/${name}`,
+    })),
+  };
+
+  // 1) Transient UND_ERR_CONNECT_TIMEOUT on list API attempt 1 AND HTTP 503 on host-contracts.json attempt 1 -> recovers cleanly!
+  let listCalls = 0;
+  let contractCalls = 0;
+  const delays = [];
+  const flakyFetch = async (url) => {
+    if (url.includes('/releases')) {
+      listCalls += 1;
+      if (listCalls === 1) {
+        const err = new TypeError('fetch failed');
+        err.cause = { code: 'UND_ERR_CONNECT_TIMEOUT' };
+        throw err;
+      }
+      return { ok: true, status: 200, headers: new Map(), json: async () => [apiRelease] };
+    }
+    if (url.endsWith('/host-contracts.json')) {
+      contractCalls += 1;
+      if (contractCalls === 1) {
+        return { ok: false, status: 503, text: async () => 'service unavailable' };
+      }
+    }
+    const name = url.split('/').pop();
+    if (Object.prototype.hasOwnProperty.call(qualified030.release.assets, name)) {
+      return { ok: true, status: 200, text: async () => qualified030.release.assets[name] };
+    }
+    return { ok: false, status: 404, text: async () => 'not found' };
+  };
+  const recovered = await fetchGithubDesktopReleases({
+    repo: 's1366560/agi-stack-releases',
+    token: '',
+    fetchImpl: flakyFetch,
+    maxAttempts: 3,
+    baseDelayMs: 5,
+    sleepImpl: async (ms) => { delays.push(ms); },
+  });
+  assert.equal(listCalls, 2);
+  assert.equal(contractCalls, 2);
+  assert.deepEqual(delays, [5, 5]);
+  assert.equal(recovered.length, 1);
+  assert.ok(recovered[0].assets['host-contracts.json']);
+  assert.ok(recovered[0].assets['host-contracts.json.sig']);
+
+  // 2) Persistent transport timeout exhausts bounded maxAttempts=3 and fails closed (throws).
+  let persistentCalls = 0;
+  await assert.rejects(
+    () => fetchGithubDesktopReleases({
+      repo: 's1366560/agi-stack-releases',
+      token: '',
+      maxAttempts: 3,
+      baseDelayMs: 1,
+      sleepImpl: async () => {},
+      fetchImpl: async () => {
+        persistentCalls += 1;
+        const err = new TypeError('fetch failed');
+        err.cause = { code: 'UND_ERR_CONNECT_TIMEOUT' };
+        throw err;
+      },
+    }),
+    /fetch failed|UND_ERR_CONNECT_TIMEOUT/i,
+  );
+  assert.equal(persistentCalls, 3);
+
+  // 3) Deterministic HTTP 403 / 404 MUST NOT retry (fails immediately on attempt 1).
+  let forbiddenCalls = 0;
+  await assert.rejects(
+    () => fetchGithubDesktopReleases({
+      repo: 's1366560/agi-stack-releases',
+      token: '',
+      maxAttempts: 3,
+      baseDelayMs: 1,
+      sleepImpl: async () => {},
+      fetchImpl: async () => {
+        forbiddenCalls += 1;
+        return { ok: false, status: 403, headers: new Map(), json: async () => ({}) };
+      },
+    }),
+    /HTTP 403/,
+  );
+  assert.equal(forbiddenCalls, 1);
+
+  // 4) Persistent transport failure on a required asset download also fails closed (throws after exact bound).
+  let assetTimeoutCalls = 0;
+  await assert.rejects(
+    () => fetchGithubDesktopReleases({
+      repo: 's1366560/agi-stack-releases',
+      token: '',
+      maxAttempts: 3,
+      baseDelayMs: 1,
+      sleepImpl: async () => {},
+      fetchImpl: async (url) => {
+        if (url.includes('/releases')) {
+          return { ok: true, status: 200, headers: new Map(), json: async () => [apiRelease] };
+        }
+        if (url.endsWith('/host-contracts.json')) {
+          assetTimeoutCalls += 1;
+          const err = new TypeError('fetch failed');
+          err.cause = { code: 'UND_ERR_CONNECT_TIMEOUT' };
+          throw err;
+        }
+        const name = url.split('/').pop();
+        return { ok: true, status: 200, text: async () => qualified030.release.assets[name] ?? '' };
+      },
+    }),
+    /fetch failed|UND_ERR_CONNECT_TIMEOUT/i,
+  );
+  assert.equal(assetTimeoutCalls, 3);
 });

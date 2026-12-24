@@ -271,11 +271,18 @@ function runVerifyPlan(root, opts) {
   const inv = loadWorkspaceInventory(root);
   const baseline = loadRequiredBaseline(root, opts, inv, 'verify-plan');
   const planPath = typeof opts.plan === 'string' ? opts.plan : 'market/release-plan.json';
+  const policyPath = typeof opts.policy === 'string'
+    ? path.resolve(root, opts.policy)
+    : path.join(root, 'market/host-compatibility.json');
+  const hostCompatibilityPolicy = existsSync(policyPath)
+    ? JSON.parse(readFileSync(policyPath, 'utf8'))
+    : null;
   const result = verifyReleasePlan({
     repoRoot: root,
     planPath,
     liveBaseline: baseline,
     allowAlreadyPublishedSameVersion: opts['allow-resume'] === true,
+    hostCompatibilityPolicy,
   });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   return result.valid ? 0 : 1;
@@ -378,29 +385,45 @@ async function runPublisherGate(root, opts) {
     : typeof opts['github-repo'] === 'string'
       ? opts['github-repo']
       : DEFAULT_DESKTOP_RELEASE_REPO;
+  let result;
   if (typeof opts['client-releases'] === 'string') {
     const parsed = JSON.parse(readFileSync(path.resolve(root, opts['client-releases']), 'utf8'));
     if (!Array.isArray(parsed)) {
       throw new Error(`--client-releases file '${opts['client-releases']}' must contain a JSON array`);
     }
     clientReleases = parsed;
-  } else {
-    const v2ById = new Map((Array.isArray(v2Index?.packages) ? v2Index.packages : []).map((pkg) => [pkg.id, pkg]));
-    const hasUnpublishedOfficial = inv.officialPlugins.some((plugin) => {
-      const published = new Set((v2ById.get(plugin.id)?.versions ?? []).map((v) => v.version));
-      return !published.has(plugin.version);
+    result = evaluatePublisherGate({
+      inventory: inv,
+      v2Index,
+      policy,
+      clientReleases,
+      trustedClientKeys,
     });
-    if (hasUnpublishedOfficial) {
+  } else {
+    // Run offline contract/continuity/rollback checks first so deterministic local
+    // blockers (e.g. BLOCK_DROPPED_SERVICE_CONTRACT) fail immediately without network I/O;
+    // only fetch live Desktop Releases when at least one plugin reaches Client-First gating.
+    const offlineResult = evaluatePublisherGate({
+      inventory: inv,
+      v2Index,
+      policy,
+      clientReleases: [],
+      trustedClientKeys,
+    });
+    const needsLiveClientFeed = offlineResult.blockers.some((b) => b.code === 'BLOCK_CLIENT_NOT_RELEASED');
+    if (needsLiveClientFeed) {
       clientReleases = await fetchGithubDesktopReleases({ repo: desktopReleaseRepo });
+      result = evaluatePublisherGate({
+        inventory: inv,
+        v2Index,
+        policy,
+        clientReleases,
+        trustedClientKeys,
+      });
+    } else {
+      result = offlineResult;
     }
   }
-  const result = evaluatePublisherGate({
-    inventory: inv,
-    v2Index,
-    policy,
-    clientReleases,
-    trustedClientKeys,
-  });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   return result.status === 'READY' ? 0 : 1;
 }

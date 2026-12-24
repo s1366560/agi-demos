@@ -5,8 +5,13 @@
 use std::fs;
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::*;
+
+fn file_sha256_hex(path: &std::path::Path) -> String {
+    format!("{:x}", Sha256::digest(fs::read(path).unwrap()))
+}
 
 #[tokio::test]
 async fn dual_index_caps_legacy_v1_to_verified_036_while_v2_exposes_all_contracts_and_040() {
@@ -18,6 +23,7 @@ async fn dual_index_caps_legacy_v1_to_verified_036_while_v2_exposes_all_contract
     fs::write(&trusted_path, json!([pub_key.trim()]).to_string()).unwrap();
 
     let mut sources = Vec::new();
+    let mut sha_036 = String::new();
     for (ver, desc) in [
         ("0.3.6", "Bot 0.3.6 compatible with 0.2.0"),
         ("0.3.7", "Bot 0.3.7 rebuilt for Schema 2.2"),
@@ -43,6 +49,9 @@ async fn dual_index_caps_legacy_v1_to_verified_036_while_v2_exposes_all_contract
         let pkg = root.path().join(&filename);
         crate::agipkg::pack(&stage, &pkg).unwrap();
         crate::agipkg::sign(&pkg, &key).unwrap();
+        if ver == "0.3.6" {
+            sha_036 = file_sha256_hex(&pkg);
+        }
         sources.push(json!({
             "kind": "package",
             "path": filename,
@@ -72,6 +81,7 @@ async fn dual_index_caps_legacy_v1_to_verified_036_while_v2_exposes_all_contract
             },
             "package_overrides": {
                 "agistack.bot@0.3.6": {
+                    "expected_sha256": sha_036,
                     "service_contracts": { "bot": "^2.0.0" },
                     "verified_baselines": ["desktop-0.2.0"]
                 },
@@ -446,11 +456,44 @@ async fn legacy_v1_exposes_only_allowlisted_compatible_versions_and_v1_only_upgr
         .join("../../market/host-compatibility.json");
     let v1_out = root.path().join("site/index.json");
     let v2_out = root.path().join("site/v2/index.json");
+
+    // Checked-in policy pins real official immutable SHA-256 digests, so synthetic rebuilt 0.3.6/0.3.7 must fail closed.
+    let mismatch_err = generate_market_index_with_options(
+        &input,
+        &v1_out,
+        &IndexGenOptions {
+            title: "AGI Stack Market".into(),
+            sign_key: Some(key.clone()),
+            include_prerelease: false,
+            compatibility_policy: Some(repo_policy_path.clone()),
+            v2_output: Some(v2_out.clone()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(mismatch_err.contains("sha256 mismatch"), "{mismatch_err}");
+
+    // Clone repo policy and bind expected_sha256 to this test's synthetic signed archives.
+    let mut synth_policy: Value =
+        serde_json::from_slice(&fs::read(&repo_policy_path).unwrap()).unwrap();
+    synth_policy["package_overrides"]["agistack.bot@0.3.6"]["expected_sha256"] = Value::String(
+        file_sha256_hex(&root.path().join("agistack.bot-0.3.6.agipkg")),
+    );
+    synth_policy["package_overrides"]["agistack.bot@0.3.7"]["expected_sha256"] = Value::String(
+        file_sha256_hex(&root.path().join("agistack.bot-0.3.7.agipkg")),
+    );
+    let synth_policy_path = root.path().join("synth-host-compatibility.json");
+    fs::write(
+        &synth_policy_path,
+        serde_json::to_vec_pretty(&synth_policy).unwrap(),
+    )
+    .unwrap();
+
     let options = IndexGenOptions {
         title: "AGI Stack Market".into(),
         sign_key: Some(key.clone()),
         include_prerelease: false,
-        compatibility_policy: Some(repo_policy_path),
+        compatibility_policy: Some(synth_policy_path),
         v2_output: Some(v2_out.clone()),
     };
 
@@ -569,4 +612,184 @@ async fn legacy_v1_exposes_only_allowlisted_compatible_versions_and_v1_only_upgr
     .await
     .unwrap_err();
     assert!(err.contains("must include legacy_v1_caps"), "{err}");
+}
+
+#[test]
+fn policy_overrides_enforce_exact_over_wildcard_receipt_pinning_and_manifest_conflicts() {
+    use crate::compat_resolver::{HostReleaseBaseline, MarketVersionContracts};
+    use std::collections::BTreeMap;
+
+    let baseline_020 = HostReleaseBaseline {
+        id: "desktop-0.2.0".into(),
+        host_version: "0.2.0".into(),
+        client_version: "0.2.0".into(),
+        host_api: "0.2.0".into(),
+        max_schema_version: "2.2".into(),
+        channel: "stable".into(),
+        capabilities: vec!["execution:process".into()],
+        service_contracts: BTreeMap::from([("bot".into(), vec!["2.0.0".into()])]),
+    };
+    let digest_a = "a".repeat(64);
+    let digest_b = "b".repeat(64);
+
+    // F1: wildcard <id>@* must reject verified_baselines and expected_sha256.
+    let wc_verified = v2::HostCompatibilityPolicy {
+        schema_version: 1,
+        host_releases: vec![baseline_020.clone()],
+        package_overrides: BTreeMap::from([(
+            "agistack.demo@*".into(),
+            v2::PackageContractOverride {
+                verified_baselines: vec!["desktop-0.2.0".into()],
+                ..Default::default()
+            },
+        )]),
+        ..Default::default()
+    };
+    let mut c = MarketVersionContracts::default();
+    let err = wc_verified
+        .apply_to_contracts("agistack.demo", "1.0.1", &digest_a, &mut c)
+        .unwrap_err();
+    assert!(
+        err.contains("wildcard") && err.contains("verified_baselines"),
+        "{err}"
+    );
+
+    let wc_sha = v2::HostCompatibilityPolicy {
+        schema_version: 1,
+        host_releases: vec![baseline_020.clone()],
+        package_overrides: BTreeMap::from([(
+            "agistack.demo@*".into(),
+            v2::PackageContractOverride {
+                expected_sha256: Some(digest_a.clone()),
+                ..Default::default()
+            },
+        )]),
+        ..Default::default()
+    };
+    let err = wc_sha
+        .apply_to_contracts("agistack.demo", "1.0.1", &digest_a, &mut c)
+        .unwrap_err();
+    assert!(
+        err.contains("wildcard") && err.contains("expected_sha256"),
+        "{err}"
+    );
+
+    // F2: exact verified_baselines without expected_sha256 must fail closed, and digest mismatch must fail closed.
+    let unpinned = v2::HostCompatibilityPolicy {
+        schema_version: 1,
+        host_releases: vec![baseline_020.clone()],
+        package_overrides: BTreeMap::from([(
+            "agistack.demo@1.0.1".into(),
+            v2::PackageContractOverride {
+                verified_baselines: vec!["desktop-0.2.0".into()],
+                ..Default::default()
+            },
+        )]),
+        ..Default::default()
+    };
+    let err = unpinned
+        .apply_to_contracts("agistack.demo", "1.0.1", &digest_a, &mut c)
+        .unwrap_err();
+    assert!(err.contains("expected_sha256"), "{err}");
+
+    let pinned = v2::HostCompatibilityPolicy {
+        schema_version: 1,
+        host_releases: vec![baseline_020.clone()],
+        package_overrides: BTreeMap::from([(
+            "agistack.demo@1.0.1".into(),
+            v2::PackageContractOverride {
+                expected_sha256: Some(digest_a.clone()),
+                verified_baselines: vec!["desktop-0.2.0".into()],
+                ..Default::default()
+            },
+        )]),
+        ..Default::default()
+    };
+    let err = pinned
+        .apply_to_contracts("agistack.demo", "1.0.1", &digest_b, &mut c)
+        .unwrap_err();
+    assert!(err.contains("sha256 mismatch"), "{err}");
+    let mut c_ok = MarketVersionContracts::default();
+    pinned
+        .apply_to_contracts("agistack.demo", "1.0.1", &digest_a, &mut c_ok)
+        .unwrap();
+    assert_eq!(c_ok.verified_baselines, vec!["desktop-0.2.0"]);
+
+    // F3: exact <id>@<ver> service_contracts and profiles must override wildcard <id>@*.
+    let prec_policy = v2::HostCompatibilityPolicy {
+        schema_version: 1,
+        host_releases: vec![baseline_020.clone()],
+        package_overrides: BTreeMap::from([
+            (
+                "agistack.prec@*".into(),
+                v2::PackageContractOverride {
+                    service_contracts: BTreeMap::from([("bot".into(), "^2.0.0".into())]),
+                    profiles: vec!["desktop".into()],
+                    min_host_version: Some("0.2.0".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "agistack.prec@1.1.0".into(),
+                v2::PackageContractOverride {
+                    service_contracts: BTreeMap::from([("bot".into(), "^2.1.0".into())]),
+                    profiles: vec!["cloud".into()],
+                    min_host_version: Some("0.3.0".into()),
+                    ..Default::default()
+                },
+            ),
+        ]),
+        ..Default::default()
+    };
+    let mut c_prec = MarketVersionContracts::default();
+    prec_policy
+        .apply_to_contracts("agistack.prec", "1.1.0", &digest_a, &mut c_prec)
+        .unwrap();
+    assert_eq!(
+        c_prec.service_contracts.get("bot").map(String::as_str),
+        Some("^2.1.0")
+    );
+    assert_eq!(c_prec.profiles, vec!["cloud"]);
+    assert_eq!(c_prec.min_host_version.as_deref(), Some("0.3.0"));
+
+    // F5: manifest service_contracts conflicting with exact <id>@<ver> override must fail closed,
+    // while manifest cleanly wins over wildcard <id>@* default when exact override is absent.
+    let mut c_conflict = MarketVersionContracts {
+        service_contracts: BTreeMap::from([("bot".into(), "^2.1.0".into())]),
+        ..Default::default()
+    };
+    let conflict_policy = v2::HostCompatibilityPolicy {
+        schema_version: 1,
+        host_releases: vec![baseline_020],
+        package_overrides: BTreeMap::from([(
+            "agistack.conflict@1.0.0".into(),
+            v2::PackageContractOverride {
+                service_contracts: BTreeMap::from([("bot".into(), "^2.0.0".into())]),
+                ..Default::default()
+            },
+        )]),
+        ..Default::default()
+    };
+    let err = conflict_policy
+        .apply_to_contracts("agistack.conflict", "1.0.0", &digest_a, &mut c_conflict)
+        .unwrap_err();
+    assert!(
+        err.contains("conflict") && err.contains("^2.1.0") && err.contains("^2.0.0"),
+        "{err}"
+    );
+
+    let mut c_mf_over_wc = MarketVersionContracts {
+        service_contracts: BTreeMap::from([("bot".into(), "^2.1.0".into())]),
+        ..Default::default()
+    };
+    prec_policy
+        .apply_to_contracts("agistack.prec", "1.2.0", &digest_a, &mut c_mf_over_wc)
+        .unwrap();
+    assert_eq!(
+        c_mf_over_wc
+            .service_contracts
+            .get("bot")
+            .map(String::as_str),
+        Some("^2.1.0")
+    );
 }

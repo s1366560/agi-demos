@@ -81,12 +81,25 @@ function normalizeDshV1Index(doc, trustedKeyIds) {
       entryCompat?.required_capabilities,
       activeEntry?.required_capabilities,
     ].find((v) => Array.isArray(v) && v.length > 0) ?? null;
-    const serviceFingerprints = entryContracts?.service_fingerprints;
+    const serviceFingerprints = entryContracts?.service_fingerprints && typeof entryContracts.service_fingerprints === 'object'
+      ? entryContracts.service_fingerprints
+      : null;
     const contractFingerprint = typeof activeEntry?.contract_fingerprint === 'string'
       ? activeEntry.contract_fingerprint
-      : (serviceFingerprints && typeof serviceFingerprints === 'object'
+      : (serviceFingerprints
         ? Object.values(serviceFingerprints).find((v) => typeof v === 'string' && v.startsWith('sha256:')) ?? null
         : null);
+    const minHostVersion = [
+      entryContracts?.min_host_version,
+      activeEntry?.compatibility_hints?.min_host_version,
+    ].find((v) => typeof v === 'string' && v.trim().length > 0) ?? null;
+    const minClientVersion = [
+      entryContracts?.min_client_version,
+      activeEntry?.compatibility_hints?.min_client_version,
+    ].find((v) => typeof v === 'string' && v.trim().length > 0) ?? null;
+    const verifiedBaselines = Array.isArray(entryContracts?.verified_baselines) && entryContracts.verified_baselines.length > 0
+      ? entryContracts.verified_baselines.filter((b) => typeof b === 'string' && b.trim().length > 0)
+      : null;
 
     packages[pkg.id] = {
       kind: pkg.id.startsWith('agistack.') ? 'official' : 'curated',
@@ -103,9 +116,13 @@ function normalizeDshV1Index(doc, trustedKeyIds) {
       corrupted,
       ...(schemaVersion ? { schema_version: schemaVersion } : {}),
       ...(contractFingerprint ? { contract_fingerprint: contractFingerprint } : {}),
+      ...(serviceFingerprints ? { service_fingerprints: serviceFingerprints } : {}),
       ...(serviceContracts ? { service_contracts: serviceContracts } : {}),
       ...(hostApi ? { host_api: hostApi } : {}),
       ...(requiredCapabilities ? { required_capabilities: requiredCapabilities } : {}),
+      ...(minHostVersion ? { min_host_version: minHostVersion } : {}),
+      ...(minClientVersion ? { min_client_version: minClientVersion } : {}),
+      ...(verifiedBaselines ? { verified_baselines: verifiedBaselines } : {}),
     };
   }
 

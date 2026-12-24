@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -86,8 +87,7 @@ test('policy-aware dual-index gate verifies capped Legacy v1, complete v2, atomi
   const stage = mkdtempSync(join(tmpdir(), 'market-dual-pub-'));
   t.after(() => rmSync(stage, { recursive: true, force: true }));
   const host = resolve(process.env.CARGO_TARGET_DIR || 'target', 'debug', 'agistack-host');
-  const policyPath = resolve('market/host-compatibility.json');
-  const policy = loadCompatibilityPolicy(policyPath);
+  const repoPolicyPath = resolve('market/host-compatibility.json');
   const cli = (...args) => execFileSync(host, ['plugin', ...args], { cwd: stage, stdio: 'pipe' });
 
   const plugins = join(stage, 'plugins');
@@ -143,6 +143,21 @@ test('policy-aware dual-index gate verifies capped Legacy v1, complete v2, atomi
     join(stage, 'sources.yaml'),
     'trusted_keys: trusted.json\nsources:\n  - kind: directory\n    path: dist\n    base_url: https://example.org/releases\n',
   );
+
+  // Checked-in repo policy pins official immutable 0.3.6/0.3.7 SHA-256s, so synthetic rebuilt archives MUST fail closed!
+  assert.throws(
+    () => cli('index-gen', '--input', 'sources.yaml', '--output', v1Index, '--v2-output', v2Index, '--compat-policy', repoPolicyPath),
+    /sha256 mismatch/i,
+  );
+
+  // Stage synthetic policy pinning the synthetic packed 0.3.6/0.3.7 archive digests.
+  const sha256Of = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+  const stagePolicyObj = JSON.parse(readFileSync(repoPolicyPath, 'utf8'));
+  stagePolicyObj.package_overrides['agistack.bot@0.3.6'].expected_sha256 = sha256Of(join(dist, 'agistack.bot-0.3.6.agipkg'));
+  stagePolicyObj.package_overrides['agistack.bot@0.3.7'].expected_sha256 = sha256Of(join(dist, 'agistack.bot-0.3.7.agipkg'));
+  const policyPath = join(stage, 'host-compatibility.json');
+  writeFileSync(policyPath, JSON.stringify(stagePolicyObj, null, 2));
+  const policy = loadCompatibilityPolicy(policyPath);
 
   // Unsigned preview generation passes verifyPreviewPublication but fails signed verifyDualIndexPublication.
   cli('index-gen', '--input', 'sources.yaml', '--output', v1Index, '--v2-output', v2Index, '--compat-policy', policyPath);
@@ -237,6 +252,49 @@ test('policy-aware dual-index gate verifies capped Legacy v1, complete v2, atomi
   const v2NoContracts = structuredClone(v2);
   delete v2NoContracts.packages.find(p => p.id === 'agistack.bot').versions.find(v => v.version === '0.4.0').contracts;
   assert.throws(() => checkDualIndexPublication({ v1, v2: v2NoContracts, policy, releases }), /contracts/i);
+
+  // Negative 7b: Newer v2 version silently dropping inherited service_contracts or min_client/host version must fail closed.
+  const releases041 = releases.map(r => (r.id === 'agistack.bot' ? { ...r, version: '0.4.1' } : r));
+  const v2DroppedSc = structuredClone(v2);
+  const botPkgDropped = v2DroppedSc.packages.find(p => p.id === 'agistack.bot');
+  const bot040Asset = botPkgDropped.versions.find(v => v.version === '0.4.0');
+  const bot041Dropped = structuredClone(bot040Asset);
+  bot041Dropped.version = '0.4.1';
+  bot041Dropped.download_url = bot040Asset.download_url.replaceAll('0.4.0', '0.4.1');
+  bot041Dropped.contracts = {
+    schema_version: bot040Asset.contracts.schema_version,
+    host_api: bot040Asset.contracts.host_api,
+    service_fingerprints: bot040Asset.contracts.service_fingerprints,
+    service_contracts: {},
+  };
+  botPkgDropped.version = '0.4.1';
+  botPkgDropped.versions.unshift(bot041Dropped);
+  assert.throws(
+    () => checkDualIndexPublication({ v1, v2: v2DroppedSc, policy, releases: releases041 }),
+    /dropped.*service_contracts|continuity/i,
+  );
+
+  const v2DroppedMin = structuredClone(v2);
+  const botPkgDroppedMin = v2DroppedMin.packages.find(p => p.id === 'agistack.bot');
+  const bot041DroppedMin = structuredClone(botPkgDroppedMin.versions.find(v => v.version === '0.4.0'));
+  bot041DroppedMin.version = '0.4.1';
+  bot041DroppedMin.download_url = bot041DroppedMin.download_url.replaceAll('0.4.0', '0.4.1');
+  delete bot041DroppedMin.contracts.min_host_version;
+  delete bot041DroppedMin.contracts.min_client_version;
+  botPkgDroppedMin.version = '0.4.1';
+  botPkgDroppedMin.versions.unshift(bot041DroppedMin);
+  assert.throws(
+    () => checkDualIndexPublication({ v1, v2: v2DroppedMin, policy, releases: releases041 }),
+    /min_host_version|min_client_version|continuity/i,
+  );
+
+  // Negative 7c: Tampered v2 verified_baselines (unapproved baseline or unpinned receipt) must fail closed.
+  const v2ExtraBaseline = structuredClone(v2);
+  v2ExtraBaseline.packages.find(p => p.id === 'agistack.probe').versions[0].contracts.verified_baselines = ['desktop-0.2.0'];
+  assert.throws(
+    () => checkDualIndexPublication({ v1, v2: v2ExtraBaseline, policy, releases }),
+    /digest-pinned exact policy override/i,
+  );
 
   // Negative 8: Tampering v2 signature must fail closed before Pages upload.
   const validV2 = readFileSync(v2Index);

@@ -4,7 +4,7 @@
 //        (with terminal FAILED_BLOCKED and resumable FAILED_RETRYABLE states).
 // Never overwrites existing releases, never skips --same-payload-as, and never
 // weakens signature or trust-policy verification.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { findReadyClientRelease } from './client-readiness.mjs';
 import { auditPluginContractChange } from './contract-audit.mjs';
@@ -174,17 +174,28 @@ export function runPublishStateMachine({
   // 1.5) Authoritative contract & runtime-feature audit + CHECK_CLIENT_READINESS
   // Re-audit every official publish item against liveBaseline so a crafted plan
   // omitting requires_client_first cannot bypass Client-First readiness checks.
+  const policyPath = path.join(repoRoot, 'market/host-compatibility.json');
+  const hostCompatibilityPolicy = existsSync(policyPath)
+    ? JSON.parse(readFileSync(policyPath, 'utf8'))
+    : null;
   const auditedClientFirstIds = new Set();
+  const auditByPlugin = new Map();
   for (const item of publishItems) {
     const plugin = inventory.byId.get(item.plugin_id);
     if (!plugin || plugin.origin !== 'official' || !plugin.manifest) continue;
     const livePkg = liveBaseline?.packages?.[item.plugin_id] ?? null;
-    const audit = auditPluginContractChange({ manifest: plugin.manifest, baselinePackage: livePkg });
+    const audit = auditPluginContractChange({
+      manifest: plugin.manifest,
+      baselinePackage: livePkg,
+      hostCompatibilityPolicy,
+      targetVersion: item.to_version ?? plugin.version,
+    });
+    auditByPlugin.set(item.plugin_id, audit);
     if (audit.blocked) {
       blockers.push({ code: audit.code, plugin_id: item.plugin_id, message: audit.message });
       continue;
     }
-    if (audit.requiresClientFirst && (item.requires_client_first === true || audit.contractChanged)) {
+    if (audit.requiresClientFirst) {
       auditedClientFirstIds.add(item.plugin_id);
     }
   }
@@ -217,16 +228,19 @@ export function runPublishStateMachine({
     const trustedClientKeys = clientFeed?.trustedKeys ?? {};
     for (const item of clientFirstItems) {
       const plugin = inventory.byId.get(item.plugin_id);
-      // Derive authoritative readiness requirements directly from verified workspace inventory.
+      const audit = auditByPlugin.get(item.plugin_id) ?? null;
+      // Derive authoritative readiness requirements directly from verified workspace inventory + policy.
       const check = findReadyClientRelease({
         clientReleases: releases,
         trustedKeys: trustedClientKeys,
         requiredChannel: item.prerelease ? 'beta' : 'stable',
-        requiredContracts: plugin?.serviceContracts ?? item.required_service_contracts ?? {},
-        requiredServiceFingerprints: plugin?.serviceFingerprints ?? {},
-        requiredHostApi: plugin?.hostApiRange ?? item.host_api_range ?? null,
-        requiredSchemaVersion: plugin?.schemaVersion ?? item.schema_version ?? null,
-        requiredCapabilities: plugin?.requiredCapabilities ?? item.required_capabilities ?? [],
+        requiredContracts: audit?.requiredContracts ?? plugin?.serviceContracts ?? item.required_service_contracts ?? {},
+        requiredServiceFingerprints: audit?.serviceFingerprints ?? plugin?.serviceFingerprints ?? {},
+        requiredHostApi: audit?.hostApi ?? plugin?.hostApiRange ?? item.host_api_range ?? null,
+        requiredSchemaVersion: audit?.schemaVersion ?? plugin?.schemaVersion ?? item.schema_version ?? null,
+        requiredCapabilities: audit?.requiredCapabilities ?? plugin?.requiredCapabilities ?? item.required_capabilities ?? [],
+        minHostVersion: audit?.minHostVersion ?? item.min_host_version ?? null,
+        minClientVersion: audit?.minClientVersion ?? item.min_client_version ?? null,
       });
       if (!check.ready) {
         blockers.push({

@@ -5,7 +5,10 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareSemver, isPrerelease, trySatisfiesRange } from './plugin-governance/semver.mjs';
-import { baselineSupportsRequirements } from './plugin-governance/publisher-gate.mjs';
+import {
+  baselineSupportsRequirements,
+  deriveMinVersionsForPolicy,
+} from './plugin-governance/contract-continuity.mjs';
 
 const KEY_ID_RE = /^[a-f0-9]{32}$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
@@ -221,11 +224,71 @@ function checkPolicyCappedPackage(id, cap, v1Rec, v2Rec, policy, stableClientVer
 
 function checkV2ContractOverrides(v2ById, policy) {
   const knownHostReleaseIds = new Set(policy.host_releases.map(r => r.id));
+  for (const [key, ov] of Object.entries(policy.package_overrides)) {
+    const at = key.indexOf('@');
+    if (at <= 0 || !isPlainObject(ov)) {
+      throw new Error(`Invalid compatibility policy override '${key}'`);
+    }
+    const ver = key.slice(at + 1);
+    const verifiedList = Array.isArray(ov.verified_baselines)
+      ? ov.verified_baselines.filter(b => typeof b === 'string' && b.trim())
+      : [];
+    const expectedSha = typeof ov.expected_sha256 === 'string' && ov.expected_sha256.trim()
+      ? ov.expected_sha256.trim()
+      : null;
+    if (ver === '*') {
+      if (verifiedList.length > 0) {
+        throw new Error(`Wildcard policy override '${key}' must not declare verified_baselines`);
+      }
+      if (expectedSha !== null) {
+        throw new Error(`Wildcard policy override '${key}' must not declare expected_sha256`);
+      }
+      continue;
+    }
+    if (expectedSha !== null && !SHA256_RE.test(expectedSha.toLowerCase())) {
+      throw new Error(`Policy override '${key}' has invalid expected_sha256 '${expectedSha}'`);
+    }
+    if (verifiedList.length > 0 && expectedSha === null) {
+      throw new Error(`Policy override '${key}' declares verified_baselines without pinning immutable expected_sha256`);
+    }
+    for (const baselineId of verifiedList) {
+      if (!knownHostReleaseIds.has(baselineId.trim())) {
+        throw new Error(`Policy override '${key}' references unknown baseline '${baselineId}' not in host_releases`);
+      }
+    }
+  }
+
   for (const [id, v2Rec] of v2ById) {
     for (const [ver, asset] of v2Rec.verMap) {
-      for (const baselineId of asset.contracts?.verified_baselines ?? []) {
+      const emittedVerified = Array.isArray(asset.contracts?.verified_baselines)
+        ? asset.contracts.verified_baselines
+        : [];
+      for (const baselineId of emittedVerified) {
         if (!knownHostReleaseIds.has(baselineId)) {
           throw new Error(`v2 package ${id}@${ver} references unknown baseline '${baselineId}' not in host_releases`);
+        }
+      }
+      if (emittedVerified.length > 0) {
+        const exactOv = policy.package_overrides[`${id}@${ver}`];
+        const expectedSha = typeof exactOv?.expected_sha256 === 'string'
+          ? exactOv.expected_sha256.trim().toLowerCase()
+          : '';
+        if (!exactOv || !expectedSha || asset.sha256.toLowerCase() !== expectedSha) {
+          throw new Error(
+            `v2 package ${id}@${ver} emits verified_baselines without a digest-pinned exact policy override matching sha256 ${asset.sha256}`,
+          );
+        }
+        const approvedSet = new Set(
+          Array.isArray(exactOv.verified_baselines)
+            ? exactOv.verified_baselines.map(b => String(b).trim()).filter(Boolean)
+            : [],
+        );
+        for (const baselineId of emittedVerified) {
+          if (!approvedSet.has(baselineId)) {
+            throw new Error(
+              `v2 package ${id}@${ver} emits unapproved verified_baselines entry '${baselineId}' not pinned in exact policy override`,
+            );
+          }
         }
       }
     }
@@ -241,6 +304,12 @@ function checkV2ContractOverrides(v2ById, policy) {
     const asset = v2Rec.verMap.get(ver);
     if (!isPlainObject(asset.contracts)) {
       throw new Error(`v2 package ${id}@${ver} is missing required contracts metadata`);
+    }
+    if (typeof ov.expected_sha256 === 'string' && ov.expected_sha256.trim()) {
+      const expected = ov.expected_sha256.trim().toLowerCase();
+      if (asset.sha256.toLowerCase() !== expected) {
+        throw new Error(`v2 package ${id}@${ver} sha256 mismatch (expected ${expected}, got ${asset.sha256})`);
+      }
     }
     for (const [svc, range] of Object.entries(ov.service_contracts ?? {})) {
       if (asset.contracts.service_contracts?.[svc] !== range) {
@@ -260,6 +329,81 @@ function checkV2ContractOverrides(v2ById, policy) {
       if (!Array.isArray(asset.contracts.verified_baselines) || !asset.contracts.verified_baselines.includes(baselineId)) {
         throw new Error(`v2 package ${id}@${ver} contracts.verified_baselines missing '${baselineId}'`);
       }
+    }
+  }
+}
+
+function checkV2ContractContinuity(v2ById, policy) {
+  const hostReleases = Array.isArray(policy.host_releases) ? policy.host_releases : [];
+  const baselineById = new Map(hostReleases.filter((r) => r?.id).map((r) => [r.id, r]));
+  for (const [id, v2Rec] of v2ById) {
+    const sorted = [...v2Rec.verMap.entries()].sort(([a], [b]) => compareSemver(a, b));
+    let prev = null;
+    for (const [ver, asset] of sorted) {
+      const contracts = isPlainObject(asset.contracts) ? asset.contracts : {};
+      const sc = isPlainObject(contracts.service_contracts) ? contracts.service_contracts : {};
+      const sfp = isPlainObject(contracts.service_fingerprints) ? contracts.service_fingerprints : {};
+      const verified = Array.isArray(contracts.verified_baselines) ? contracts.verified_baselines : [];
+      const channel = isPrerelease(ver) ? 'beta' : 'stable';
+      const derived = deriveMinVersionsForPolicy({
+        hostApi: contracts.host_api ?? asset.engine_range ?? null,
+        schemaVersion: contracts.schema_version ?? null,
+        requiredCapabilities: contracts.required_capabilities ?? [],
+        serviceContracts: sc,
+        serviceNames: Object.keys(sfp),
+        verifiedBaselines: verified,
+      }, hostReleases, channel);
+      const explicitMinHost = typeof contracts.min_host_version === 'string' && contracts.min_host_version.trim()
+        ? contracts.min_host_version.trim()
+        : null;
+      const explicitMinClient = typeof contracts.min_client_version === 'string' && contracts.min_client_version.trim()
+        ? contracts.min_client_version.trim()
+        : null;
+      const effMinHost = explicitMinHost ?? derived.minHostVersion;
+      const effMinClient = explicitMinClient ?? derived.minClientVersion;
+      const firstFp = Object.values(sfp).find((v) => typeof v === 'string' && v.startsWith('sha256:')) ?? null;
+
+      if (prev) {
+        for (const [svc, prevRange] of Object.entries(prev.sc)) {
+          if (!sc[svc] && Object.prototype.hasOwnProperty.call(sfp, svc)) {
+            throw new Error(
+              `v2 package ${id}@${ver} continuity error: dropped inherited service_contracts.${svc} ('${prevRange}') from ${prev.ver}`,
+            );
+          }
+        }
+        const sameFp = Object.keys(sfp).length > 0 && prev.firstFp && prev.firstFp === firstFp;
+        for (const [field, relField, prevMin, effMin] of [
+          ['min_host_version', 'host_version', prev.minHost, effMinHost],
+          ['min_client_version', 'client_version', prev.minClient, effMinClient],
+        ]) {
+          if (!prevMin) continue;
+          if (!effMin) {
+            throw new Error(
+              `v2 package ${id}@${ver} continuity error: missing inherited ${field} ('${prevMin}') from ${prev.ver}`,
+            );
+          }
+          if (compareSemver(effMin, prevMin) < 0) {
+            const hasEvidence = !sameFp && verified.some((bid) => {
+              const rel = baselineById.get(bid);
+              if (!rel || typeof rel[relField] !== 'string') return false;
+              return compareSemver(rel[relField], effMin) <= 0 && compareSemver(rel[relField], prevMin) < 0;
+            });
+            if (!hasEvidence) {
+              throw new Error(
+                `v2 package ${id}@${ver} continuity error: lowered ${field} from '${prevMin}' to '${effMin}' without trusted verified_baselines evidence`,
+              );
+            }
+          }
+        }
+      }
+
+      prev = {
+        ver,
+        sc,
+        minHost: explicitMinHost ?? (prev?.minHost ? effMinHost : null),
+        minClient: explicitMinClient ?? (prev?.minClient ? effMinClient : null),
+        firstFp,
+      };
     }
   }
 }
@@ -315,6 +459,7 @@ export function checkDualIndexPublication({ v1, v2, policy, releases = null }) {
   }
 
   checkV2ContractOverrides(v2ById, policy);
+  checkV2ContractContinuity(v2ById, policy);
 
   // Every version exposed in Legacy v1 whose host_api matches shipped desktop-0.2.0
   // MUST also satisfy desktop-0.2.0's schema, capabilities (e.g. blocking activation:on_tool),
