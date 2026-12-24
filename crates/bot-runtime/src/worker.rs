@@ -4,6 +4,7 @@ mod bridge;
 mod lease;
 mod ownership;
 mod review;
+pub(crate) use lease::Lease;
 use lease::LEASE_MS;
 use ownership::ClaimScope;
 use review::DueReviewClaim;
@@ -653,21 +654,8 @@ impl Runtime {
         } else {
             125_000
         };
-        let request = self.dispatch(&c, &j);
-        tokio::pin!(request);
-        let deadline = tokio::time::sleep(Duration::from_millis(limit as u64));
-        tokio::pin!(deadline);
-        let result = loop {
-            tokio::select! {
-                value=&mut request=>break value,
-                _=&mut deadline=>break Err("Operation timed out".into()),
-                _=tokio::time::sleep(Duration::from_millis(300))=>{
-                    let Ok(a)=self.store.read(&key).await else {return};
-                    if !self.ports.authorized(&c, j.provider()) || a.jobs.get(&j.task.task_id).is_none_or(|v|!v.holds(&j)){return}
-                    if !a.valid(&j) || !j.archived_authorized(self.ports.as_ref(),&c) {break Err("Grant revoked".into())}
-                    if self.renew_if_due(&c, &j).await.is_err() { return; }
-                }
-            }
+        let Some(result) = self.dispatch_with_lease_watch(&c, &j, limit).await else {
+            return;
         };
         let (result, block) = match result {
             Ok(v) => (Ok(v), None),

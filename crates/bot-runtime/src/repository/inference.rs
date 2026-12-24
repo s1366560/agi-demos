@@ -116,6 +116,7 @@ impl Runtime {
         code: &str,
         attempt: u32,
     ) -> Result<()> {
+        let _lease = j.lock_lease().await;
         self.store
             .update_guarded(&c.owner, None, None, Some(j.expires()), |a| {
                 if !self.permitted_review(c, j) || !a.valid(j) {
