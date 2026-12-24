@@ -92,10 +92,13 @@ export function PluginInstalledTab({
   const unloaded = actionableUpdates.filter(u => !versions.has(u.plugin_id));
   const updatesById = new Map(updates.map((u) => [u.plugin_id, u]));
   const updatesBusy = !!batchState || checkingUpdates || refreshing || busyId !== null;
+  const desktopUpdater = typeof window !== 'undefined' ? window.agistackDesktop?.updater : undefined;
 
   const reviewUpdate = (id: string) => {
+    const pending = updatesById.get(id);
+    if (pending?.requires_client_upgrade) return;
     setBusyId(id);
-    void onUpdate(id, updatesById.get(id)?.latest_version).finally(() => setBusyId(null));
+    void onUpdate(id, pending?.latest_version).finally(() => setBusyId(null));
   };
 
   const filters: { id: KindFilter; label: string }[] = [
@@ -206,21 +209,44 @@ export function PluginInstalledTab({
                   <span>{plugin.description}</span>
                 </button>
                 {pendingUpdate && access.can_manage_plugins && (pendingUpdate.requires_client_upgrade ? (
-                  <button
-                    type="button"
-                    className="btn sm"
-                    data-testid={`update-upgrade-required-${plugin.id}`}
-                    disabled
-                  >
-                    {pendingUpdate.min_client_version ?? pendingUpdate.min_host_version
-                      ? t('plugin.installedTab.updateRequiresUpgrade', {
-                          version: pendingUpdate.upgrade_version ?? pendingUpdate.latest_version,
-                          minVersion: pendingUpdate.min_client_version ?? pendingUpdate.min_host_version ?? '',
-                        })
-                      : t('plugin.installedTab.updateRequiresUpgradeGeneric', {
-                          version: pendingUpdate.upgrade_version ?? pendingUpdate.latest_version,
-                        })}
-                  </button>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      data-testid={`update-upgrade-required-${plugin.id}`}
+                      disabled
+                    >
+                      {pendingUpdate.min_client_version ?? pendingUpdate.min_host_version
+                        ? t('plugin.installedTab.updateRequiresUpgrade', {
+                            version: pendingUpdate.upgrade_version ?? pendingUpdate.latest_version,
+                            minVersion: pendingUpdate.min_client_version ?? pendingUpdate.min_host_version ?? '',
+                          })
+                        : t('plugin.installedTab.updateRequiresUpgradeGeneric', {
+                            version: pendingUpdate.upgrade_version ?? pendingUpdate.latest_version,
+                          })}
+                    </button>
+                    {desktopUpdater ? (
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        data-testid={`installed-client-upgrade-${plugin.id}`}
+                        onClick={() => void desktopUpdater.checkForUpdates()}
+                      >
+                        {t('plugin.marketUpgradeClientCta')}
+                      </button>
+                    ) : (
+                      <span
+                        style={{ fontSize: 11, color: 'var(--text-muted)' }}
+                        data-testid={`installed-upgrade-guidance-${plugin.id}`}
+                      >
+                        {pendingUpdate.min_client_version ?? pendingUpdate.min_host_version
+                          ? t('plugin.webUpgradeGuidance', {
+                              minVersion: pendingUpdate.min_client_version ?? pendingUpdate.min_host_version ?? '',
+                            })
+                          : t('plugin.webUpgradeGuidanceGeneric')}
+                      </span>
+                    )}
+                  </div>
                 ) : (
                   <button
                     type="button"
@@ -358,11 +384,21 @@ export function PluginInstalledTab({
                   <button
                     type="button"
                     className="btn ghost sm"
-                    disabled={updatesBusy}
+                    data-testid={`advanced-update-${plugin.id}`}
+                    disabled={updatesBusy || Boolean(pendingUpdate?.requires_client_upgrade)}
                     onClick={() => reviewUpdate(plugin.id)}
                   >
                     <RefreshCw size={12} />
-                    {t('plugin.installedTab.update')}
+                    {pendingUpdate?.requires_client_upgrade
+                      ? (pendingUpdate.min_client_version ?? pendingUpdate.min_host_version
+                          ? t('plugin.installedTab.updateRequiresUpgrade', {
+                              version: pendingUpdate.upgrade_version ?? pendingUpdate.latest_version,
+                              minVersion: pendingUpdate.min_client_version ?? pendingUpdate.min_host_version ?? '',
+                            })
+                          : t('plugin.installedTab.updateRequiresUpgradeGeneric', {
+                              version: pendingUpdate.upgrade_version ?? pendingUpdate.latest_version,
+                            }))
+                      : t('plugin.installedTab.update')}
                   </button>
                 )}
 

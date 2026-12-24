@@ -17,6 +17,43 @@ function verified(report: PluginInspectDto): boolean {
   return report.trusted === true && Boolean(report.signer_key_id?.trim());
 }
 
+function permissionMatchesGrant(granted: string, requested: string): boolean {
+  if (granted === requested) return true;
+  if (granted === 'ui:notify' || requested === 'ui:notify') return false;
+  if (granted === '*') return true;
+  return granted.endsWith('*') && requested.startsWith(granted.slice(0, -1));
+}
+
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+function isStrictDowngrade(target: string, current: string): boolean {
+  const mt = SEMVER_RE.exec(target.trim());
+  const mc = SEMVER_RE.exec(current.trim());
+  if (!mt || !mc) return false;
+  for (let i = 1; i <= 3; i += 1) {
+    const a = Number(mt[i]);
+    const b = Number(mc[i]);
+    if (a !== b) return a < b;
+  }
+  const preT = mt[4];
+  const preC = mc[4];
+  if (!preT && !preC) return false;
+  if (preT && !preC) return true;
+  if (!preT && preC) return false;
+  const idsT = preT!.split('.');
+  const idsC = preC!.split('.');
+  const len = Math.min(idsT.length, idsC.length);
+  for (let i = 0; i < len; i += 1) {
+    if (idsT[i] === idsC[i]) continue;
+    const numT = /^\d+$/.test(idsT[i]);
+    const numC = /^\d+$/.test(idsC[i]);
+    if (numT && numC) return Number(idsT[i]) < Number(idsC[i]);
+    if (numT !== numC) return numT;
+    return idsT[i] < idsC[i];
+  }
+  return idsT.length < idsC.length;
+}
+
 export function PluginPublisher({ report }: { report: PluginInspectDto }): React.JSX.Element {
   const { t } = useI18n();
   const trusted = verified(report);
@@ -67,8 +104,16 @@ export function PluginInstallReview({
   const local = profile === 'desktop' || profile === 'headless';
   const [acceptCompatibility, setAcceptCompatibility] = useState(false);
   const [acceptDevelopment, setAcceptDevelopment] = useState(false);
+  const [confirmedDowngradeKey, setConfirmedDowngradeKey] = useState<string | null>(null);
   const [approvedMigration, setApprovedMigration] = useState<string | null>(null);
   const review = mode !== 'install' && onUpdate ? report.update_review : undefined;
+  const isDowngrade =
+    mode !== 'install' &&
+    report.installed &&
+    Boolean(report.installed_version) &&
+    isStrictDowngrade(report.version, report.installed_version!);
+  const downgradeKey = `${report.id}:${report.installed_version ?? ''}->${report.version}:${report.package_sha256 ?? ''}`;
+  const confirmDowngrade = confirmedDowngradeKey === downgradeKey;
   const [choice, setChoice] = useState<{key: string; allow: boolean}>();
   // A local reinstall or a custom package may not have an update review.
   // Show the prior choice only for this installed version. Leave an untouched
@@ -89,7 +134,7 @@ export function PluginInstallReview({
   const force = localMarket && mode === 'reinstall';
   // Even same-signer repairs of skipped packages need the inspected release.
   // Exceptions use the digest-bound update path and cannot override consent.
-  const reviewed = matchesReport && !acceptCompatibility && !acceptDevelopment && !force;
+  const reviewed = matchesReport && !acceptCompatibility && !acceptDevelopment && !force && !isDowngrade;
   const [approvedReview, setApprovedReview] = useState<string | null>(null);
   const moduleMigration = report.ui_module_migration;
   const migration = review ? undefined : moduleMigration ?? report.session_document_migration;
@@ -97,6 +142,17 @@ export function PluginInstallReview({
     /^[a-f0-9]{64}$/.test(report.package_sha256 ?? '') && /^[a-f0-9]{64}$/.test(migration ?? '');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
+  const addedPerms = report.added_permissions ?? [];
+  const removedPerms = report.removed_permissions ?? [];
+  const installedRow = installedPlugins?.find((row) => row.id === report.id);
+  const ungrantedDowngradePerms = isDowngrade && !review
+    ? (installedRow
+        ? report.permissions_required.filter(
+            (req) => !installedRow.permissions_granted.some((g) => permissionMatchesGrant(g, req)),
+          )
+        : addedPerms)
+    : [];
+  const downgradeAddsPermissions = ungrantedDowngradePerms.length > 0;
   const blocked =
     busy ||
     missingDigest ||
@@ -105,11 +161,10 @@ export function PluginInstallReview({
     (migration !== undefined && (!canManageGrants || !validMigration || approvedMigration !== migration)) ||
     !report.entries_valid ||
     hardBlocked ||
+    downgradeAddsPermissions ||
+    (isDowngrade && !confirmDowngrade) ||
     (incompatible && !acceptCompatibility) ||
     (needsTrust && (!local || !acceptDevelopment));
-
-  const addedPerms = report.added_permissions ?? [];
-  const removedPerms = report.removed_permissions ?? [];
 
   async function submit() {
     if (blocked) return;
@@ -127,7 +182,7 @@ export function PluginInstallReview({
           allow_incompatible: acceptCompatibility,
           accept_risk: acceptCompatibility || acceptDevelopment,
           risk_reason: reason.trim() || undefined,
-          allow_downgrade: false,
+          allow_downgrade: isDowngrade && confirmDowngrade,
           force,
           ...(report.package_sha256 ? { expected_sha256: report.package_sha256 } : {}),
         });
@@ -213,6 +268,24 @@ export function PluginInstallReview({
           {moduleMigration ? <>
             {t('plugin.allowWorkspaceModule')} <code>ui:client_module</code> <code>{addedPerms.find(p => p.startsWith('ui:slot:'))}</code>
           </> : <>{t('plugin.allowSessionDocuments')} <code>event:request:host.session.document</code></>}
+        </label>
+      )}
+      {downgradeAddsPermissions ? (
+        <div role="alert" data-testid="downgrade-perms-blocked">
+          {t('plugin.downgrade.addedPermissionsBlocked')}
+        </div>
+      ) : isDowngrade && !hardBlocked && (
+        <label>
+          <input
+            type="checkbox"
+            data-testid="plugin-downgrade-confirm"
+            checked={confirmDowngrade}
+            onChange={(e) => setConfirmedDowngradeKey(e.target.checked ? downgradeKey : null)}
+          />
+          {t('plugin.downgrade.confirm', {
+            current: report.installed_version ?? '',
+            target: report.version,
+          })}
         </label>
       )}
       {hardBlocked ? (

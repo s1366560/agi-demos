@@ -486,9 +486,24 @@ export function PluginsPanel({
       if (!targetVersion) {
         const found = await hostApiClient.checkPluginUpdates(true);
         if (!current()) return;
+        setUpdates(found);
         const candidate = found.find(item => item.plugin_id === pluginId);
         if (!candidate) return handleUpdate(pluginId);
+        if (candidate.requires_client_upgrade) {
+          const minVersion = candidate.min_client_version ?? candidate.min_host_version;
+          const version = candidate.upgrade_version ?? candidate.latest_version;
+          reportCheck(minVersion
+            ? { key: 'plugin.installedTab.updateRequiresUpgrade', params: { version, minVersion } }
+            : { key: 'plugin.installedTab.updateRequiresUpgradeGeneric', params: { version } });
+          return;
+        }
+        if (candidate.latest_version === candidate.current_version) {
+          reportCheck({ key: 'plugin.hub.upToDate' });
+          return;
+        }
         targetVersion = candidate.latest_version;
+      } else if (updates.find(item => item.plugin_id === pluginId)?.requires_client_upgrade) {
+        return;
       }
       const spec = `${pluginId}@${targetVersion}`;
       const report = await hostApiClient.inspectPlugin({ spec });
