@@ -467,9 +467,9 @@ async fn generate_at(
             chosen.ok_or_else(|| format!("{id} has no stable release"))?;
         let versions_array: Vec<Value> = record.versions.values().rev().cloned().collect();
 
-        let apply_common = |value: &mut Value| {
-            if let Some(ts) = &record.latest_updated_at {
-                value["updated_at"] = Value::String(ts.clone());
+        let apply_common = |value: &mut Value, versions: Vec<Value>, updated_at: Option<&str>| {
+            if let Some(ts) = updated_at {
+                value["updated_at"] = Value::String(ts.to_owned());
             }
             if record.stars > 0 {
                 value["stars"] = Value::from(record.stars);
@@ -487,15 +487,22 @@ async fn generate_at(
                     value["homepage"] = Value::String(home.clone());
                 }
             }
-            value["versions"] = Value::Array(versions_array.clone());
+            value["versions"] = Value::Array(versions);
         };
 
-        apply_common(&mut v2_value);
+        apply_common(
+            &mut v2_value,
+            versions_array,
+            record.latest_updated_at.as_deref(),
+        );
 
-        // Apply optional legacy v1 top-level cap (e.g. Desktop 0.2.0 baseline)
-        // while keeping all immutable versions intact in versions[] and v2.
-        let (mut v1_value, v1_icon) = if let Some(cap_ver_str) =
-            policy.as_ref().and_then(|p| p.legacy_v1_caps.get(&id))
+        // Apply optional legacy v1 cap (e.g. Desktop 0.2.0 baseline): Legacy v1
+        // exposes ONLY verified compatible versions (<= cap / explicit allowlist)
+        // so frozen 0.2.0 Details and Installed-tab updates never offer 0.4.0,
+        // while Contract-Aware v2 retains the complete immutable version history.
+        let (mut v1_value, v1_icon) = if let Some((compat_policy, cap_ver_str)) = policy
+            .as_ref()
+            .and_then(|p| p.legacy_v1_caps.get(&id).map(|v| (p, v)))
         {
             let cap_ver = Version::parse(cap_ver_str)
                 .map_err(|_| format!("invalid legacy_v1_caps version '{cap_ver_str}' for {id}"))?;
@@ -504,7 +511,20 @@ async fn generate_at(
                     "legacy_v1_caps requires {id}@{cap_ver_str}, which is missing from verified releases"
                 )
             })?;
-            apply_common(&mut capped_val);
+            let v1_versions =
+                compat_policy.filter_legacy_v1_versions(&id, &cap_ver, &record.versions)?;
+            let v1_updated_at = v1_versions
+                .iter()
+                .filter_map(|v| v.get("published_at").and_then(Value::as_str))
+                .max()
+                .map(str::to_owned);
+            apply_common(&mut capped_val, v1_versions, v1_updated_at.as_deref());
+            compat_policy.apply_legacy_v1_upgrade_note(
+                &id,
+                &cap_ver,
+                &record.versions,
+                &mut capped_val,
+            );
             (capped_val, capped_icon)
         } else {
             (

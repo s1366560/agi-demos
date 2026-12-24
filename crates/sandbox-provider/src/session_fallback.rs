@@ -84,6 +84,18 @@ impl Default for SessionSandboxConfig {
     }
 }
 
+impl SessionSandboxConfig {
+    /// Preset for Cloud multi-replica durable workspaces backed by CubeSandbox:
+    /// automatic fallback to ephemeral Docker/DinD is strictly disabled.
+    pub fn cloud_durable_cubesandbox() -> Self {
+        Self {
+            fallback_provider: None,
+            fallback_enabled: false,
+            ..Default::default()
+        }
+    }
+}
+
 /// Observable fallback circuit status exposed via `agistack.cloud-sandbox` `GET /status`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxFallbackStatus {

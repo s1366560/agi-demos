@@ -1,0 +1,419 @@
+// Deterministic, content-addressed Release Planner and Markdown summary formatter.
+import { createHash } from 'node:crypto';
+import { VERDICT } from './change-detector.mjs';
+import {
+  PRERELEASE_TAGS,
+  bumpVersion,
+  compareSemver,
+  isPrerelease,
+  maxBumpLevel,
+  maxSemver,
+  satisfiesRange,
+} from './semver.mjs';
+
+const BLOCKING_VERDICTS = new Set([
+  VERDICT.BLOCK_REBUILD_NOISE,
+  VERDICT.BLOCK_IMMUTABILITY_VIOLATION,
+  VERDICT.BLOCK_SIGNER_MISMATCH,
+  VERDICT.BLOCK_CORRUPTED_BASELINE,
+  VERDICT.BLOCK_FROZEN_CURATED_DRIFT,
+  VERDICT.BLOCK_EMPTY_BUMP,
+]);
+
+function sha256(str) {
+  return createHash('sha256').update(str).digest('hex');
+}
+
+export function computePlanSha256({ consumed_changesets = [], items = [], blockers = [] }) {
+  const canonicalPayload = {
+    schema_version: 1,
+    consumed_changesets: [...consumed_changesets].map((c) => ({
+      file: c.file,
+      id: c.id,
+      sha256: c.sha256,
+      summary: c.summary,
+    })),
+    items: [...items]
+      .sort((a, b) => a.plugin_id.localeCompare(b.plugin_id))
+      .map((item) => ({
+        plugin_id: item.plugin_id,
+        origin: item.origin,
+        action: item.action,
+        verdict: item.verdict,
+        from_version: item.from_version,
+        to_version: item.to_version,
+        bump_source: item.bump_source,
+        prerelease: item.prerelease,
+        content_digest: item.content_digest,
+        missing_variants: item.missing_variants ?? [],
+      })),
+    blockers: [...blockers].map((b) => ({
+      code: b.code,
+      plugin_id: b.plugin_id,
+      message: b.message,
+    })),
+  };
+  return sha256(JSON.stringify(canonicalPayload));
+}
+
+function resolveAggregatedBump(pluginChanges) {
+  const active = pluginChanges.filter((c) => c.bump !== 'none');
+  const graduates = active.filter((c) => c.bump === 'graduate');
+  const prereleases = active.filter((c) => c.bump === 'prerelease');
+  const stables = active.filter((c) => c.bump === 'patch' || c.bump === 'minor' || c.bump === 'major');
+
+  if (graduates.length > 0 && prereleases.length > 0) {
+    return { error: 'Conflicting changesets: cannot combine prerelease and graduate in the same batch' };
+  }
+  if (graduates.length > 0 && stables.length > 0) {
+    return { error: 'Conflicting changesets: cannot combine graduate with stable patch/minor/major bump in the same batch' };
+  }
+  if (graduates.length > 0) {
+    return { level: 'graduate', prereleaseTag: null, targetLevel: 'patch', bumpSource: 'changeset' };
+  }
+  if (stables.length > 0) {
+    return {
+      level: maxBumpLevel(stables.map((c) => c.bump)),
+      prereleaseTag: null,
+      targetLevel: 'patch',
+      bumpSource: active.some((c) => c.revert_of) ? 'revert' : 'changeset',
+    };
+  }
+  if (prereleases.length > 0) {
+    const highestTag = prereleases.reduce((best, c) => {
+      if (!best) return c.prerelease_tag;
+      return PRERELEASE_TAGS.indexOf(c.prerelease_tag) > PRERELEASE_TAGS.indexOf(best) ? c.prerelease_tag : best;
+    }, null);
+    const highestTarget = maxBumpLevel(prereleases.map((c) => c.target_level ?? 'patch'));
+    return {
+      level: 'prerelease',
+      prereleaseTag: highestTag,
+      targetLevel: highestTarget === 'none' ? 'patch' : highestTarget,
+      bumpSource: 'changeset',
+    };
+  }
+  return { level: 'patch', prereleaseTag: null, targetLevel: 'patch', bumpSource: 'transitive' };
+}
+
+export function buildReleasePlan({
+  inventory,
+  graph,
+  baseline,
+  changesets,
+  detections,
+  mode = 'plan',
+  sourceSha = null,
+  strictNoManualVersionBump = false,
+}) {
+  const blockers = [];
+  const warnings = [];
+  const items = [];
+  const baselinePackages = baseline?.packages ?? {};
+  const plannedVersions = new Map();
+
+  for (const plugin of inventory.allPlugins) {
+    const node = graph.nodes.get(plugin.id);
+    const det = detections.get(plugin.id);
+    const basePkg = baselinePackages[plugin.id] ?? null;
+    const pluginChanges = changesets?.byPlugin?.get(plugin.id) ?? [];
+
+    for (const w of det.warnings ?? []) {
+      if (strictNoManualVersionBump && w.code === 'WARN_MANUAL_VERSION_EDIT') {
+        blockers.push({ code: 'BLOCK_MANUAL_VERSION_EDIT', plugin_id: plugin.id, message: w.message });
+      } else {
+        warnings.push(w);
+      }
+    }
+
+    for (const err of plugin.versionParityErrors ?? []) {
+      blockers.push({ code: 'BLOCK_VERSION_PARITY_SKEW', plugin_id: plugin.id, message: err });
+    }
+
+    if (plugin.hostApiRange && inventory.toolchain.hostApiVersion) {
+      if (!satisfiesRange(inventory.toolchain.hostApiVersion, plugin.hostApiRange) && plugin.origin === 'official') {
+        blockers.push({
+          code: 'BLOCK_HOST_API_INCOMPATIBLE',
+          plugin_id: plugin.id,
+          message: `${plugin.id} requires host_api '${plugin.hostApiRange}' incompatible with workspace '${inventory.toolchain.hostApiVersion}'`,
+        });
+      }
+    }
+
+    const publishedFloor = basePkg
+      ? maxSemver([
+        basePkg.latest_stable_version,
+        basePkg.latest_prerelease_version,
+        ...(Array.isArray(basePkg.exported_versions) ? basePkg.exported_versions : []),
+      ])
+      : null;
+    const reusableVersion = basePkg?.validated_version
+      ?? (isPrerelease(plugin.version)
+        ? (basePkg?.latest_prerelease_version ?? basePkg?.latest_stable_version)
+        : (basePkg?.latest_stable_version ?? basePkg?.latest_prerelease_version))
+      ?? publishedFloor
+      ?? plugin.version;
+    const fromVersion = publishedFloor ?? plugin.version;
+
+    if (BLOCKING_VERDICTS.has(det.verdict)) {
+      blockers.push({
+        code: det.verdict,
+        plugin_id: plugin.id,
+        message: det.reasons.join('; '),
+      });
+      items.push({
+        plugin_id: plugin.id,
+        origin: plugin.origin,
+        action: 'blocked',
+        verdict: det.verdict,
+        from_version: fromVersion,
+        to_version: fromVersion,
+        bump_source: 'none',
+        prerelease: isPrerelease(fromVersion),
+        input_digest: node.inputDigest,
+        content_digest: node.contentDigest,
+        expected_checksums_sha256: det.checksumsSha256 ?? null,
+        missing_variants: det.missingVariants ?? [],
+        trigger_reasons: det.reasons,
+      });
+      plannedVersions.set(plugin.id, fromVersion);
+      continue;
+    }
+
+    if (det.verdict === VERDICT.PENDING_MATRIX_VERIFY) {
+      if (mode !== 'pr-precheck') {
+        blockers.push({
+          code: VERDICT.PENDING_MATRIX_VERIFY,
+          plugin_id: plugin.id,
+          message: det.reasons.join('; '),
+        });
+      } else {
+        warnings.push({
+          code: VERDICT.PENDING_MATRIX_VERIFY,
+          plugin_id: plugin.id,
+          message: det.reasons.join('; '),
+        });
+      }
+      items.push({
+        plugin_id: plugin.id,
+        origin: plugin.origin,
+        action: 'pending_matrix_verify',
+        verdict: det.verdict,
+        from_version: fromVersion,
+        to_version: fromVersion,
+        bump_source: 'none',
+        prerelease: isPrerelease(fromVersion),
+        input_digest: node.inputDigest,
+        content_digest: node.contentDigest,
+        expected_checksums_sha256: det.checksumsSha256 ?? null,
+        missing_variants: det.missingVariants ?? [],
+        trigger_reasons: det.reasons,
+      });
+      plannedVersions.set(plugin.id, fromVersion);
+      continue;
+    }
+
+    if (det.verdict === VERDICT.REUSE_PUBLISHED || det.verdict === VERDICT.REUSE_NOOP_DIFF) {
+      items.push({
+        plugin_id: plugin.id,
+        origin: plugin.origin,
+        action: 'reuse',
+        verdict: det.verdict,
+        from_version: reusableVersion,
+        to_version: reusableVersion,
+        bump_source: 'none',
+        prerelease: isPrerelease(reusableVersion),
+        input_digest: node.inputDigest,
+        content_digest: node.contentDigest,
+        expected_checksums_sha256: det.checksumsSha256 ?? basePkg?.checksums_sha256 ?? null,
+        missing_variants: [],
+        trigger_reasons: det.reasons,
+      });
+      plannedVersions.set(plugin.id, reusableVersion);
+      continue;
+    }
+
+    if (det.verdict === VERDICT.PLAN_INITIAL) {
+      items.push({
+        plugin_id: plugin.id,
+        origin: plugin.origin,
+        action: 'publish',
+        verdict: det.verdict,
+        from_version: null,
+        to_version: plugin.version,
+        bump_source: 'initial',
+        prerelease: isPrerelease(plugin.version),
+        input_digest: node.inputDigest,
+        content_digest: node.contentDigest,
+        expected_checksums_sha256: det.checksumsSha256 ?? null,
+        missing_variants: det.missingVariants ?? [],
+        trigger_reasons: det.reasons,
+      });
+      plannedVersions.set(plugin.id, plugin.version);
+      continue;
+    }
+
+    const agg = resolveAggregatedBump(pluginChanges);
+    if (agg.error) {
+      blockers.push({ code: 'BLOCK_CONFLICTING_CHANGESETS', plugin_id: plugin.id, message: agg.error });
+      items.push({
+        plugin_id: plugin.id,
+        origin: plugin.origin,
+        action: 'blocked',
+        verdict: 'BLOCK_CONFLICTING_CHANGESETS',
+        from_version: fromVersion,
+        to_version: fromVersion,
+        bump_source: 'none',
+        prerelease: isPrerelease(fromVersion),
+        input_digest: node.inputDigest,
+        content_digest: node.contentDigest,
+        expected_checksums_sha256: det.checksumsSha256 ?? null,
+        missing_variants: det.missingVariants ?? [],
+        trigger_reasons: [agg.error],
+      });
+      plannedVersions.set(plugin.id, fromVersion);
+      continue;
+    }
+
+    // Schema version upgrade (e.g. 2.1 -> 2.2) requires at least a minor bump (including prerelease targets)
+    if (basePkg?.schema_version && basePkg.schema_version !== plugin.schemaVersion) {
+      if (agg.level === 'patch') {
+        agg.level = 'minor';
+      } else if (agg.level === 'prerelease' && agg.targetLevel === 'patch') {
+        agg.targetLevel = 'minor';
+      }
+    }
+
+    let toVersion;
+    try {
+      toVersion = bumpVersion({
+        current: plugin.version,
+        publishedFloor,
+        level: agg.level,
+        prereleaseTag: agg.prereleaseTag,
+        targetLevel: agg.targetLevel,
+      });
+    } catch (err) {
+      blockers.push({
+        code: 'BLOCK_VERSION_CALCULATION',
+        plugin_id: plugin.id,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      plannedVersions.set(plugin.id, fromVersion);
+      continue;
+    }
+
+    if (publishedFloor && compareSemver(toVersion, publishedFloor) <= 0) {
+      blockers.push({
+        code: 'BLOCK_NON_MONOTONIC_VERSION',
+        plugin_id: plugin.id,
+        message: `Planned version ${toVersion} is not strictly greater than published floor ${publishedFloor}`,
+      });
+    }
+
+    items.push({
+      plugin_id: plugin.id,
+      origin: plugin.origin,
+      action: 'publish',
+      verdict: det.verdict,
+      from_version: fromVersion,
+      to_version: toVersion,
+      bump_source: agg.bumpSource,
+      prerelease: isPrerelease(toVersion),
+      input_digest: node.inputDigest,
+      content_digest: node.contentDigest,
+      expected_checksums_sha256: det.checksumsSha256 ?? null,
+      missing_variants: det.missingVariants ?? [],
+      trigger_reasons: det.reasons,
+    });
+    plannedVersions.set(plugin.id, toVersion);
+  }
+
+  // Cross-plugin dependencies[*].version_range compatibility check
+  for (const plugin of inventory.officialPlugins) {
+    for (const dep of plugin.dependencies) {
+      if (!dep.version_range) continue;
+      const targetVer = plannedVersions.get(dep.target);
+      if (!targetVer) continue;
+      if (!satisfiesRange(targetVer, dep.version_range)) {
+        blockers.push({
+          code: 'BLOCK_DEPENDENCY_RANGE_INCOMPATIBLE',
+          plugin_id: plugin.id,
+          message: `${plugin.id} requires ${dep.target} '${dep.version_range}', incompatible with planned ${dep.target}@${targetVer}`,
+        });
+      }
+    }
+  }
+
+  items.sort((a, b) => a.plugin_id.localeCompare(b.plugin_id));
+  const consumedChangesets = (changesets?.files ?? []).map((f) => ({
+    file: f.file,
+    id: f.id,
+    sha256: f.sha256,
+    summary: f.summary,
+  }));
+
+  // Content-addressed hash excludes sourceSha and timestamps (AGENTS.md L12 compliant)
+  const planSha256 = computePlanSha256({
+    consumed_changesets: consumedChangesets,
+    items,
+    blockers,
+  });
+  const publishCount = items.filter((i) => i.action === 'publish').length;
+  const reuseCount = items.filter((i) => i.action === 'reuse').length;
+  const pendingCount = items.filter((i) => i.action === 'pending_matrix_verify').length;
+
+  let status;
+  if (blockers.length > 0) status = 'BLOCKED';
+  else if (mode === 'pr-precheck') status = 'PR_PRECHECK_OK';
+  else if (publishCount === 0) status = 'NO_CHANGES';
+  else status = 'READY';
+
+  return {
+    schema_version: 1,
+    mode,
+    status,
+    plan_id: `plan-${planSha256.slice(0, 12)}`,
+    plan_sha256: planSha256,
+    base_source_sha: sourceSha,
+    consumed_changesets: consumedChangesets,
+    summary: {
+      total: items.length,
+      publish: publishCount,
+      reuse: reuseCount,
+      pending_matrix_verify: pendingCount,
+      blocked: blockers.length,
+      warnings: warnings.length,
+    },
+    items,
+    blockers,
+    warnings,
+  };
+}
+
+export function formatPlanMarkdown(plan) {
+  const lines = [
+    `## Plugin Release Plan (${plan.mode})`,
+    '',
+    `- **Status**: \`${plan.status}\``,
+    `- **Plan ID**: \`${plan.plan_id}\` (\`${plan.plan_sha256.slice(0, 16)}\`)`,
+    `- **Counts**: publish=${plan.summary.publish}, reuse=${plan.summary.reuse}, pending_matrix=${plan.summary.pending_matrix_verify}, blocked=${plan.summary.blocked}, warnings=${plan.summary.warnings}`,
+    '',
+    '| Plugin | Action | Verdict | Version | Reasons |',
+    '| :--- | :--- | :--- | :--- | :--- |',
+  ];
+  for (const item of plan.items) {
+    const ver = item.action === 'publish'
+      ? `${item.from_version ?? '(new)'} -> ${item.to_version}`
+      : item.to_version;
+    lines.push(`| \`${item.plugin_id}\` | \`${item.action}\` | \`${item.verdict}\` | \`${ver}\` | ${item.trigger_reasons.join('; ')} |`);
+  }
+  if (plan.blockers.length > 0) {
+    lines.push('', '### Blockers');
+    for (const b of plan.blockers) lines.push(`- \`${b.code}\` (\`${b.plugin_id}\`): ${b.message}`);
+  }
+  if (plan.warnings.length > 0) {
+    lines.push('', '### Warnings');
+    for (const w of plan.warnings) lines.push(`- \`${w.code}\` (\`${w.plugin_id}\`): ${w.message}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
