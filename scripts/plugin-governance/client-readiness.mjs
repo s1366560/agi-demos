@@ -119,6 +119,7 @@ export function verifyClientReleaseReadiness({
   trustedKeys,
   requiredChannel = 'stable',
   requiredContracts = {},
+  requiredServiceFingerprints = {},
   requiredHostApi = null,
   requiredSchemaVersion = null,
   requiredCapabilities = [],
@@ -418,6 +419,9 @@ export function verifyClientReleaseReadiness({
   const hostServiceContracts = hostContracts?.service_contracts && typeof hostContracts.service_contracts === 'object'
     ? hostContracts.service_contracts
     : {};
+  const expectedFingerprints = requiredServiceFingerprints && typeof requiredServiceFingerprints === 'object'
+    ? requiredServiceFingerprints
+    : {};
   for (const [service, range] of Object.entries(requiredContracts ?? {})) {
     try {
       validateSemverRange(range);
@@ -428,16 +432,39 @@ export function verifyClientReleaseReadiness({
         message: `Invalid required service contract range ${service}@'${range}': ${err instanceof Error ? err.message : String(err)}`,
       };
     }
+    const expectedFp = typeof expectedFingerprints[service] === 'string' && expectedFingerprints[service].trim()
+      ? expectedFingerprints[service].trim()
+      : null;
     const supported = Array.isArray(hostServiceContracts[service]) ? hostServiceContracts[service] : [];
     const matched = supported.some((entry) => {
       const ver = typeof entry === 'string' ? entry : entry?.contract_version;
-      return typeof ver === 'string' && trySatisfiesRange(ver, range).matched;
+      if (typeof ver !== 'string' || !trySatisfiesRange(ver, range).matched) return false;
+      if (!expectedFp) return true;
+      return typeof entry === 'object' && entry !== null && entry.fingerprint === expectedFp;
     });
     if (!matched) {
       return {
         ready: false,
         code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
-        message: `Client release '${String(release.version ?? hostContracts?.host_version)}' does not satisfy service contract ${service}@${range}`,
+        message: expectedFp
+          ? `Client release '${String(release.version ?? hostContracts?.host_version)}' does not satisfy service contract ${service}@${range} with fingerprint ${expectedFp}`
+          : `Client release '${String(release.version ?? hostContracts?.host_version)}' does not satisfy service contract ${service}@${range}`,
+      };
+    }
+  }
+  for (const [service, rawFp] of Object.entries(expectedFingerprints)) {
+    if (Object.prototype.hasOwnProperty.call(requiredContracts ?? {}, service)) continue;
+    const expectedFp = typeof rawFp === 'string' ? rawFp.trim() : '';
+    if (!expectedFp) continue;
+    const supported = Array.isArray(hostServiceContracts[service]) ? hostServiceContracts[service] : [];
+    const matched = supported.some(
+      (entry) => typeof entry === 'object' && entry !== null && entry.fingerprint === expectedFp,
+    );
+    if (!matched) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+        message: `Client release '${String(release.version ?? hostContracts?.host_version)}' does not advertise matching service fingerprint ${expectedFp} for ${service}`,
       };
     }
   }
@@ -456,6 +483,7 @@ export function findReadyClientRelease({
   trustedKeys = {},
   requiredChannel = 'stable',
   requiredContracts = {},
+  requiredServiceFingerprints = {},
   requiredHostApi = null,
   requiredSchemaVersion = null,
   requiredCapabilities = [],
@@ -470,6 +498,7 @@ export function findReadyClientRelease({
       trustedKeys,
       requiredChannel,
       requiredContracts,
+      requiredServiceFingerprints,
       requiredHostApi,
       requiredSchemaVersion,
       requiredCapabilities,
@@ -532,6 +561,7 @@ export function evaluatePluginsClientReadiness({
       trustedKeys,
       requiredChannel: item.prerelease ? 'beta' : 'stable',
       requiredContracts: item.required_service_contracts ?? plugin?.serviceContracts ?? {},
+      requiredServiceFingerprints: plugin?.serviceFingerprints ?? {},
       requiredHostApi: item.host_api_range ?? plugin?.hostApiRange ?? null,
       requiredSchemaVersion: item.schema_version ?? plugin?.schemaVersion ?? null,
       requiredCapabilities: item.required_capabilities ?? plugin?.requiredCapabilities ?? [],

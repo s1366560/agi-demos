@@ -440,16 +440,16 @@ test('C5/C7: signed Desktop 0.3.0 unlocks bot + lsp; state machine enforces CHEC
     changes: [{ plugin_id: 'agistack.bot', bump: 'minor' }],
   });
 
+  const inv1 = loadWorkspaceInventory(ws.root);
+  const botFp21 = inv1.byId.get('agistack.bot').contractFingerprint;
   const oldClient = makeSignedDesktopRelease({
     version: '0.2.0',
     serviceContracts: { bot: ['2.0.0'] },
   });
   const newClient = makeSignedDesktopRelease({
     version: '0.3.0',
-    serviceContracts: { bot: ['2.0.0', '2.1.0'] },
+    serviceContracts: { bot: ['2.0.0', { service: 'bot', contract_version: '2.1.0', fingerprint: botFp21, parallel: true }] },
   });
-
-  const inv1 = loadWorkspaceInventory(ws.root);
   const graph1 = resolvePluginGraph(ws.root, inv1);
   const cs1 = loadChangesets(ws.root);
   const det1 = detectChanges({ inventory: inv1, graph: graph1, baseline, changesets: cs1 });
@@ -596,7 +596,11 @@ test('C1/C2 CLI entrypoint: contract-audit and plan --enforce-contract-audit --c
 
   // Once signed Desktop 0.3.0 is present, plan -> apply-plan -> verify-plan -> publish-dry-run
   // MUST complete when client readiness flags are forwarded (and remain blocked without them).
-  const readyClient = makeSignedDesktopRelease({ version: '0.3.0', serviceContracts: { bot: ['2.1.0', '2.0.0'] } });
+  const botFp21 = loadWorkspaceInventory(ws.root).byId.get('agistack.bot').contractFingerprint;
+  const readyClient = makeSignedDesktopRelease({
+    version: '0.3.0',
+    serviceContracts: { bot: [{ service: 'bot', contract_version: '2.1.0', fingerprint: botFp21, parallel: true }, '2.0.0'] },
+  });
   fs.writeFileSync(releasesFile, JSON.stringify([oldClient.release, readyClient.release], null, 2));
   fs.writeFileSync(keysFile, JSON.stringify({ ...oldClient.trustedKeys, ...readyClient.trustedKeys }, null, 2));
   const readyPlanFile = path.join(ws.root, 'ready-plan.json');

@@ -325,6 +325,7 @@ export function evaluatePublisherGate({
         trustedKeys: trustedClientKeys,
         requiredChannel: isPrerelease(plugin.version) ? 'beta' : 'stable',
         requiredContracts: effective.serviceContracts,
+        requiredServiceFingerprints: audit.serviceFingerprints ?? plugin.serviceFingerprints ?? {},
         requiredHostApi: audit.hostApi,
         requiredSchemaVersion: audit.schemaVersion,
         requiredCapabilities: effective.requiredCapabilities,

@@ -148,6 +148,7 @@ function loadOfficialPlugin(repoRoot, pluginDirName) {
     manifest,
     serviceNames: contractSummary.serviceNames,
     contractFingerprint: contractSummary.contractFingerprint,
+    serviceFingerprints: contractSummary.serviceFingerprints,
     serviceContracts: contractSummary.serviceContracts,
     profiles: contractSummary.profiles,
     requiredCapabilities: contractSummary.requiredCapabilities,

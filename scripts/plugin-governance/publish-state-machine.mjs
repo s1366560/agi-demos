@@ -223,6 +223,7 @@ export function runPublishStateMachine({
         trustedKeys: trustedClientKeys,
         requiredChannel: item.prerelease ? 'beta' : 'stable',
         requiredContracts: plugin?.serviceContracts ?? item.required_service_contracts ?? {},
+        requiredServiceFingerprints: plugin?.serviceFingerprints ?? {},
         requiredHostApi: plugin?.hostApiRange ?? item.host_api_range ?? null,
         requiredSchemaVersion: plugin?.schemaVersion ?? item.schema_version ?? null,
         requiredCapabilities: plugin?.requiredCapabilities ?? item.required_capabilities ?? [],

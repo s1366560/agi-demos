@@ -30,6 +30,7 @@ function makeSignedDesktopRelease({
   maxSchemaVersion = '2.2',
   capabilities = ['execution:process'],
   serviceContracts = { bot: ['2.0.0', '2.1.0'] },
+  serviceFingerprints = {},
 } = {}) {
   const pkcs8Der = crypto.generateKeyPairSync('ed25519').privateKey.export({ format: 'der', type: 'pkcs8' });
   const rawPub = extractRawPublicKeyFromPkcs8(pkcs8Der);
@@ -69,7 +70,16 @@ function makeSignedDesktopRelease({
     service_contracts: Object.fromEntries(
       Object.entries(serviceContracts).map(([svc, versions]) => [
         svc,
-        versions.map((v) => ({ service: svc, contract_version: v, parallel: true })),
+        versions.map((v) => (
+          typeof v === 'string'
+            ? {
+              service: svc,
+              contract_version: v,
+              ...(serviceFingerprints[svc] ? { fingerprint: serviceFingerprints[svc] } : {}),
+              parallel: true,
+            }
+            : { service: svc, parallel: true, ...v }
+        )),
       ]),
     ),
   });
@@ -436,4 +446,107 @@ test('P1 regression: evaluatePublisherGate merges wildcard and exact policy.pack
   });
   assert.equal(gateReady.status, 'READY');
   assert.equal(gateReady.blockers.length, 0);
+});
+
+test('P2 regression: verifyClientReleaseReadiness and evaluatePublisherGate require matching service fingerprint on the same contract entry', (t) => {
+  const ws = createSyntheticWorkspace(t, { includeCurated: false, botVersion: '0.4.0' });
+  const botManifestPath = path.join(ws.root, 'plugins/agistack.bot/agistack-plugin.toml');
+  fs.writeFileSync(
+    botManifestPath,
+    `${fs.readFileSync(botManifestPath, 'utf8')}\n[compatibility.service_contracts]\nbot = "^2.1.0"\n\n[permissions]\nrequired = ["event:request:host.service.bot", "route:register:/status", "route:register:/usage"]\n\n[[routes]]\nmethod = "GET"\npath = "/status"\n\n[[routes]]\nmethod = "GET"\npath = "/usage"\n`,
+    'utf8',
+  );
+  const inv = loadWorkspaceInventory(ws.root);
+  const botPlugin = inv.byId.get('agistack.bot');
+  const expectedFp = botPlugin.contractFingerprint;
+  const wrongFp = `sha256:${'f'.repeat(64)}`;
+
+  const v2At037 = {
+    schema_version: 2,
+    version: 2,
+    host_releases: DESKTOP_020_POLICY.host_releases,
+    packages: inv.officialPlugins.map((p) => ({
+      id: p.id,
+      version: p.id === 'agistack.bot' ? '0.3.7' : p.version,
+      versions: [{
+        version: p.id === 'agistack.bot' ? '0.3.7' : p.version,
+        contracts: {
+          schema_version: p.schemaVersion,
+          host_api: p.hostApiRange,
+          service_contracts: p.id === 'agistack.bot' ? { bot: '^2.0.0' } : p.serviceContracts,
+          required_capabilities: p.requiredCapabilities,
+        },
+      }],
+    })),
+  };
+
+  // 1) Desktop 0.3.0 advertises bot@2.1.0 with a DIFFERENT fingerprint -> MUST BLOCK!
+  const wrongFpClient = makeSignedDesktopRelease({
+    version: '0.3.0',
+    serviceContracts: { bot: [{ contract_version: '2.1.0', fingerprint: wrongFp }] },
+  });
+  const gateWrongFp = evaluatePublisherGate({
+    inventory: inv,
+    v2Index: v2At037,
+    policy: DESKTOP_020_POLICY,
+    clientReleases: [wrongFpClient.release],
+    trustedClientKeys: wrongFpClient.trustedKeys,
+  });
+  assert.equal(gateWrongFp.status, 'BLOCKED');
+  assert.ok(gateWrongFp.blockers.some((b) => b.plugin_id === 'agistack.bot' && b.code === 'BLOCK_CLIENT_CONTRACT_UNSATISFIED'));
+
+  // 2) Desktop 0.3.0 advertises bot@2.0.0 with expectedFp AND bot@2.1.0 with wrongFp (split across entries) -> MUST BLOCK!
+  const splitClient = makeSignedDesktopRelease({
+    version: '0.3.0',
+    serviceContracts: {
+      bot: [
+        { contract_version: '2.0.0', fingerprint: expectedFp },
+        { contract_version: '2.1.0', fingerprint: wrongFp },
+      ],
+    },
+  });
+  const gateSplit = evaluatePublisherGate({
+    inventory: inv,
+    v2Index: v2At037,
+    policy: DESKTOP_020_POLICY,
+    clientReleases: [splitClient.release],
+    trustedClientKeys: splitClient.trustedKeys,
+  });
+  assert.equal(gateSplit.status, 'BLOCKED');
+  assert.ok(gateSplit.blockers.some((b) => b.plugin_id === 'agistack.bot' && b.code === 'BLOCK_CLIENT_CONTRACT_UNSATISFIED'));
+
+  // 3) Desktop 0.3.0 advertises bot@2.1.0 with missing fingerprint -> MUST BLOCK fail-closed!
+  const missingFpClient = makeSignedDesktopRelease({
+    version: '0.3.0',
+    serviceContracts: { bot: ['2.1.0'] },
+  });
+  const gateMissingFp = evaluatePublisherGate({
+    inventory: inv,
+    v2Index: v2At037,
+    policy: DESKTOP_020_POLICY,
+    clientReleases: [missingFpClient.release],
+    trustedClientKeys: missingFpClient.trustedKeys,
+  });
+  assert.equal(gateMissingFp.status, 'BLOCKED');
+  assert.ok(gateMissingFp.blockers.some((b) => b.plugin_id === 'agistack.bot' && b.code === 'BLOCK_CLIENT_CONTRACT_UNSATISFIED'));
+
+  // 4) Desktop 0.3.0 advertises bot@2.1.0 with EXACT matching fingerprint -> READY!
+  const exactClient = makeSignedDesktopRelease({
+    version: '0.3.0',
+    serviceContracts: {
+      bot: [
+        { contract_version: '2.0.0', fingerprint: wrongFp },
+        { contract_version: '2.1.0', fingerprint: expectedFp },
+      ],
+    },
+  });
+  const gateExact = evaluatePublisherGate({
+    inventory: inv,
+    v2Index: v2At037,
+    policy: DESKTOP_020_POLICY,
+    clientReleases: [exactClient.release],
+    trustedClientKeys: exactClient.trustedKeys,
+  });
+  assert.equal(gateExact.status, 'READY');
+  assert.equal(gateExact.blockers.length, 0);
 });

@@ -241,9 +241,13 @@ export function extractManifestContractSummary(manifest) {
   }
   const implicitCapabilities = [...implicitCapabilitiesSet].sort(cmpCodepoint);
   const requiredCapabilities = [...new Set([...declaredCapabilities, ...implicitCapabilities])].sort(cmpCodepoint);
+  const serviceNames = extractRequestedHostServices(manifest);
+  const contractFingerprint = computeAuthorizationContractFingerprint(manifest);
+  const serviceFingerprints = Object.fromEntries(serviceNames.map((svc) => [svc, contractFingerprint]));
   return {
-    serviceNames: extractRequestedHostServices(manifest),
-    contractFingerprint: computeAuthorizationContractFingerprint(manifest),
+    serviceNames,
+    contractFingerprint,
+    serviceFingerprints,
     serviceContracts,
     profiles,
     declaredCapabilities,
@@ -437,6 +441,7 @@ export function auditPluginContractChange({
     contractChanged,
     requiresClientFirst,
     fingerprint: summary.contractFingerprint,
+    serviceFingerprints: summary.serviceFingerprints,
     requiredContracts: declaredContracts,
     requiredCapabilities: summary.requiredCapabilities,
     hostApi: summary.hostApi,
