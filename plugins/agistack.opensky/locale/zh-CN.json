@@ -1,0 +1,44 @@
+{
+  "meta": {
+    "title": "Opensky 桌面助手",
+    "description": "零特权桌面助手，提供悬浮指令栏、多语言本地快捷命令、风险分级确认、隔离浏览器操作和可回放工作流。"
+  },
+  "settings": {
+    "locale": "助手语言",
+    "hotkey": "悬浮指令栏全局快捷键",
+    "window_only": "仅限操作当前锁定窗口",
+    "voice_enabled": "启用实时语音输入",
+    "show_overlay_marks": "显示点击与编号叠层",
+    "max_recording_seconds": "最长录屏时长（秒）",
+    "require_hand_for_risky": "高风险操作需手动点击确认"
+  },
+  "ui": {
+    "title": "Opensky 桌面助手",
+    "subtitle": "使用快捷命令、编号标注、隔离浏览器和可回放工作流安全操作桌面。",
+    "bar": {
+      "placeholder": "输入桌面指令...",
+      "listening": "正在聆听",
+      "working": "正在处理",
+      "done": "完成",
+      "stop": "停止",
+      "windowLocked": "已锁定单个窗口"
+    },
+    "consent": {
+      "allow": "允许",
+      "cancel": "取消",
+      "handRequired": "请点击“允许”继续。此操作不能通过语音确认。",
+      "payTitle": "确认支付？",
+      "deleteTitle": "确认删除？",
+      "runTitle": "确认运行此命令？",
+      "sendTitle": "确认发送？",
+      "moveTitle": "确认移动或重命名？"
+    },
+    "workbench": {
+      "workflows": "工作流",
+      "displays": "显示器",
+      "diagnostics": "诊断",
+      "recordings": "录屏记录",
+      "permissions": "系统权限"
+    }
+  }
+}

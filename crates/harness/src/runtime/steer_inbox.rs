@@ -595,6 +595,7 @@ impl HarnessRuntime {
                     depth: 0,
                     source: MessageSource::User,
                     allowed_tools_override: None,
+                    system_prompt_override: None,
                     max_steps_override: None,
                 },
                 live_slot,

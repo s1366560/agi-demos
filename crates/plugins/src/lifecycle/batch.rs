@@ -61,6 +61,44 @@ impl PluginManager {
         let plan = self.plan_batch(&mut tx.next, &changes)?;
         let prepared = Box::pin(self.prepare_batch(&mut tx.next, &plan, &changes)).await?;
         let revision = tx.next.revision;
+        let registry = self.runtime().plugin_registry();
+        let mut desktop_revoked = BTreeSet::new();
+        for row in &changes {
+            let id = &row.row_id;
+            if !registry.is_active(id) {
+                continue;
+            }
+            let disabling = row.enabled == Some(false) || plan.removed.contains(id);
+            let prev_grants = self.kernel.permissions().plugin_grants(id);
+            let revoking_grant = row
+                .granted_permissions
+                .as_ref()
+                .is_some_and(|next_grants| super::is_revoking_grants(&prev_grants, next_grants));
+            if !(disabling || revoking_grant) {
+                continue;
+            }
+            let targets = if revoking_grant {
+                registry.teardown_order(id)
+            } else {
+                vec![id.clone()]
+            };
+            for target in targets {
+                let extra = if target == *id {
+                    prev_grants.as_slice()
+                } else {
+                    &[]
+                };
+                let has_desktop = plan
+                    .manifests
+                    .get(&target)
+                    .is_some_and(super::manifest_declares_desktop_capabilities)
+                    || self.has_desktop_capabilities(&target, extra);
+                if has_desktop {
+                    desktop_revoked.insert(target);
+                }
+            }
+        }
+        let desktop_revoked: Vec<String> = desktop_revoked.into_iter().collect();
         let mut change = self.stage_lifecycle(
             changes
                 .iter()
@@ -97,6 +135,8 @@ impl PluginManager {
             })
             .await?;
         self.forget_removed(&plan.removed);
+        self.revoke_desktop_leases_if_applicable(&desktop_revoked)
+            .await;
         let cleanup = self.recover_row_removal().await;
         self.logs.record(
             "info",

@@ -12,8 +12,9 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-agistack-net-guard = { path = "../net-guard" }
+agistack-net-guard = { path = "../net-guard", features = ["ws"] }
 async-trait.workspace = true
+base64 = "0.22"
 bytes = "1"
 futures.workspace = true
 thiserror.workspace = true

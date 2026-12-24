@@ -44,13 +44,23 @@ pub fn register_scoped_tool_host(
             let in_ro = read_only_tools.contains(&d.name.as_str());
             let in_mut = mutating_tools.contains(&d.name.as_str());
             let in_elev = elevated_tools.contains(&d.name.as_str());
-            let (ro, muta, elev) = if !in_ro && !in_mut && !in_elev {
+            let (ro, muta, elev, consent) = if !in_ro && !in_mut && !in_elev {
                 let risk = tool_host.tool_risk(&d.name);
-                (risk.read_only, risk.mutating, risk.elevated)
+                (
+                    risk.read_only,
+                    risk.mutating,
+                    risk.elevated,
+                    risk.host_consent_surface,
+                )
             } else if in_ro && (in_mut || in_elev) {
-                (false, true, true)
+                (false, true, true, false)
             } else {
-                (in_ro, in_mut || in_elev, in_elev)
+                (
+                    in_ro,
+                    in_mut || in_elev,
+                    in_elev,
+                    tool_host.tool_risk(&d.name).host_consent_surface,
+                )
             };
             json!({
                 "plugin_id": plugin_id,
@@ -60,6 +70,7 @@ pub fn register_scoped_tool_host(
                 "read_only": ro,
                 "mutating": muta,
                 "elevated": elev,
+                "host_consent_surface": consent,
             })
         })
         .collect();
@@ -161,6 +172,7 @@ pub fn mount_tool_host_on_bus(
                 "read_only": risk.read_only,
                 "mutating": risk.mutating,
                 "elevated": risk.elevated,
+                "host_consent_surface": risk.host_consent_surface,
             })
         })
         .collect();

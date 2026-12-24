@@ -6,7 +6,7 @@ import type { NotificationStore } from './notifications/store';
 
 /** Close the bootstrap/subscribe gap and refresh snapshots after every reconnect.
  * Principals without event inspection never request the privileged stream. */
-export function useAssemblyRecovery(inspector: boolean, refresh: () => Promise<void>, notices: NotificationStore) {
+export function useAssemblyRecovery(inspector: boolean, refresh: () => Promise<void>, notices?: NotificationStore) {
   useEffect(() => {
     const reconcile = () => {
       if (!document.hidden) void refresh();
@@ -22,7 +22,7 @@ export function useAssemblyRecovery(inspector: boolean, refresh: () => Promise<v
       reconcile();
       // An unchanged assembly does not restart its pending GET sources.
       // The initial connection is already covered by the mount-time scan.
-      if (interrupted && !document.hidden) refreshPendingNotifications(notices);
+      if (interrupted && !document.hidden && notices) refreshPendingNotifications(notices);
       interrupted = false;
     });
     const unsubscribe = !inspector && stream.subscribe(['host.ui.changed'], reconcile);

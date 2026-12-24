@@ -132,6 +132,7 @@ async fn boot_packaged_profile_inner(
         runtime_profile: profile.as_str().to_string(),
         workspace_root: ws,
         data_dir: dir.to_path_buf(),
+        desktop_arbiter: None,
         harness: Arc::clone(&harness),
         models_registry: Arc::new(ModelsDevRegistry::new(None, None)),
         ptc_runtime: ptc,

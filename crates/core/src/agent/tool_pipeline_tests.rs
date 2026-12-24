@@ -87,6 +87,7 @@ fn tool_risk_metadata_defaults_fail_closed_and_flows_to_views() {
             read_only: false,
             mutating: true,
             elevated: true,
+            host_consent_surface: false,
         }
     );
 

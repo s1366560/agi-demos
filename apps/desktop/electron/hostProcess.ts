@@ -175,8 +175,18 @@ export class DesktopHostProcessManager {
       disableExternalPlugins: options.disableExternalPlugins,
     });
 
+    const secretSet = new Set<string>();
+    if (ipcSecret) secretSet.add(ipcSecret);
+    if (options.baseEnv.AGISTACK_DESKTOP_SURFACE_TOKEN) {
+      secretSet.add(options.baseEnv.AGISTACK_DESKTOP_SURFACE_TOKEN);
+    }
+    if (options.baseEnv.AGISTACK_DESKTOP_BRIDGE_TOKEN) {
+      secretSet.add(options.baseEnv.AGISTACK_DESKTOP_BRIDGE_TOKEN);
+    }
+    const secrets = [...secretSet];
+
     this.hostStopping = false;
-    this.lastSecrets = ipcSecret ? [ipcSecret] : [];
+    this.lastSecrets = secrets;
 
     const child = spawn(hostBin, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -196,7 +206,6 @@ export class DesktopHostProcessManager {
     return new Promise<HostHandshake>((resolve, reject) => {
       let settled = false;
       let stdoutRemainder = '';
-      const secrets = ipcSecret ? [ipcSecret] : [];
 
       const timeout = setTimeout(() => {
         if (!settled) {

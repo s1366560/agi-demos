@@ -119,6 +119,9 @@ impl PreExecutePolicy for PermissionPresetPolicy {
             }
             PermissionPreset::WorkspaceWrite => {
                 if exec.risk.elevated {
+                    if exec.risk.host_consent_surface {
+                        return PreToolDecision::Allow;
+                    }
                     if self.ledger.is_granted_and_consume(
                         &exec.session_id,
                         &exec.name,

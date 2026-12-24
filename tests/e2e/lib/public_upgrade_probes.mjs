@@ -309,6 +309,23 @@ export async function businessProbe(options) {
         assert.deepEqual(run.steps.map(step => step.output), ['42']);
       };
     }
+    case 'agistack.opensky': {
+      const path = plugin + '/workflows';
+      return async stage => {
+        const status = await get(plugin + '/status');
+        assert.equal(status.mounted, true);
+        const created = await post(path, {
+          name: 'Probe ' + stage,
+          description: 'Public upgrade probe ' + stage,
+          lines: ['wait 10'],
+        });
+        records.set(created.id, created.name);
+        const listed = await get(path);
+        for (const [wfId, name] of records) {
+          assert.equal(listed.find(item => item.id === wfId)?.name, name);
+        }
+      };
+    }
     default:
       throw new Error('Unsupported public probe ' + id);
   }

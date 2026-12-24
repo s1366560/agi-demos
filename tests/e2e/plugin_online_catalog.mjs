@@ -16,6 +16,7 @@ import { startCloudWithSuperadmin } from './lib/scenario_helpers.mjs';
 
 
 const workspace = 'agistack.dev-workspace';
+const opensky = 'agistack.opensky';
 const processIds = new Set(['browser', 'lsp', 'dev-workspace', 'mcp', 'cua', 'rightbar', 'tools-workspace']
   .map(name => 'agistack.' + name));
 
@@ -51,6 +52,11 @@ async function restricted(t, ctx, { original, updated }) {
   if (id === workspace) {
     for (const pkg of [original, updated]) {
       await assert.rejects(inspect(pkg), /unavailable guest service: dev-workspace/);
+    }
+    assert.ok(!(await get('/api/v1/plugins')).plugins.some(p => p.id === id));
+  } else if (id === opensky) {
+    for (const pkg of [original, ...(updated ? [updated] : [])]) {
+      await inspect(pkg, false, 'incompatible');
     }
     assert.ok(!(await get('/api/v1/plugins')).plugins.some(p => p.id === id));
   } else {
@@ -121,7 +127,7 @@ async function run(t, profile, catalog) {
     const first = processes ? [router, agent, 'agistack.tools-workspace', 'agistack.mcp', workspace] : [router, agent];
     const order = new Set([...first, ...catalog.keys()]);
     for (const id of order) {
-      if (profile === 'cloud' && id === workspace) continue;
+      if (profile === 'cloud' && (id === workspace || id === opensky)) continue;
       const { original, rejected } = catalog.get(id);
       if (rejected) {
         const service = id.slice('agistack.'.length);
@@ -135,7 +141,7 @@ async function run(t, profile, catalog) {
     assert.ok((await host.configureMockLlm(mock, { auth })).ok);
     for (const [id, pair] of catalog) {
       if (id === router || id === agent) continue;
-      const blocked = profile === 'cloud' && [workspace, 'agistack.browser', 'agistack.lsp'].includes(id);
+      const blocked = profile === 'cloud' && [workspace, opensky, 'agistack.browser', 'agistack.lsp'].includes(id);
       const label = blocked ? 'Cloud restriction ' : pair.updated ? 'Upgrade and rollback ' : 'Single release ';
       await t.test(label + id, async child => {
         const ctx = { host, auth, api, profile, mock, processes, workspaceDir, gates, sockets };
@@ -148,7 +154,7 @@ async function run(t, profile, catalog) {
         }
       });
       // Do not allow a failed switch to change the starting point for a later test.
-      if (id !== workspace || !blocked) await api.installed(pair.original);
+      if ((id !== workspace && id !== opensky) || !blocked) await api.installed(pair.original);
     }
   } finally {
     await host?.stop();

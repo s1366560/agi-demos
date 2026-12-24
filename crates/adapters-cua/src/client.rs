@@ -18,6 +18,8 @@ use tokio::{
     time::{timeout, Duration},
 };
 
+#[path = "client_arbiter.rs"]
+mod arbiter;
 #[path = "client_audio_sessions.rs"]
 mod audio_sessions;
 #[path = "client_bindings.rs"]
@@ -53,6 +55,7 @@ pub struct CuaClientBuilder {
     helper_path: Option<PathBuf>,
     helper_args: Vec<std::ffi::OsString>,
     request_timeout: Option<Duration>,
+    hardware_arbiter: Option<Arc<agistack_desktop_control::DesktopHardwareArbiter>>,
 }
 impl CuaClientBuilder {
     #[must_use]
@@ -77,6 +80,7 @@ impl CuaClientBuilder {
         CuaClient {
             helper_path: self.helper_path,
             helper_args: self.helper_args,
+            hardware_arbiter: self.hardware_arbiter,
             state: Mutex::new(None),
             next_id: AtomicU64::new(1),
             request_timeout: self.request_timeout.unwrap_or(REQUEST_TIMEOUT),
@@ -148,6 +152,7 @@ pub struct CuaClient {
     input_telemetry: watch::Sender<BTreeMap<String, crate::CuaInputTelemetry>>,
     helper_path: Option<PathBuf>,
     helper_args: Vec<std::ffi::OsString>,
+    hardware_arbiter: Option<Arc<agistack_desktop_control::DesktopHardwareArbiter>>,
     state: Mutex<Option<Arc<Connection>>>,
     next_id: AtomicU64,
     request_timeout: Duration,
@@ -301,63 +306,70 @@ impl CuaClient {
         method: &str,
         params: Value,
     ) -> Result<Value, CuaError> {
-        self.allow_during_shutdown(method)?;
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let payload = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string();
-        // Validate the entire frame before reserving or dispatching anything.
-        framing::encode_frame(payload.as_bytes())?;
-        let (tx, rx) = oneshot::channel();
-        connection
-            .pending
-            .lock()
-            .map_err(|_| CuaError::Unreachable("pending lock poisoned".into()))?
-            .insert(id, tx);
-        let mut guard = ExchangeGuard {
-            connection: connection.clone(),
-            id,
-            completed: false,
-        };
-        let request_timeout = if matches!(method, "locked_use_install" | "locked_use_uninstall") {
-            self.request_timeout.max(Duration::from_secs(300))
-        } else {
-            self.request_timeout
-        };
-        let exchange = timeout(request_timeout, async {
-            let mut writer = connection.writer.lock().await;
+        self.run_with_arbiter(method, || async move {
             self.allow_during_shutdown(method)?;
-            if !connection.alive.load(Ordering::Acquire) {
-                return Err(CuaError::Unreachable("helper disconnected".into()));
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let payload =
+                json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string();
+            // Validate the entire frame before reserving or dispatching anything.
+            framing::encode_frame(payload.as_bytes())?;
+            let (tx, rx) = oneshot::channel();
+            connection
+                .pending
+                .lock()
+                .map_err(|_| CuaError::Unreachable("pending lock poisoned".into()))?
+                .insert(id, tx);
+            let mut guard = ExchangeGuard {
+                connection: connection.clone(),
+                id,
+                completed: false,
+            };
+            let request_timeout = if matches!(method, "locked_use_install" | "locked_use_uninstall")
+            {
+                self.request_timeout.max(Duration::from_secs(300))
+            } else {
+                self.request_timeout
+            };
+            let exchange = timeout(request_timeout, async {
+                let mut writer = connection.writer.lock().await;
+                self.allow_during_shutdown(method)?;
+                if !connection.alive.load(Ordering::Acquire) {
+                    return Err(CuaError::Unreachable("helper disconnected".into()));
+                }
+                let pipe = writer
+                    .as_mut()
+                    .ok_or_else(|| CuaError::Unreachable("helper input closed".into()))?;
+                // A partial frame write can still reach native code; mark before its first byte.
+                crate::dispatch::before_frame(params.get("request_id").and_then(Value::as_str));
+                framing::write_frame(pipe, payload.as_bytes()).await?;
+                drop(writer);
+                rx.await
+                    .map_err(|_| CuaError::Unreachable("helper response lost".into()))?
+            })
+            .await;
+            match exchange {
+                Ok(Ok(result)) => {
+                    guard.completed = true;
+                    Ok(result)
+                }
+                Ok(Err(error @ CuaError::Request { .. })) => {
+                    guard.completed = true;
+                    Err(error)
+                }
+                Ok(Err(error)) if mutates(method) => {
+                    Err(CuaError::OutcomeUnknown(error.to_string()))
+                }
+                Ok(Err(error)) => Err(error),
+                Err(_) if mutates(method) => {
+                    Err(CuaError::OutcomeUnknown(format!("{method} timed out")))
+                }
+                Err(_) => Err(CuaError::Request {
+                    kind: "timeout".into(),
+                    message: format!("{method} timed out"),
+                }),
             }
-            let pipe = writer
-                .as_mut()
-                .ok_or_else(|| CuaError::Unreachable("helper input closed".into()))?;
-            // A partial frame write can still reach native code; mark before its first byte.
-            crate::dispatch::before_frame(params.get("request_id").and_then(Value::as_str));
-            framing::write_frame(pipe, payload.as_bytes()).await?;
-            drop(writer);
-            rx.await
-                .map_err(|_| CuaError::Unreachable("helper response lost".into()))?
         })
-        .await;
-        match exchange {
-            Ok(Ok(result)) => {
-                guard.completed = true;
-                Ok(result)
-            }
-            Ok(Err(error @ CuaError::Request { .. })) => {
-                guard.completed = true;
-                Err(error)
-            }
-            Ok(Err(error)) if mutates(method) => Err(CuaError::OutcomeUnknown(error.to_string())),
-            Ok(Err(error)) => Err(error),
-            Err(_) if mutates(method) => {
-                Err(CuaError::OutcomeUnknown(format!("{method} timed out")))
-            }
-            Err(_) => Err(CuaError::Request {
-                kind: "timeout".into(),
-                message: format!("{method} timed out"),
-            }),
-        }
+        .await
     }
 
     /// Protocol requests never retry a dispatched operation.

@@ -203,6 +203,7 @@ pub fn derive_mcp_risk(annotations: Option<&McpToolAnnotations>) -> ToolRiskMeta
         read_only,
         mutating,
         elevated,
+        host_consent_surface: false,
     }
 }
 

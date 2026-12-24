@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 
 mod adapter;
+mod desktop;
 mod lifecycle;
 mod policy_runs;
 use crate::registry::Registry;
@@ -31,10 +32,15 @@ use crate::ws_routes::{HostWsRouteRegistry, ScopedWsPort};
 use crate::{EffectStack, EffectState, ScopePath};
 
 pub use crate::host_ports::{
-    HostModelBinding, HostModelMetadata, HostSandboxProviderBinding, HostSandboxProviderMetadata,
-    InMemoryScopedStorage, SandboxAvailability, SandboxExecRequest, SandboxExecResult,
-    SandboxFsEntry, SandboxFsOp, SandboxFsRequest, SandboxFsResult, ScopedSandboxPort,
-    ScopedSecretPort, ScopedStoragePort,
+    DesktopAudioFrame, DesktopAudioOpenRequest, DesktopAudioRequest, DesktopAudioResponse,
+    DesktopAudioStream, DesktopBrowserRequest, DesktopBrowserResponse, DesktopConsentProposal,
+    DesktopConsentVerdict, DesktopHotkeyBinding, DesktopInputRequest, DesktopInputResponse,
+    DesktopInspectRequest, DesktopInspectResponse, DesktopLeaseScope, DesktopMouseButton,
+    DesktopSurfaceRequest, DesktopSurfaceResponse, HostModelBinding, HostModelMetadata,
+    HostRealtimeModelBinding, HostRealtimeModelMetadata, HostSandboxProviderBinding,
+    HostSandboxProviderMetadata, InMemoryScopedStorage, SandboxAvailability, SandboxExecRequest,
+    SandboxExecResult, SandboxFsEntry, SandboxFsOp, SandboxFsRequest, SandboxFsResult,
+    ScopedDesktopPort, ScopedSandboxPort, ScopedSecretPort, ScopedStoragePort,
 };
 pub use crate::scoped_api::ScopedHostApi;
 
@@ -63,12 +69,15 @@ pub struct HostKernel {
     permissions: PermissionGrantTable,
     active_manifests: Arc<Registry<BTreeMap<String, ActiveManifestEntry>>>,
     next_manifest_id: Arc<AtomicU64>,
+    next_generation: Arc<AtomicU64>,
     secrets: Arc<RwLock<Option<Arc<dyn ScopedSecretPort>>>>,
     storage: Arc<RwLock<Arc<dyn ScopedStoragePort>>>,
     pub(crate) session_artifacts: Arc<std::sync::OnceLock<Arc<dyn crate::SessionArtifactPort>>>,
     pub(crate) journal: crate::journal::JournalPorts,
     sandbox: Arc<RwLock<Option<Arc<dyn ScopedSandboxPort>>>>,
+    desktop: Arc<RwLock<Option<Arc<dyn ScopedDesktopPort>>>>,
     active_model: Arc<Registry<Option<HostModelBinding>>>,
+    active_realtime_model: Arc<Registry<Option<HostRealtimeModelBinding>>>,
     active_sandbox_provider: Arc<Registry<Option<HostSandboxProviderBinding>>>,
     pub(crate) settings_default_overlays: Arc<RwLock<BTreeMap<String, Value>>>,
     pub(crate) host_capabilities: Arc<RwLock<BTreeSet<String>>>,
@@ -113,12 +122,15 @@ impl HostKernel {
             permissions,
             active_manifests: Default::default(),
             next_manifest_id: Default::default(),
+            next_generation: Default::default(),
             secrets: Arc::new(RwLock::new(None)),
             storage: Arc::new(RwLock::new(Arc::new(InMemoryScopedStorage::new()))),
             session_artifacts: Default::default(),
             journal: Default::default(),
             sandbox: Arc::new(RwLock::new(None)),
+            desktop: Arc::new(RwLock::new(None)),
             active_model,
+            active_realtime_model: Default::default(),
             active_sandbox_provider: Default::default(),
             settings_default_overlays: Arc::new(RwLock::new(BTreeMap::new())),
             host_capabilities: Arc::new(RwLock::new(BTreeSet::from([

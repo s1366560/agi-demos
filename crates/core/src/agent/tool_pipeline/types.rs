@@ -34,6 +34,8 @@ pub struct ToolRiskMetadata {
     pub read_only: bool,
     pub mutating: bool,
     pub elevated: bool,
+    #[serde(default)]
+    pub host_consent_surface: bool,
 }
 
 impl Default for ToolRiskMetadata {
@@ -48,6 +50,7 @@ impl ToolRiskMetadata {
             read_only: false,
             mutating: true,
             elevated: true,
+            host_consent_surface: false,
         }
     }
 
@@ -56,6 +59,7 @@ impl ToolRiskMetadata {
             read_only: true,
             mutating: false,
             elevated: false,
+            host_consent_surface: false,
         }
     }
 
@@ -64,6 +68,7 @@ impl ToolRiskMetadata {
             read_only: false,
             mutating: true,
             elevated: false,
+            host_consent_surface: false,
         }
     }
 
@@ -72,6 +77,7 @@ impl ToolRiskMetadata {
             read_only: false,
             mutating: true,
             elevated: true,
+            host_consent_surface: false,
         }
     }
 
@@ -81,6 +87,7 @@ impl ToolRiskMetadata {
             read_only: false,
             mutating: false,
             elevated: false,
+            host_consent_surface: false,
         }
     }
 }

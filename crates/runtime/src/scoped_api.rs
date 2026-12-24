@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+mod desktop;
 mod events;
 pub mod guest;
 mod sandbox;
@@ -35,6 +36,9 @@ pub struct ScopedHostApi {
     pub(crate) package_id: String,
     pub(crate) resource_id: String,
     pub(crate) plugin_id: String,
+    pub(crate) generation: u64,
+    pub(crate) desktop_lease_cleanup_armed: Arc<std::sync::Mutex<bool>>,
+    pub(crate) next_desktop_lease_seq: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) manifest: PluginManifestV2,
     pub(crate) effects: EffectStack,
     pub(crate) config_cell: Arc<Volatile<Value>>,
@@ -137,6 +141,16 @@ impl ScopedHostApi {
         capability: &str,
         principal: Option<&PrincipalContext>,
     ) -> RuntimeResult<()> {
+        self.check_scope_with_candidate(tenant_id, capability, principal, false)
+    }
+
+    pub(super) fn check_scope_with_candidate(
+        &self,
+        tenant_id: &str,
+        capability: &str,
+        principal: Option<&PrincipalContext>,
+        allow_candidate_probe: bool,
+    ) -> RuntimeResult<()> {
         let retained = || {
             // User grants and plugin grants are separate namespaces. Verify
             // the old declaration here as well as the live role below, so
@@ -166,6 +180,7 @@ impl ScopedHostApi {
         {
             "plugin instance is no longer active"
         } else if self.private_candidate()
+            && !allow_candidate_probe
             && !self.preparation_read(capability)
             && ![
                 "event:handle:",
@@ -626,6 +641,25 @@ impl ScopedHostApi {
             ))
         })?;
         Ok(Some((binding.metadata, handle)))
+    }
+
+    /// Read non-secret metadata for the currently bound active LLM model without
+    /// exposing the model handle (verifies active instance and live owner `llm:bind`).
+    pub fn active_model_metadata(&self) -> Option<HostModelMetadata> {
+        if self.effects.state() != EffectState::Active {
+            return None;
+        }
+        let binding = self.kernel.active_model_binding()?;
+        let tenant = self
+            .kernel
+            .events()
+            .execution_tenant()
+            .unwrap_or_else(|| self.mount_tenant().to_string());
+        self.kernel
+            .permissions()
+            .check_plugin_capability(&binding.metadata.owner_plugin, &tenant, "llm:bind")
+            .ok()?;
+        Some(binding.metadata)
     }
 
     // ---- Host Security & Sandbox Primitives ----

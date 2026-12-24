@@ -110,6 +110,8 @@ export function PluginInstallReview({
 
   const addedPerms = report.added_permissions ?? [];
   const removedPerms = report.removed_permissions ?? [];
+  const requiredPerms = report.permissions_required ?? [];
+  const optionalPerms = report.permissions_optional ?? [];
 
   async function submit() {
     if (blocked) return;
@@ -156,6 +158,64 @@ export function PluginInstallReview({
       data-testid={incompatible ? 'compat-risk-confirm' : undefined}
     >
       <PluginPublisher report={report} />
+      {!report.entries_valid && (
+        <div role="alert" data-testid="plugin-entry-invalid-alert">
+          {t('plugin.entryInvalid')}
+        </div>
+      )}
+      {!report.installed && (
+        <div
+          style={{ display: 'grid', gap: 6, fontSize: 12 }}
+          data-testid="install-permissions-summary"
+        >
+          {requiredPerms.length === 0 && optionalPerms.length === 0 ? (
+            <span style={{ color: 'var(--text-muted)' }}>{t('plugin.install.noPermissions')}</span>
+          ) : (
+            <>
+              {requiredPerms.length > 0 && (
+                <div style={{ display: 'grid', gap: 4 }}>
+                  <strong>{t('plugin.install.requiredPermissions', { count: requiredPerms.length })}</strong>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                      maxHeight: 160,
+                      overflowY: 'auto',
+                    }}
+                  >
+                    {requiredPerms.map((p) => (
+                      <code
+                        key={`req-${p}`}
+                        className="pill mono"
+                        style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                      >
+                        {p}
+                      </code>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {optionalPerms.length > 0 && (
+                <div style={{ display: 'grid', gap: 4 }}>
+                  <strong>{t('plugin.install.optionalPermissions', { count: optionalPerms.length })}</strong>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {optionalPerms.map((p) => (
+                      <code
+                        key={`opt-${p}`}
+                        className="pill mono"
+                        style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                      >
+                        {p}
+                      </code>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
       {optional && <NotificationGrant checked={allow} disabled={busy}
         onChange={value => setChoice({ key:grantKey, allow:value })} />}
       {report.installed && report.installed_version && (

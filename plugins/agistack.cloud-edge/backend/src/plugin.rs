@@ -244,6 +244,8 @@ impl ZeroPrivilegePlugin for CloudEdgePlugin {
                             return Err(RuntimeError::Other("invalid operation id".into()));
                         }
                         if env.payload["query_only"] == true
+                            || env.payload["has_overrides"] == true
+                            || env.payload["has_inline_attachments"] == true
                             || env.payload["attachment_ids"]
                                 .as_array()
                                 .is_some_and(|ids| !ids.is_empty())

@@ -448,11 +448,15 @@ impl AgentRuntimePlugin {
                         match super::execution_router::bail_dispatch(
                             &scoped,
                             &req.principal,
-                            &sid,
-                            &owner_tenant,
-                            &body.message,
-                            body.preset_id.as_deref(),
-                            &body.attachment_ids,
+                            super::execution_router::BailDispatchInput {
+                                session_id: &sid,
+                                tenant_id: &owner_tenant,
+                                message: &body.message,
+                                preset_id: body.preset_id.as_deref(),
+                                attachment_ids: &body.attachment_ids,
+                                has_overrides: false,
+                                has_inline_attachments: false,
+                            },
                         )
                         .await
                         {

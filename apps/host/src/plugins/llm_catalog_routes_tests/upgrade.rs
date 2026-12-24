@@ -14,6 +14,9 @@ struct BlockFirstWrite {
 #[async_trait::async_trait]
 impl ScopedStoragePort for BlockFirstWrite {
     async fn get_value(&self, _: &str, _: &str, key: &str) -> RuntimeResult<Option<Value>> {
+        if key == "realtime_binding" {
+            return Ok(None);
+        }
         assert_eq!(key, "active_binding");
         Ok(self.value.lock().unwrap().clone())
     }

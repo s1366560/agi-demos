@@ -388,3 +388,55 @@ async fn permission_preset_enforces_dynamic_risk_for_third_party_and_annotated_m
     assert!(ww_deploy.is_error);
     assert_eq!(ww_deploy.error.unwrap().code, "APPROVAL_REQUIRED");
 }
+
+#[tokio::test]
+async fn permission_preset_policy_delegates_under_workspace_write_but_denies_read_only() {
+    let preset = Arc::new(Volatile::new(PermissionPreset::WorkspaceWrite));
+    let ledger = ApprovalLedger::new();
+    let policy = PermissionPresetPolicy::new(Arc::clone(&preset), ledger.clone());
+
+    let delegated_risk = ToolRiskMetadata {
+        read_only: false,
+        mutating: true,
+        elevated: true,
+        host_consent_surface: true,
+    };
+    let view = ToolExecutionView {
+        session_id: "s-consent".into(),
+        call_id: "c-consent-1".into(),
+        root_call_id: "c-consent-1".into(),
+        parent_token: None,
+        token: agistack_core::ToolExecutionToken(1),
+        name: "desktop".into(),
+        risk: delegated_risk,
+        arguments: Arc::new(json!({ "action": "click" })),
+        cancel: None,
+    };
+
+    // WorkspaceWrite delegates consent to host-verified surface (Allow, zero PendingApproval staged).
+    assert_eq!(policy.evaluate(&view).await, PreToolDecision::Allow);
+    assert!(
+        ledger.list_pending("s-consent").is_empty(),
+        "host_consent_surface delegation must not stage a duplicate chat PendingApproval"
+    );
+
+    // ReadOnly MUST still deny fail-closed even when host_consent_surface is true.
+    preset.set(PermissionPreset::ReadOnly);
+    match policy.evaluate(&view).await {
+        PreToolDecision::Deny { code, .. } => assert_eq!(code, "PERMISSION_READ_ONLY"),
+        other => panic!("expected PERMISSION_READ_ONLY denial, got {other:?}"),
+    }
+
+    // Without host_consent_surface, WorkspaceWrite MUST still ask and stage PendingApproval.
+    preset.set(PermissionPreset::WorkspaceWrite);
+    let normal_view = ToolExecutionView {
+        call_id: "c-normal-1".into(),
+        risk: ToolRiskMetadata::elevated(),
+        ..view
+    };
+    assert!(matches!(
+        policy.evaluate(&normal_view).await,
+        PreToolDecision::Ask { .. }
+    ));
+    assert_eq!(ledger.list_pending("s-consent").len(), 1);
+}

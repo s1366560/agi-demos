@@ -25,6 +25,7 @@ agistack-observability-contracts = { path = "../../plugins/agistack.observabilit
 agistack-runtime = { path = "../runtime" }
 agistack-schedule = { path = "../schedule" }
 async-trait.workspace = true
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 futures.workspace = true
 serde.workspace = true

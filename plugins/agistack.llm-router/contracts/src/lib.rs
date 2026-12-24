@@ -9,6 +9,12 @@ use ts_rs::TS;
 mod model_handle;
 #[cfg(feature = "in-host")]
 pub use model_handle::BoundModelHandle;
+#[cfg(all(feature = "in-host", not(target_arch = "wasm32")))]
+pub use model_handle::BoundRealtimeBrokerHandle;
+
+/// Event bus topic published whenever the optional Realtime multimodal model
+/// slot is configured, rebound, or cleared.
+pub const TOPIC_LLM_REALTIME_REBOUND: &str = "llm.realtime.rebound";
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../src/generated/")]
@@ -231,4 +237,69 @@ pub struct TestLlmResponse {
     pub latency_ms: u64,
     pub message: String,
     pub available_models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../src/generated/")]
+pub struct RealtimeProviderStatusDto {
+    /// Canonical provider ID (`"google"` or `"openai"`).
+    pub id: String,
+    /// Human-readable realtime provider display name.
+    pub name: String,
+    /// Recommended default realtime model ID for this provider.
+    pub default_model: String,
+    /// Canonical default WebSocket endpoint (`wss://...`).
+    pub default_base_url: String,
+    /// Whether a provider API key is currently stored in the encrypted vault.
+    pub key_available: bool,
+    /// `"vault" | "none"` (never contains the secret itself).
+    pub key_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../src/generated/")]
+pub struct RealtimeModelStatusDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub can_configure: Option<bool>,
+    /// Whether an optional Realtime model configuration is persisted in KV.
+    pub configured: bool,
+    /// Whether a live `BoundRealtimeBrokerHandle` is currently bound in `HostKernel`.
+    pub bound: bool,
+    /// Canonical provider ID (`"google"` or `"openai"`) when configured.
+    pub provider: Option<String>,
+    /// Active or persisted realtime model ID when configured.
+    pub model: Option<String>,
+    /// Optional custom `wss://` base URL override (never contains credentials).
+    pub base_url: Option<String>,
+    /// Effective WebSocket endpoint (custom override or provider default) when configured.
+    pub effective_base_url: Option<String>,
+    /// Whether a saved vault API key is available for the configured provider.
+    pub key_available: bool,
+    /// `"vault" | "none"` (never contains the secret itself).
+    pub key_source: String,
+    /// Optional sanitized status message (for example when a saved vault key is missing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub status_message: Option<String>,
+    /// Supported realtime multimodal providers and their current vault key availability.
+    pub providers: Vec<RealtimeProviderStatusDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../src/generated/")]
+pub struct ConfigureRealtimeModelRequest {
+    /// Realtime provider ID (`"gemini"`, `"google"`, or `"openai"`).
+    /// Omit or set `clear: true` to unbind and clear the optional Realtime slot.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Optional model override (defaults to the provider's recommended realtime model).
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Optional custom `wss://` endpoint override (validated against `NetGuardPolicy`).
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// Explicitly clear and unbind the optional Realtime model slot.
+    #[serde(default)]
+    pub clear: bool,
 }

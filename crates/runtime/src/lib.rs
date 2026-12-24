@@ -51,11 +51,16 @@ pub use host_capabilities::{
     HostCapabilitiesSnapshot, ServiceContractSpec, ServiceContractSummary,
 };
 pub use host_ports::{
-    HostModelBinding, HostModelMetadata, HostSandboxProviderBinding, HostSandboxProviderMetadata,
-    InMemoryScopedStorage, JsExecOutcome, JsExecQuota, JsExecRequest, JsToolCallOutcome,
-    JsToolInvoker, SandboxAvailability, SandboxExecRequest, SandboxExecResult, SandboxFsEntry,
-    SandboxFsOp, SandboxFsRequest, SandboxFsResult, ScopedSandboxPort, ScopedSecretPort,
-    ScopedStoragePort, WasmJsExecutorPort,
+    DesktopAudioFrame, DesktopAudioOpenRequest, DesktopAudioRequest, DesktopAudioResponse,
+    DesktopAudioStream, DesktopBrowserRequest, DesktopBrowserResponse, DesktopConsentProposal,
+    DesktopConsentVerdict, DesktopHotkeyBinding, DesktopInputRequest, DesktopInputResponse,
+    DesktopInspectRequest, DesktopInspectResponse, DesktopLeaseScope, DesktopMouseButton,
+    DesktopSurfaceRequest, DesktopSurfaceResponse, HostModelBinding, HostModelMetadata,
+    HostRealtimeModelBinding, HostRealtimeModelMetadata, HostSandboxProviderBinding,
+    HostSandboxProviderMetadata, InMemoryScopedStorage, JsExecOutcome, JsExecQuota, JsExecRequest,
+    JsToolCallOutcome, JsToolInvoker, SandboxAvailability, SandboxExecRequest, SandboxExecResult,
+    SandboxFsEntry, SandboxFsOp, SandboxFsRequest, SandboxFsResult, ScopedDesktopPort,
+    ScopedSandboxPort, ScopedSecretPort, ScopedStoragePort, WasmJsExecutorPort,
 };
 pub use journal::{ScopedIdentityPort, ScopedJournalPort};
 pub use manifest::{

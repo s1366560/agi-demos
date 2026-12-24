@@ -22,6 +22,7 @@ use crate::plugin::llm_secrets::{
     resolve_provider_config_for_probe_via_host, HostModelBuildContext,
 };
 use crate::plugin::ordered_catalog_provider_ids;
+use crate::plugin::realtime::register_realtime_routes;
 
 pub(crate) fn require_cloud_superadmin(
     is_cloud: bool,
@@ -554,6 +555,7 @@ pub fn register_llm_routes(
         )?;
     }
 
-    register_llm_config_routes(host, deps, is_cloud)?;
+    register_llm_config_routes(host, deps.clone(), is_cloud)?;
+    register_realtime_routes(host, deps, is_cloud)?;
     Ok(())
 }

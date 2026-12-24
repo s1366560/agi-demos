@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import type { CommandAction } from '@/components/CommandPalette';
+import { isSurfaceView } from '@/host/StandaloneView';
 import { canOpen, categoryOf } from '@/host/settings/catalog';
 import { useI18n } from '@/i18n/localeRuntime';
 import type { PluginUiSdk } from '@/host/PluginUiSdk';
@@ -59,6 +60,7 @@ export function usePaletteActions({
     }
 
     for (const view of assembly.views) {
+      if (isSurfaceView(view)) continue;
       items.push({
         id: `view:${view.full_view_id}`,
         group: t('palette.group.views'),

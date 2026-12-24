@@ -146,7 +146,8 @@ export function frameComponent(descriptor: Descriptor, incompatible?:()=>void): 
       data-channel={kind} data-plugin-frame={sdk.pluginId} data-lease={sdk.execution?.id} data-version={descriptor.version}
       data-slot={slot} data-plan-role={role} style={{
         border:0, pointerEvents:decorative?'none':undefined, display:'block', flex:inline || fit?'none':'1 1 auto',
-        minHeight:slot === 'workspace.resources' ? 320 : 0, minWidth:0, width:inline && !selector?width:'100%', height:inline?inlineHeight:fit?height:'100%', maxWidth:'100%',
+        minHeight:slot === 'workspace.resources' ? 320 : surface === 'settings' && !inline && !fit ? 420 : 0,
+        minWidth:0, width:inline && !selector?width:'100%', height:inline?inlineHeight:fit?height:'100%', maxWidth:'100%',
         ...(selector ? {position:'absolute',bottom:0,left:0,width:'min(320px,100vw - 12px)',height:360,maxWidth:'none'} as const : {}),
       }} />;
     return selector ? <span style={{position:'relative',overflow:'clip',display:'inline-flex',flex:'0 1 auto',minWidth:42,

@@ -23,6 +23,9 @@ use super::auth::{
 use super::{events, parse_approval_decision, AgentRuntimePlugin};
 
 mod authorize;
+mod overrides;
+#[cfg(test)]
+mod overrides_tests;
 
 // Return the existing child reference before the default five-second guest
 // deadline. This budget only limits waiting for a reply, never child runtime.
@@ -123,7 +126,7 @@ impl AgentRuntimePlugin {
                             .and_then(Value::as_str)
                             .unwrap_or("");
                         let preset = env.payload.get("preset_id").and_then(Value::as_str);
-                        let attachments: Vec<String> = env
+                        let mut attachments: Vec<String> = env
                             .payload
                             .get("attachment_ids")
                             .and_then(Value::as_array)
@@ -134,6 +137,7 @@ impl AgentRuntimePlugin {
                                     .collect()
                             })
                             .unwrap_or_default();
+                        let parsed = overrides::parse_send_overrides(&env.payload)?;
                         scoped.require_capability(&owner_tenant, "llm:use")?;
                         if !env
                             .payload
@@ -144,11 +148,15 @@ impl AgentRuntimePlugin {
                             if let Some(mut delegated) = super::execution_router::bail_dispatch(
                                 &scoped,
                                 &env.to_principal(),
-                                sid,
-                                &owner_tenant,
-                                msg,
-                                preset,
-                                &attachments,
+                                super::execution_router::BailDispatchInput {
+                                    session_id: sid,
+                                    tenant_id: &owner_tenant,
+                                    message: msg,
+                                    preset_id: preset,
+                                    attachment_ids: &attachments,
+                                    has_overrides: !parsed.overrides.is_empty(),
+                                    has_inline_attachments: !parsed.inline_attachments.is_empty(),
+                                },
                             )
                             .await?
                             {
@@ -171,14 +179,26 @@ impl AgentRuntimePlugin {
                         let fence =
                             super::live_input::run_fence(&rt, &env, sid, &authorized).await?;
                         scoped.require_capability(&owner_tenant, "llm:use")?;
+                        overrides::ingest_inline_attachments(
+                            &rt,
+                            sid,
+                            &owner_tenant,
+                            events::private_caller(&env),
+                            &parsed.inline_attachments,
+                            &mut attachments,
+                        )
+                        .await?;
                         let res = rt
-                            .send_operation_for_tenant(
+                            .send_operation_for_tenant_with_overrides(
                                 sid,
                                 &owner_tenant,
                                 msg,
-                                preset,
-                                &attachments,
-                                fence,
+                                agistack_harness::SendOperationOptions {
+                                    preset_id: preset,
+                                    attachment_ids: &attachments,
+                                    operation: fence,
+                                    overrides: parsed.overrides,
+                                },
                             )
                             .await
                             .map_err(|e| map_tenant_write_runtime_error(&e))?;

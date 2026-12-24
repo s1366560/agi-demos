@@ -12,6 +12,10 @@ export function isStandalone(view: UiAssemblyViewDto): boolean {
   return view.view.nav_group === 'standalone' && view.view.renderer === 'client_module';
 }
 
+export function isSurfaceView(view: UiAssemblyViewDto): boolean {
+  return view.view.nav_group === 'surface' && view.view.renderer === 'client_module';
+}
+
 // The mounted canvas may have window-level file handlers. Only the active view receives drops.
 function isolateDrag(event: DragEvent<HTMLDialogElement>): void {
   event.stopPropagation();

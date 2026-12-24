@@ -51,6 +51,8 @@ export function redactSecrets(input: string, extraSecrets: readonly string[] = [
 
   out = out
     .replace(/\b(AGISTACK_IPC_SECRET\s*=\s*)[^\s"'`]+/gi, '$1[REDACTED]')
+    .replace(/\b(AGISTACK_DESKTOP_SURFACE_TOKEN\s*=\s*)[^\s"'`]+/gi, '$1[REDACTED]')
+    .replace(/\b(AGISTACK_DESKTOP_BRIDGE_TOKEN\s*=\s*)[^\s"'`]+/gi, '$1[REDACTED]')
     .replace(/\b(SECRET_KEY\s*=\s*)[^\s"'`]+/gi, '$1[REDACTED]')
     .replace(/(X-AgiStack-IPC-Secret\s*:\s*)[^\r\n\s]+/gi, '$1[REDACTED]')
     .replace(/(X-API-Key\s*:\s*)[^\r\n\s]+/gi, '$1[REDACTED]')

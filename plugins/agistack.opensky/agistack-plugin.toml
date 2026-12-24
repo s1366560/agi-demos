@@ -1,0 +1,484 @@
+schema_version = "2.1"
+id = "agistack.opensky"
+name = "Opensky Desktop Assistant"
+version = "0.1.0"
+description = "Zero-privilege desktop assistant with floating surface bar, strict protocol directives, audited agent risk review, isolated browser control, and replayable workflows."
+category = "automation"
+keywords = ["opensky", "desktop", "assistant", "voice", "workflows", "automation"]
+listed_by_default = true
+provides = [
+    "capability:desktop-assistant",
+    "tool:desktop",
+]
+projections = []
+
+[compatibility]
+host_api = "^0.2.0"
+platforms = ["desktop"]
+
+[runtime]
+kind = "wasm_module"
+parallel = true
+entry = "backend/plugin.wasm"
+tools = []
+allowed_host_tools = []
+mcp_servers = []
+
+[runtime.limits]
+
+[[dependencies]]
+target = "capability:llm"
+optional = true
+
+[[dependencies]]
+target = "capability:agent-runtime"
+optional = true
+
+[[dependencies]]
+target = "capability:skills"
+optional = true
+
+[permissions]
+required = [
+    "event:request:host.service.opensky",
+    "desktop:surface",
+    "desktop:consent",
+    "desktop:input",
+    "desktop:inspect",
+    "desktop:browser_isolated",
+    "desktop:audio",
+    "storage:kv:self",
+    "storage:journal:self",
+    "event:intercept:tools.catalog",
+    "event:handle:tools.invoke.desktop",
+    "event:subscribe:llm.model.rebound",
+    "event:subscribe:llm.realtime.rebound",
+    "event:subscribe:agent.session.deleted",
+    "event:subscribe:host.plugin.activated",
+    "event:subscribe:desktop.surface.hotkey",
+    "event:subscribe:desktop.surface.tray_ask",
+    "event:subscribe:desktop.epoch.bumped",
+    "route:register:/status",
+    "route:register:/command",
+    "route:register:/stop",
+    "route:register:/voice",
+    "route:register:/stream",
+    "route:register:/diagnostics",
+    "route:register:/workflows",
+    "route:register:/workflows/{id}",
+    "route:register:/workflows/{id}/run",
+    "route:register:/learning/start",
+    "route:register:/learning/review",
+    "route:register:/learning/save",
+    "route:register:/learning/cancel",
+    "route:register:/displays",
+    "route:register:/window-lock",
+    "route:register:/recordings",
+    "route:register:/permissions",
+    "route:register:/permissions/open-settings",
+    "ui:client_module",
+    "ui:view",
+    "ui:slot:rightbar.tab.body",
+    "ui:slot:header.actions",
+]
+optional = [
+    "llm:use",
+    "llm:realtime",
+    "event:request:agent.command.send_message",
+    "event:request:agent.command.cancel",
+    "event:request:skills.register_runtime",
+    "event:request:skills.unregister_runtime",
+]
+
+[[permissions.declares]]
+id = "agistack.opensky:use"
+description = "Run Opensky desktop commands, view live status, and replay saved workflows"
+default_roles = ["owner", "admin", "member"]
+
+[[permissions.declares]]
+id = "agistack.opensky:manage"
+description = "Manage Opensky workflows, display selection, learning sessions, and desktop permissions"
+default_roles = ["owner", "admin"]
+
+[events]
+publishes = []
+
+[[events.subscribes]]
+topic = "llm.model.rebound"
+description = "Refresh active vision/text model binding when the host LLM router rebinds"
+
+[[events.subscribes]]
+topic = "llm.realtime.rebound"
+description = "Refresh active realtime voice model binding when the host realtime router rebinds"
+
+[[events.subscribes]]
+topic = "agent.session.deleted"
+description = "Release desktop leases and session state owned by a deleted agent session"
+
+[[events.subscribes]]
+topic = "host.plugin.activated"
+description = "Register the Opensky desktop runtime skill when skills-rules activates"
+
+[[events.subscribes]]
+topic = "desktop.surface.hotkey"
+description = "Respond to global invoke hotkey presses for this plugin generation"
+
+[[events.subscribes]]
+topic = "desktop.surface.tray_ask"
+description = "Open and focus the floating command bar when the user selects Ask from the system tray"
+
+[[events.subscribes]]
+topic = "desktop.epoch.bumped"
+description = "Run emergency stop cleanup when Escape or Tray Stop bumps the desktop epoch"
+
+[[events.handles]]
+topic = "tools.invoke.desktop"
+description = "Execute a validated closed-set batch of desktop actions behind risk review and consent"
+
+[[events.intercepts]]
+topic = "tools.catalog"
+priority = 27
+description = "Advertise the Opensky desktop tool with host consent delegation"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/status"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Inspect Opensky runtime state, bindings, window lock, and active mode"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/command"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Submit a local or model-assisted Opensky command"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/stop"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Immediately halt active Opensky execution, voice, and held inputs"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/voice"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Inspect live voice session state and Realtime multimodal model availability"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/voice"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Start, stop, or barge-in interrupt a live multimodal voice session"
+
+[[routes]]
+response_mode = "sse_stream"
+method = "GET"
+path = "/stream"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Subscribe to live Opensky status, transcript, consent, badge, and action SSE events"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/diagnostics"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Run non-destructive desktop capability and health diagnostics"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/workflows"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "List saved Opensky desktop workflows"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/workflows"
+auth = "required"
+permission = "agistack.opensky:manage"
+description = "Create and validate a new Opensky desktop workflow"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/workflows/{id}"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Fetch a single saved Opensky workflow by ID"
+
+[[routes]]
+response_mode = "unary"
+method = "PUT"
+path = "/workflows/{id}"
+auth = "required"
+permission = "agistack.opensky:manage"
+description = "Update a saved Opensky workflow"
+
+[[routes]]
+response_mode = "unary"
+method = "DELETE"
+path = "/workflows/{id}"
+auth = "required"
+permission = "agistack.opensky:manage"
+description = "Delete a saved Opensky workflow"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/workflows/{id}/run"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Bind variables and replay a saved Opensky workflow"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/learning/start"
+auth = "required"
+permission = "agistack.opensky:manage"
+description = "Start a new workflow learning session"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/learning/review"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Compile and review the recorded workflow draft"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/learning/save"
+auth = "required"
+permission = "agistack.opensky:manage"
+description = "Save a reviewed workflow learning draft"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/learning/cancel"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Discard the active workflow learning draft"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/displays"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "List connected displays and active display selection"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/displays"
+auth = "required"
+permission = "agistack.opensky:manage"
+description = "Select the target display for Opensky desktop actions"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/window-lock"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Inspect current single-window lock status"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/window-lock"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Lock Opensky to the focused window or release the lock"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/recordings"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "List recent short desktop screen recordings"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/recordings"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Start or stop a short screen recording (1-15 seconds)"
+
+[[routes]]
+response_mode = "unary"
+method = "GET"
+path = "/permissions"
+auth = "required"
+permission = "agistack.opensky:use"
+description = "Inspect OS screen capture, accessibility, and microphone permissions"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/permissions"
+auth = "required"
+permission = "agistack.opensky:manage"
+description = "Request an OS desktop permission through the host driver"
+
+[[routes]]
+response_mode = "unary"
+method = "POST"
+path = "/permissions/open-settings"
+auth = "required"
+permission = "agistack.opensky:manage"
+description = "Open OS privacy settings for the specified desktop permission"
+
+[settings]
+placement = "settings"
+scope = "tenant"
+category = "skills-mcp"
+secret_fields = []
+
+[settings.schema]
+type = "object"
+
+[settings.schema.properties.locale]
+title = "Assistant Language"
+type = "string"
+
+[settings.schema.properties.hotkey]
+title = "Floating Bar Global Hotkey"
+type = "string"
+
+[settings.schema.properties.window_only]
+title = "Restrict Actions to Locked Window Only"
+type = "boolean"
+
+[settings.schema.properties.voice_enabled]
+title = "Enable Realtime Voice Input"
+type = "boolean"
+
+[settings.schema.properties.show_overlay_marks]
+title = "Show Click and Badge Overlays"
+type = "boolean"
+
+[settings.schema.properties.max_recording_seconds]
+title = "Maximum Screen Recording Length (Seconds)"
+type = "integer"
+
+[settings.schema.properties.require_hand_for_risky]
+title = "Require Physical Approval for Risky Actions"
+type = "boolean"
+
+[settings.schema.properties.sensitivity]
+title = "Human Takeover & Risk Sensitivity"
+type = "string"
+enum = ["low", "normal", "high", "relaxed", "standard", "strict"]
+
+[settings.schema.properties.review_mode]
+title = "Approval Review Mode"
+type = "string"
+enum = ["matters", "every", "never"]
+
+[settings.schema.properties.share_controls]
+title = "Share Sanitized Accessibility Controls with Model"
+type = "boolean"
+
+[settings.schema.properties.selected_display_id]
+title = "Selected Target Display ID"
+type = ["string", "null"]
+
+[settings.defaults]
+locale = "auto"
+hotkey = "CommandOrControl+Shift+Space"
+window_only = false
+voice_enabled = false
+show_overlay_marks = true
+max_recording_seconds = 15
+require_hand_for_risky = true
+sensitivity = "normal"
+review_mode = "matters"
+share_controls = false
+
+[settings.ui_schema]
+search_keywords = "opensky desktop assistant voice workflows 桌面助手 快捷操作"
+
+[ui]
+isolation = "sandbox"
+commands = []
+external_imports = []
+
+[[ui.views]]
+id = "opensky-bar"
+title = "Opensky Bar"
+description = "Floating desktop command bar surface"
+icon = "sparkles"
+nav_group = "surface"
+order = 10
+chrome = "fullscreen"
+renderer = "client_module"
+entry = "ui/client.mjs"
+
+[[ui.views]]
+id = "opensky-workbench"
+title = "Opensky"
+description = "Manage Opensky workflows, displays, diagnostics, recordings, and desktop permissions"
+icon = "sparkles"
+nav_group = "environment"
+order = 69
+chrome = "standard"
+renderer = "client_module"
+entry = "ui/client.mjs"
+
+[[ui.slots]]
+slot = "rightbar.tab.body"
+id = "opensky-live"
+title = "Opensky Live"
+description = "Live desktop assistant timeline, numbered badges, and instant Stop control"
+order = 56
+renderer = "client_module"
+scope = "session_maybe"
+entry = "ui/client.mjs"
+export_name = "OpenskyLiveTab"
+tab = { icon = "sparkles", multiple = false, keep_mounted = true, locations = ["right", "float"], default_location = "right" }
+
+[[ui.slots]]
+slot = "header.actions"
+id = "opensky-bar-toggle"
+title = "Opensky"
+description = "Open Opensky desktop assistant workbench or floating bar"
+order = 18
+renderer = "client_module"
+scope = "root"
+entry = "ui/client.mjs"
+export_name = "OpenskyHeaderAction"
+action_view = "agistack.opensky:opensky-workbench"
+
+[ui.settings_view]
+id = "opensky-settings"
+title = "Opensky Settings"
+description = "Configure Opensky hotkey, language, voice, display, and safety preferences"
+icon = "sparkles"
+nav_group = "settings"
+order = 69
+chrome = "standard"
+renderer = "client_module"
+entry = "ui/client.mjs"
+
+[assets]
+ui_dir = "ui"

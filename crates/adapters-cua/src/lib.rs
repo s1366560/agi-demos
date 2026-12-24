@@ -24,6 +24,7 @@ pub mod permission_store;
 pub mod provider_registry;
 pub mod session_state;
 
+pub use agistack_desktop_control::DesktopHardwareArbiter;
 pub use ax_tree::{CuaAxBounds, CuaAxCoordinateSpace, CuaAxNode, CuaAxSource, CuaAxTree};
 pub use catalog::*;
 pub use client::{CuaCallContext, CuaClient, CuaClientBuilder};

@@ -1,0 +1,44 @@
+{
+  "meta": {
+    "title": "Opensky Desktop Assistant",
+    "description": "Zero-privilege desktop assistant with floating surface bar, multilingual local commands, risk-classified consent, isolated browser control, and replayable workflows."
+  },
+  "settings": {
+    "locale": "Assistant Language",
+    "hotkey": "Floating Bar Global Hotkey",
+    "window_only": "Restrict Actions to Locked Window Only",
+    "voice_enabled": "Enable Realtime Voice Input",
+    "show_overlay_marks": "Show Click and Badge Overlays",
+    "max_recording_seconds": "Maximum Screen Recording Length (Seconds)",
+    "require_hand_for_risky": "Require Physical Approval for Risky Actions"
+  },
+  "ui": {
+    "title": "Opensky",
+    "subtitle": "Control your desktop with quick commands, numbered badges, isolated browser actions, and replayable workflows.",
+    "bar": {
+      "placeholder": "Type a desktop command...",
+      "listening": "Listening",
+      "working": "Working",
+      "done": "Done",
+      "stop": "Stop",
+      "windowLocked": "Locked to one window"
+    },
+    "consent": {
+      "allow": "Allow",
+      "cancel": "Cancel",
+      "handRequired": "Click Allow to continue. Voice cannot approve this action.",
+      "payTitle": "Pay for this?",
+      "deleteTitle": "Delete this?",
+      "runTitle": "Run this command?",
+      "sendTitle": "Send this?",
+      "moveTitle": "Move or rename this?"
+    },
+    "workbench": {
+      "workflows": "Workflows",
+      "displays": "Displays",
+      "diagnostics": "Diagnostics",
+      "recordings": "Recordings",
+      "permissions": "Permissions"
+    }
+  }
+}

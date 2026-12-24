@@ -11,6 +11,16 @@ use serde_json::Value;
 use crate::context::{RuntimeError, RuntimeResult};
 use crate::security::PrincipalContext;
 
+pub mod desktop;
+pub use desktop::{
+    DesktopAudioFrame, DesktopAudioOpenRequest, DesktopAudioRequest, DesktopAudioResponse,
+    DesktopAudioStream, DesktopBrowserRequest, DesktopBrowserResponse, DesktopConsentProposal,
+    DesktopConsentVerdict, DesktopHotkeyBinding, DesktopInputRequest, DesktopInputResponse,
+    DesktopInspectRequest, DesktopInspectResponse, DesktopLeaseScope, DesktopMouseButton,
+    DesktopSurfaceRequest, DesktopSurfaceResponse, HostRealtimeModelBinding,
+    HostRealtimeModelMetadata, ScopedDesktopPort,
+};
+
 /// Host-provided tenant-and-plugin-isolated encrypted secret store port.
 #[async_trait]
 pub trait ScopedSecretPort: Send + Sync {

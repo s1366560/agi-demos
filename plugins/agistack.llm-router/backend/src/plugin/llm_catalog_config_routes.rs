@@ -19,6 +19,7 @@ use crate::plugin::llm_secrets::{
     build_model_from_settings_via_host, provider_secret_slots, resolve_provider_api_key_via_host,
     EndpointKey, HostModelBuildContext, LLM_SECRET_TENANT,
 };
+use crate::plugin::realtime::{publish_realtime_rebound, sync_realtime_after_key_change};
 use crate::plugin::{
     binding::{active_binding, PreviousBinding},
     llm_catalog_dto::LlmRouteDeps,
@@ -217,6 +218,11 @@ pub fn register_llm_config_routes(
                             });
                         }
 
+                        let rt_event = if key_saved {
+                            sync_realtime_after_key_change(&d_c, &h, &canonical).await
+                        } else {
+                            None
+                        };
                         drop(writer);
                         if d_c.rebind_gen.load(Ordering::Acquire) == my_gen {
                             let _ = h
@@ -232,12 +238,20 @@ pub fn register_llm_config_routes(
                                 )
                                 .await;
                         }
+                        if let Some(ev) = rt_event {
+                            publish_realtime_rebound(&h, &req.principal, &ev).await;
+                        }
                     } else if let Some(key) = key {
                         if let Err(err) = target.save(&h, key).await {
                             return map_runtime_error(
                                 "failed to persist provider credentials",
                                 err,
                             );
+                        }
+                        let rt_event = sync_realtime_after_key_change(&d_c, &h, &canonical).await;
+                        drop(writer);
+                        if let Some(ev) = rt_event {
+                            publish_realtime_rebound(&h, &req.principal, &ev).await;
                         }
                     }
 
@@ -284,7 +298,7 @@ pub fn register_llm_config_routes(
                     let Some(raw_id) = req.param("provider_id") else {
                         return PluginHttpResponse::error(400, "missing provider_id path param");
                     };
-                    let _writer = d_c.write_gate.lock().await;
+                    let writer = d_c.write_gate.lock().await;
                     if !h.is_current() {
                         return PluginHttpResponse::error(409, "model configuration changed owner");
                     }
@@ -296,6 +310,11 @@ pub fn register_llm_config_routes(
                                 err,
                             );
                         }
+                    }
+                    let rt_event = sync_realtime_after_key_change(&d_c, &h, &canonical).await;
+                    drop(writer);
+                    if let Some(ev) = rt_event {
+                        publish_realtime_rebound(&h, &req.principal, &ev).await;
                     }
                     let catalog = d_c.registry.snapshot();
                     let key_source =

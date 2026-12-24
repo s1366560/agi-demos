@@ -75,3 +75,22 @@ it('falls back to a static registration only when the manifest does not declare 
     expect(load).toHaveBeenCalledTimes(1);
   } finally { unregister(); }
 });
+
+it('mounts sandboxed settings client modules in a stretchable host with usable iframe minHeight', async () => {
+  vi.spyOn(graph, 'loadClientEntry').mockResolvedValue({
+    moduleUrl,
+    config: {},
+    version: '0.1.0',
+    exports: undefined,
+    resources: { modules: { [moduleUrl]: 'export default () => null;' }, styles: [] },
+  });
+  render(editor({}));
+  const assembler = screen.getByTestId('unified-settings-assembler');
+  expect(assembler).toHaveClass('settings-assembler-host');
+  const iframe = await screen.findByTitle('config');
+  expect(iframe.tagName).toBe('IFRAME');
+  expect(iframe).toHaveAttribute('data-plugin-frame', id);
+  expect(iframe).toHaveStyle({ height: '100%', flex: '1 1 auto' });
+  const minHeight = Number.parseInt(iframe.style.minHeight, 10);
+  expect(Number.isFinite(minHeight) && minHeight >= 360).toBe(true);
+});

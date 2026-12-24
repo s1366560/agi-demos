@@ -1,0 +1,58 @@
+[package]
+name = "agistack-opensky-plugin"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.1"
+license = "MIT"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["in-host"]
+in-host = [
+    "agistack-llm-router-contracts/in-host",
+    "agistack-plugin-sdk/in-host",
+    "dep:agistack-agent-runtime-contracts",
+    "dep:agistack-core",
+    "dep:agistack-llm",
+    "dep:agistack-llm-router-contracts",
+    "dep:agistack-runtime",
+    "dep:agistack-skills-rules-contracts",
+    "dep:async-trait",
+    "dep:base64",
+    "dep:futures",
+    "dep:getrandom",
+    "dep:image",
+    "dep:sha2",
+    "dep:tokio",
+    "dep:uuid",
+]
+
+[dependencies]
+agistack-agent-runtime-contracts = { version = "0.2.0", path = "../../agistack.agent-runtime/contracts", optional = true }
+agistack-core = { version = "0.2.0", path = "../../../crates/core", optional = true }
+agistack-llm = { version = "0.2.0", path = "../../../crates/llm", optional = true }
+agistack-llm-router-contracts = { version = "0.2.0", path = "../../agistack.llm-router/contracts", optional = true }
+agistack-opensky-contracts = { version = "0.1.0", path = "../contracts" }
+agistack-plugin-sdk = { version = "0.2.0", path = "../../../crates/plugin-sdk" }
+agistack-runtime = { version = "0.2.0", path = "../../../crates/runtime", optional = true }
+agistack-skills-rules-contracts = { version = "0.2.0", path = "../../agistack.skills-rules/contracts", optional = true }
+async-trait = { version = "0.1", optional = true }
+base64 = { version = "0.22", optional = true }
+futures = { version = "0.3", optional = true }
+getrandom = { version = "0.2", optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.10", optional = true }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"], optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
+
+[dev-dependencies]
+jsonschema = { version = "0.33", default-features = false }
+toml = "0.9"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+agistack-desktop-control = { version = "0.2.0", path = "../../../crates/desktop-control" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }

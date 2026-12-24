@@ -22,7 +22,7 @@ help:
 	@echo "  Add LOCAL_MARKET=1 to make dev or make dev-desktop to use isolated development profiles"
 	@echo "  make plugin-seeds - Build signed default packages in isolated development profiles"
 	@echo "  make headless     - Run a quick headless smoke turn"
-	@echo "  make test         - Run all Rust tests (including ts-rs export) + Web tests"
+	@echo "  make test         - Run all Rust tests (including ts-rs export), Web, Desktop and QuickJS tests"
 	@echo "  make test-k8s     - Validate operator CRD parity, Helm chart, examples, and helm lint/template matrix"
 	@echo "  make test-desktop - Run Electron desktop shell and release script tests"
 	@echo "  make test-plugin-cli - Build, sign and install external projects with the CLI"
@@ -154,7 +154,7 @@ test-plugin-process-native: plugin-test-host
 test-plugin-packages: test-plugin-catalog test-plugin-tools test-plugin-sessions test-plugin-automation
 
 test-plugin-catalog: plugin-test-host
-	node --test --test-concurrency=2 tests/e2e/plugin_market.mjs tests/e2e/plugin_local_market.mjs tests/e2e/plugin_first_boot.mjs tests/e2e/plugin_profiles.mjs
+	node --test --test-concurrency=2 tests/e2e/plugin_market.mjs tests/e2e/plugin_local_market.mjs tests/e2e/plugin_first_boot.mjs tests/e2e/plugin_profiles.mjs tests/e2e/plugin_opensky_upgrade.mjs
 	node --test --test-name-pattern=T2-CORE-07 tests/e2e/tiers/tier2_core_store.test.mjs
 
 test-plugin-tools: test-plugin-tools-rust test-plugin-tools-e2e
@@ -211,13 +211,13 @@ test-plugin-delivery:
 test-quickjs:
 	pnpm --filter @agistack/plugin-sdk test:quickjs
 
-test: test-rust test-web test-quickjs
+test: test-rust test-web test-desktop test-quickjs
 
 wasm:
 	cargo build -p agistack-plugin-host
 	cargo build -p agistack-observability --features in-host
 	cargo build -p agistack-core -p agistack-runtime -p agistack-plugin-abi -p agistack-skill-core --target wasm32-unknown-unknown
-	cargo build -p agistack-plugin-sdk -p agistack-observability -p agistack-rightbar -p agistack-plugin-tools -p agistack-subagent-team-plugin -p agistack-deliverables -p agistack-plan-todo -p agistack-ptc-wasm-plugin -p agistack-cua-plugin -p agistack-cloud-edge -p agistack-cloud-sandbox -p agistack-memory-graph-plugin -p agistack-orchestration-plugin -p agistack-skills-rules-plugin -p agistack-workflows-plugin -p agistack-bot-agent-bridge -p agistack-bot -p agistack-bot-acp -p agistack-tools-workspace -p agistack-mcp-plugin -p agistack-dev-workspace -p agistack-llm-router -p agistack-agent-runtime --no-default-features --target wasm32-unknown-unknown
+	cargo build -p agistack-plugin-sdk -p agistack-observability -p agistack-rightbar -p agistack-plugin-tools -p agistack-subagent-team-plugin -p agistack-deliverables -p agistack-plan-todo -p agistack-ptc-wasm-plugin -p agistack-cua-plugin -p agistack-cloud-edge -p agistack-cloud-sandbox -p agistack-memory-graph-plugin -p agistack-orchestration-plugin -p agistack-skills-rules-plugin -p agistack-workflows-plugin -p agistack-bot-agent-bridge -p agistack-bot -p agistack-bot-acp -p agistack-tools-workspace -p agistack-mcp-plugin -p agistack-dev-workspace -p agistack-llm-router -p agistack-agent-runtime -p agistack-opensky-plugin --no-default-features --target wasm32-unknown-unknown
 	node --test plugins/agistack.observability/tests/guest.mjs
 	# Match the signed CLI payload for process activation. Keep the debug ABI test above.
 	cargo build --locked -p agistack-observability -p agistack-rightbar --release --target wasm32-unknown-unknown --no-default-features

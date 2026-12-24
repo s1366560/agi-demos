@@ -135,7 +135,7 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
 
   // Only retry reads or a definitively failed download with no installed
   // changes. Never resubmit an ambiguous job or a rollback.
-  async function inspect(pkg, updating = false) {
+  async function inspect(pkg, updating = false, expectedCompatibility = 'compatible') {
     let report;
     for (let i = 0; ; i++) {
       try {
@@ -152,7 +152,7 @@ export function publicHost({ t, host, auth, profile, dataDir }) {
     assert.equal(report.signer_key_id, pkg.signer);
     assert.equal(report.trusted, true);
     assert.equal(report.entries_valid, true);
-    assert.equal(report.compatibility.state, 'compatible');
+    assert.equal(report.compatibility.state, expectedCompatibility);
     assert.match(report.package_sha256, /^[0-9a-f]{64}$/);
     return {
       expected_sha256: report.package_sha256, allow_incompatible: false, accept_risk: false,

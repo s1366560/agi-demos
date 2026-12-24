@@ -38,7 +38,7 @@ import { OnboardingChecklist } from '@/components/OnboardingChecklist';
 import type { PluginNavigation } from '@/components/PluginsPanel';
 import { HostBootstrap, type HostSession } from '@/host/HostBootstrap';
 import { HostCanvasRenderer } from '@/host/HostCanvasRenderer';
-import { isStandalone, StandaloneSurfaces } from '@/host/StandaloneView';
+import { isStandalone, isSurfaceView, StandaloneSurfaces } from '@/host/StandaloneView';
 import {
   clampLeftWidth,
   computeLayoutColumns,
@@ -101,8 +101,8 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const [recentSessions, setRecentSessions] = useState<Array<{ id: string; title: string }>>([]);
   // Upgrades remove a view before mounting its replacement. Only render live
   // contributions, but keep the selection until the user navigates elsewhere.
-  const [canvas, setCanvas] = useState(() => initialAssembly.views.find(v => !isStandalone(v))?.full_view_id);
-  const canvasViews = useMemo(() => assembly.views.filter(v => !isStandalone(v)), [assembly.views]);
+  const [canvas, setCanvas] = useState(() => initialAssembly.views.find(v => !isStandalone(v) && !isSurfaceView(v))?.full_view_id);
+  const canvasViews = useMemo(() => assembly.views.filter(v => !isStandalone(v) && !isSurfaceView(v)), [assembly.views]);
   const activeViewId = canvas && (canvas === 'host:plugins' && canOpen(canvas, assembly.host_access)
     || canvasViews.some(v => v.full_view_id === canvas))
     ? canvas : canvasViews[0]?.full_view_id ?? 'host:plugins';
@@ -173,6 +173,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     }
     if (!canOpen(id, assemblyRef.current.host_access)) return;
     const view = assemblyRef.current.views.find((v) => v.full_view_id === id);
+    if (view && isSurfaceView(view)) return;
     const standalone = view && isStandalone(view);
     setOverlayId(standalone ? id : undefined);
     if (!standalone) {

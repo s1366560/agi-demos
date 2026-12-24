@@ -326,6 +326,7 @@ impl HarnessRuntime {
                 depth: 0,
                 source,
                 allowed_tools_override: None,
+                system_prompt_override: None,
                 max_steps_override: None,
             },
             slot,
@@ -353,6 +354,7 @@ impl HarnessRuntime {
             depth: 0,
             source: MessageSource::User,
             allowed_tools_override: None,
+            system_prompt_override: None,
             max_steps_override: None,
         })
         .await
@@ -377,6 +379,7 @@ impl HarnessRuntime {
             depth: 0,
             source: MessageSource::User,
             allowed_tools_override: None,
+            system_prompt_override: None,
             max_steps_override: None,
         })
         .await
@@ -410,19 +413,41 @@ impl HarnessRuntime {
         attachment_ids: &[String],
         operation: Option<super::InputFence<'_>>,
     ) -> CoreResult<LoopTurnResult> {
+        self.send_operation_for_tenant_with_overrides(
+            session_id,
+            expected_tenant,
+            prompt,
+            super::SendOperationOptions {
+                preset_id,
+                attachment_ids,
+                operation,
+                overrides: super::TurnExecutionOverrides::default(),
+            },
+        )
+        .await
+    }
+
+    pub async fn send_operation_for_tenant_with_overrides(
+        &self,
+        session_id: &str,
+        expected_tenant: &str,
+        prompt: &str,
+        options: super::SendOperationOptions<'_>,
+    ) -> CoreResult<LoopTurnResult> {
         self.send_message_at_depth(TurnInput {
             session_id,
             expected_tenant: Some(expected_tenant),
             prompt,
-            operation,
+            operation: options.operation,
             resume: None,
             enqueue_user_prompt: true,
-            preset_id,
-            attachment_ids,
+            preset_id: options.preset_id,
+            attachment_ids: options.attachment_ids,
             depth: 0,
             source: MessageSource::User,
-            allowed_tools_override: None,
-            max_steps_override: None,
+            allowed_tools_override: options.overrides.allowed_tools_override,
+            system_prompt_override: options.overrides.system_prompt_override,
+            max_steps_override: options.overrides.max_steps_override,
         })
         .await
     }
@@ -447,6 +472,7 @@ impl HarnessRuntime {
             depth: 0,
             source: MessageSource::User,
             allowed_tools_override: None,
+            system_prompt_override: None,
             max_steps_override: None,
         })
         .await
