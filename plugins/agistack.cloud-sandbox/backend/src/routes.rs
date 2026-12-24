@@ -11,15 +11,33 @@ use agistack_plugin_sdk::native::{
     route_handler, PluginHttpResponse, PrincipalContext, RuntimeResult, ScopedHostApi,
 };
 use agistack_sandbox_provider::{
-    CloudSandboxProvider, CubeSandboxProvider, DockerCloudSandboxProvider,
+    CloudSandboxProvider, CubeSandboxProvider, DockerCloudSandboxProvider, SandboxLifecycleMode,
+    SandboxProviderError, WorkspacePersistenceMode,
 };
 use serde_json::json;
 
-use crate::config::{map_caps, map_lease, SECRET_CUBESANDBOX_API_KEY, STORAGE_KEY_RUNTIME_CONFIG};
+use crate::config::{
+    map_caps, map_lease, parse_persistence_mode, persistence_mode_wire_str,
+    SECRET_CUBESANDBOX_API_KEY, STORAGE_KEY_RUNTIME_CONFIG,
+};
 use crate::plugin::{CloudSandboxPlugin, CloudSandboxState};
 
 fn json_err(status: u16, msg: impl Into<String>) -> PluginHttpResponse {
     PluginHttpResponse::json(status, &json!({ "error": msg.into() }))
+}
+
+fn provider_err_response(err: SandboxProviderError) -> PluginHttpResponse {
+    let status = match &err {
+        SandboxProviderError::NotFound(_) | SandboxProviderError::VolumeNotFound(_) => 404,
+        SandboxProviderError::Conflict(_) | SandboxProviderError::VolumeInUse(_) => 409,
+        SandboxProviderError::InvalidConfig(_) | SandboxProviderError::DurabilityViolation(_) => {
+            400
+        }
+        SandboxProviderError::Unsupported(_, _) => 501,
+        SandboxProviderError::Unavailable(_, _) | SandboxProviderError::Transport(_) => 503,
+        SandboxProviderError::Execution(_) => 500,
+    };
+    json_err(status, err.to_string())
 }
 
 pub(crate) fn register_routes(
@@ -46,6 +64,10 @@ pub(crate) fn register_routes(
                     let active = st.manager.active_provider();
                     let fb = st.manager.fallback_status();
                     let caps = active.capabilities();
+                    let persistence_mode = st.manager.persistence_mode();
+                    let durable_workspace_supported = persistence_mode
+                        == WorkspacePersistenceMode::DurableVolume
+                        && caps.supports_durable_workspace;
                     let has_key = h
                         .secret_get("default", SECRET_CUBESANDBOX_API_KEY)
                         .await
@@ -62,6 +84,8 @@ pub(crate) fn register_routes(
                         fallback_reason: fb.fallback_reason,
                         display_name: active.display_name().to_string(),
                         lifecycle: cfg.lifecycle,
+                        persistence_mode: persistence_mode_wire_str(persistence_mode).to_string(),
+                        durable_workspace_supported,
                         idle_timeout_secs: cfg.idle_timeout_secs,
                         allow_internet_access: cfg.allow_internet_access,
                         remote_fs_enabled: caps.supports_remote_fs,
@@ -122,6 +146,7 @@ pub(crate) fn register_routes(
                 let h = h.clone();
                 let extra = extra.clone();
                 async move {
+                    let _configure_guard = st.configure_lock.lock().await;
                     let body: ConfigureCloudSandboxRequest =
                         match serde_json::from_slice(&req.body) {
                             Ok(v) => v,
@@ -130,12 +155,24 @@ pub(crate) fn register_routes(
                             }
                         };
 
+                    let current_mode = st.manager.persistence_mode();
                     let mut next_cfg = st
                         .config
                         .read()
                         .map(|g| g.clone())
                         .unwrap_or_else(|e| e.into_inner().clone());
                     next_cfg.apply_configure_request(&body);
+
+                    let target_mode = match body.persistence_mode.as_deref() {
+                        Some(raw) => match parse_persistence_mode(raw) {
+                            Ok(mode) => mode,
+                            Err(msg) => return json_err(400, msg),
+                        },
+                        None => match next_cfg.resolved_persistence_mode() {
+                            Ok(mode) => mode,
+                            Err(msg) => return json_err(400, msg),
+                        },
+                    };
 
                     // Unconditionally reject local-host fallback targets even when fallback is disabled.
                     if let Some(fb) = next_cfg.fallback_provider.as_deref() {
@@ -147,6 +184,35 @@ pub(crate) fn register_routes(
                             );
                         }
                     }
+
+                    // Enforce DurableVolume mode invariants fail-closed before mutating state or KV.
+                    if target_mode == WorkspacePersistenceMode::DurableVolume {
+                        if body.fallback_enabled == Some(true) {
+                            return json_err(
+                                400,
+                                "durable_volume mode forbids automatic fallback degradation (fallback_enabled must be false)",
+                            );
+                        }
+                        if body
+                            .fallback_provider
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty())
+                        {
+                            return json_err(
+                                400,
+                                "durable_volume mode forbids configuring a fallback_provider (docker/dind/ephemeral downgrade is disabled)",
+                            );
+                        }
+                        if SandboxLifecycleMode::parse(&next_cfg.lifecycle)
+                            == SandboxLifecycleMode::Ephemeral
+                        {
+                            return json_err(
+                                400,
+                                "durable_volume mode requires lifecycle 'per_session'; 'ephemeral' is forbidden",
+                            );
+                        }
+                    }
+                    next_cfg.normalize_for_mode(target_mode);
 
                     // Validate candidate secret value and provider configs without mutating state.
                     let existing_key = h
@@ -182,6 +248,34 @@ pub(crate) fn register_routes(
                         Ok(pair) => pair,
                         Err(e) => return json_err(400, e.to_string()),
                     };
+
+                    if target_mode == WorkspacePersistenceMode::DurableVolume
+                        && !new_provider.capabilities().supports_durable_workspace
+                    {
+                        return json_err(
+                            400,
+                            format!(
+                                "provider '{}' does not support durable cross-node workspaces required by durable_volume mode",
+                                new_provider.provider_id()
+                            ),
+                        );
+                    }
+
+                    // Forbid switching persistence modes while active session leases exist so
+                    // neither KV storage nor live disposal/fencing invariants can drift.
+                    if target_mode != current_mode {
+                        let active_leases = st.manager.list_leases(None).len();
+                        if active_leases > 0 {
+                            return json_err(
+                                409,
+                                format!(
+                                    "cannot switch persistence_mode from '{}' to '{}' while {active_leases} active sandbox lease(s) exist; destroy or detach them first",
+                                    persistence_mode_wire_str(current_mode),
+                                    persistence_mode_wire_str(target_mode),
+                                ),
+                            );
+                        }
+                    }
 
                     // Reject unregistered fallback_provider fail-closed when fallback is enabled.
                     if next_cfg.fallback_enabled {
@@ -232,11 +326,25 @@ pub(crate) fn register_routes(
                     }
 
                     let session_cfg = next_cfg.build_session_config();
-                    st.manager.refresh_providers(
-                        reg.list(),
-                        Arc::clone(&new_provider),
-                        Some(session_cfg),
-                    );
+                    if target_mode == WorkspacePersistenceMode::EphemeralLocalDev {
+                        if let Err(e) = st.manager.set_persistence_mode(target_mode) {
+                            return provider_err_response(e);
+                        }
+                        st.manager.refresh_providers(
+                            reg.list(),
+                            Arc::clone(&new_provider),
+                            Some(session_cfg),
+                        );
+                    } else {
+                        st.manager.refresh_providers(
+                            reg.list(),
+                            Arc::clone(&new_provider),
+                            Some(session_cfg),
+                        );
+                        if let Err(e) = st.manager.set_persistence_mode(target_mode) {
+                            return provider_err_response(e);
+                        }
+                    }
                     if let Err(e) = CloudSandboxPlugin::bind_manager(&h, &st.manager) {
                         return json_err(500, e.to_string());
                     }
@@ -245,6 +353,10 @@ pub(crate) fn register_routes(
                         *guard = next_cfg;
                     }
 
+                    let durable_workspace_supported = target_mode
+                        == WorkspacePersistenceMode::DurableVolume
+                        && new_provider.capabilities().supports_durable_workspace;
+
                     let _ = h
                         .events_publish(
                             &PrincipalContext::system(),
@@ -252,6 +364,7 @@ pub(crate) fn register_routes(
                             json!({
                                 "provider_id": new_provider.provider_id(),
                                 "display_name": new_provider.display_name(),
+                                "persistence_mode": persistence_mode_wire_str(target_mode),
                             }),
                         )
                         .await;
@@ -260,6 +373,8 @@ pub(crate) fn register_routes(
                         "ok": true,
                         "active_provider": new_provider.provider_id(),
                         "display_name": new_provider.display_name(),
+                        "persistence_mode": persistence_mode_wire_str(target_mode),
+                        "durable_workspace_supported": durable_workspace_supported,
                     }))
                 }
             }),
@@ -337,7 +452,7 @@ pub(crate) fn register_routes(
                             "sandbox_id": sandbox_id,
                             "state": "paused",
                         })),
-                        Err(e) => json_err(400, e.to_string()),
+                        Err(e) => provider_err_response(e),
                     }
                 }
             }),
@@ -364,7 +479,7 @@ pub(crate) fn register_routes(
                         .await
                     {
                         Ok(lease) => PluginHttpResponse::ok_json(&map_lease(lease)),
-                        Err(e) => json_err(400, e.to_string()),
+                        Err(e) => provider_err_response(e),
                     }
                 }
             }),
@@ -394,7 +509,7 @@ pub(crate) fn register_routes(
                             "ok": true,
                             "sandbox_id": sandbox_id,
                         })),
-                        Err(e) => json_err(400, e.to_string()),
+                        Err(e) => provider_err_response(e),
                     }
                 }
             }),

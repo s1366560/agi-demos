@@ -148,6 +148,7 @@ active_provider = "cubesandbox"
 fallback_provider = "docker"
 fallback_enabled = true
 lifecycle = "per_session"
+persistence_mode = "ephemeral_local_dev"
 idle_timeout_secs = 600
 allow_internet_access = false
 cubesandbox_api_url = "http://127.0.0.1:3000"

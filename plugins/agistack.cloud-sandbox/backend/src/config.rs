@@ -5,7 +5,7 @@ use agistack_cloud_sandbox_contracts::{
 };
 use agistack_sandbox_provider::{
     SandboxLifecycleMode, SandboxProviderCapabilities, SessionSandboxConfig, SessionSandboxLease,
-    DEFAULT_FALLBACK_COOLDOWN_MS,
+    WorkspacePersistenceMode, DEFAULT_FALLBACK_COOLDOWN_MS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +24,25 @@ fn default_fallback_enabled() -> bool {
 }
 fn default_lifecycle() -> String {
     "per_session".into()
+}
+fn default_persistence_mode() -> String {
+    "ephemeral_local_dev".into()
+}
+
+pub(crate) fn persistence_mode_wire_str(mode: WorkspacePersistenceMode) -> &'static str {
+    match mode {
+        WorkspacePersistenceMode::DurableVolume => "durable_volume",
+        WorkspacePersistenceMode::EphemeralLocalDev => "ephemeral_local_dev",
+    }
+}
+
+pub(crate) fn parse_persistence_mode(raw: &str) -> Result<WorkspacePersistenceMode, String> {
+    WorkspacePersistenceMode::parse(raw).ok_or_else(|| {
+        format!(
+            "invalid persistence_mode '{}'; expected 'durable_volume' or 'ephemeral_local_dev'",
+            raw.trim()
+        )
+    })
 }
 fn default_idle_timeout_secs() -> u64 {
     600
@@ -56,6 +75,8 @@ pub(crate) struct CloudSandboxRuntimeConfig {
     pub fallback_enabled: bool,
     #[serde(default = "default_lifecycle")]
     pub lifecycle: String,
+    #[serde(default = "default_persistence_mode")]
+    pub persistence_mode: String,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default)]
@@ -81,6 +102,7 @@ impl Default for CloudSandboxRuntimeConfig {
             fallback_provider: default_fallback_provider(),
             fallback_enabled: default_fallback_enabled(),
             lifecycle: default_lifecycle(),
+            persistence_mode: default_persistence_mode(),
             idle_timeout_secs: default_idle_timeout_secs(),
             allow_internet_access: false,
             cubesandbox_api_url: default_cubesandbox_api_url(),
@@ -127,6 +149,14 @@ impl CloudSandboxRuntimeConfig {
         if let Some(s) = val.get("lifecycle").and_then(Value::as_str) {
             if !s.trim().is_empty() {
                 self.lifecycle = s.trim().to_ascii_lowercase();
+            }
+        }
+        if let Some(raw_pm) = val.get("persistence_mode") {
+            if !raw_pm.is_null() {
+                self.persistence_mode = raw_pm
+                    .as_str()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_else(|| raw_pm.to_string());
             }
         }
         if let Some(n) = val.get("idle_timeout_secs").and_then(Value::as_u64) {
@@ -177,6 +207,9 @@ impl CloudSandboxRuntimeConfig {
         if let Some(v) = &body.lifecycle {
             self.lifecycle = v.trim().to_ascii_lowercase();
         }
+        if let Some(v) = &body.persistence_mode {
+            self.persistence_mode = v.trim().to_ascii_lowercase();
+        }
         if let Some(v) = body.idle_timeout_secs {
             self.idle_timeout_secs = v.clamp(30, 86_400);
         }
@@ -200,6 +233,18 @@ impl CloudSandboxRuntimeConfig {
         }
         if let Some(v) = &body.docker_image {
             self.docker_image = v.trim().to_string();
+        }
+    }
+
+    pub(crate) fn resolved_persistence_mode(&self) -> Result<WorkspacePersistenceMode, String> {
+        parse_persistence_mode(&self.persistence_mode)
+    }
+
+    pub(crate) fn normalize_for_mode(&mut self, mode: WorkspacePersistenceMode) {
+        self.persistence_mode = persistence_mode_wire_str(mode).to_string();
+        if mode == WorkspacePersistenceMode::DurableVolume {
+            self.fallback_enabled = false;
+            self.fallback_provider = None;
         }
     }
 
@@ -230,6 +275,8 @@ pub(crate) fn map_caps(c: SandboxProviderCapabilities) -> SandboxProviderCapabil
         supports_remote_fs: c.supports_remote_fs,
         supports_egress_policy: c.supports_egress_policy,
         supports_persistent_session: c.supports_persistent_session,
+        supports_volumes: c.supports_volumes,
+        supports_durable_workspace: c.supports_durable_workspace,
     }
 }
 

@@ -3,6 +3,10 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+fn default_persistence_mode_wire() -> String {
+    "ephemeral_local_dev".into()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../src/generated/")]
 pub struct SandboxProviderCapabilitiesDto {
@@ -12,6 +16,10 @@ pub struct SandboxProviderCapabilitiesDto {
     pub supports_remote_fs: bool,
     pub supports_egress_policy: bool,
     pub supports_persistent_session: bool,
+    #[serde(default)]
+    pub supports_volumes: bool,
+    #[serde(default)]
+    pub supports_durable_workspace: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -34,6 +42,10 @@ pub struct CloudSandboxStatusDto {
     pub fallback_reason: Option<String>,
     pub display_name: String,
     pub lifecycle: String,
+    #[serde(default = "default_persistence_mode_wire")]
+    pub persistence_mode: String,
+    #[serde(default)]
+    pub durable_workspace_supported: bool,
     pub idle_timeout_secs: u64,
     pub allow_internet_access: bool,
     pub remote_fs_enabled: bool,
@@ -59,6 +71,8 @@ pub struct ConfigureCloudSandboxRequest {
     pub fallback_enabled: Option<bool>,
     #[serde(default)]
     pub lifecycle: Option<String>,
+    #[serde(default)]
+    pub persistence_mode: Option<String>,
     #[serde(default)]
     pub idle_timeout_secs: Option<u64>,
     #[serde(default)]

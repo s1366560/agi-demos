@@ -16,7 +16,7 @@ use agistack_sandbox_docker::DockerHardeningPolicy;
 use agistack_sandbox_provider::{
     BoundCloudSandboxHandle, CloudSandboxProvider, CubeSandboxConfig, CubeSandboxProvider,
     DockerCloudSandboxConfig, DockerCloudSandboxProvider, SandboxProviderRegistry,
-    SessionSandboxManager,
+    SessionSandboxManager, WorkspacePersistenceMode,
 };
 use async_trait::async_trait;
 use serde_json::json;
@@ -80,6 +80,7 @@ pub struct CloudSandboxPlugin {
 
 pub(crate) struct CloudSandboxState {
     pub config: RwLock<CloudSandboxRuntimeConfig>,
+    pub configure_lock: tokio::sync::Mutex<()>,
     pub manager: Arc<SessionSandboxManager>,
     pub cube_provider: Arc<CubeSandboxProvider>,
     pub docker_provider: Arc<DockerCloudSandboxProvider>,
@@ -210,17 +211,32 @@ impl ZeroPrivilegePlugin for CloudSandboxPlugin {
             .map_err(|e| RuntimeError::Other(format!("invalid docker sandbox config: {e}")))?;
         let docker_provider = Arc::new(DockerCloudSandboxProvider::new(docker_cfg));
 
+        let persistence_mode = cfg
+            .resolved_persistence_mode()
+            .map_err(RuntimeError::Other)?;
+        cfg.normalize_for_mode(persistence_mode);
+
         let (registry, active) = Self::assemble_registry(
             &cube_provider,
             &docker_provider,
             &self.extra_providers,
             &cfg.active_provider,
         )?;
-        let manager = Arc::new(SessionSandboxManager::new(
-            registry,
-            active,
-            cfg.build_session_config(),
-        ));
+        let manager = match persistence_mode {
+            WorkspacePersistenceMode::DurableVolume => Arc::new(
+                SessionSandboxManager::new_durable(registry, active, cfg.build_session_config())
+                    .map_err(|e| {
+                        RuntimeError::Other(format!(
+                            "cannot activate cloud-sandbox in durable_volume mode: {e}"
+                        ))
+                    })?,
+            ),
+            WorkspacePersistenceMode::EphemeralLocalDev => Arc::new(SessionSandboxManager::new(
+                registry,
+                active,
+                cfg.build_session_config(),
+            )),
+        };
 
         let degrade_host = host.clone();
         manager.set_degradation_hook(Arc::new(move |ev| {
@@ -246,6 +262,7 @@ impl ZeroPrivilegePlugin for CloudSandboxPlugin {
 
         let shared = Arc::new(CloudSandboxState {
             config: RwLock::new(cfg),
+            configure_lock: tokio::sync::Mutex::new(()),
             manager: Arc::clone(&manager),
             cube_provider,
             docker_provider,
@@ -255,7 +272,10 @@ impl ZeroPrivilegePlugin for CloudSandboxPlugin {
             *guard = Some(Arc::clone(&shared));
         }
 
-        // Background idle sandbox reaper + async disposal destroying all active sandboxes.
+        // Background idle sandbox reaper + mode-aware async disposal:
+        // - DurableVolume: detach local leases ONLY so remote shared persistent MicroVMs & Volumes
+        //   survive Pod/plugin shutdown intact (RFC 0002 section 5.1 SIGTERM pre-drain).
+        // - EphemeralLocalDev: destroy local ephemeral sandboxes on unload.
         let reaper_mgr = Arc::clone(&manager);
         let reaper_task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -267,7 +287,11 @@ impl ZeroPrivilegePlugin for CloudSandboxPlugin {
         let dispose_mgr = Arc::clone(&manager);
         host.on_dispose_async(move || async move {
             reaper_task.abort();
-            let _ = dispose_mgr.destroy_all_sandboxes().await;
+            if dispose_mgr.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+                let _ = dispose_mgr.detach_local_leases_only().await;
+            } else {
+                let _ = dispose_mgr.destroy_all_sandboxes().await;
+            }
         });
 
         register_routes(host, &shared, &self.extra_providers)?;
@@ -278,3 +302,7 @@ impl ZeroPrivilegePlugin for CloudSandboxPlugin {
 #[cfg(test)]
 #[path = "plugin_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "durable_mode_tests.rs"]
+mod durable_tests;
