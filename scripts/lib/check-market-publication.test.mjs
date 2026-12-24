@@ -238,6 +238,41 @@ test('policy-aware dual-index gate verifies capped Legacy v1, complete v2, atomi
   delete v2NoContracts.packages.find(p => p.id === 'agistack.bot').versions.find(v => v.version === '0.4.0').contracts;
   assert.throws(() => checkDualIndexPublication({ v1, v2: v2NoContracts, policy, releases }), /contracts/i);
 
+  // Negative 7b: Newer v2 version silently dropping inherited service_contracts or min_client/host version must fail closed.
+  const releases041 = releases.map(r => (r.id === 'agistack.bot' ? { ...r, version: '0.4.1' } : r));
+  const v2DroppedSc = structuredClone(v2);
+  const botPkgDropped = v2DroppedSc.packages.find(p => p.id === 'agistack.bot');
+  const bot040Asset = botPkgDropped.versions.find(v => v.version === '0.4.0');
+  const bot041Dropped = structuredClone(bot040Asset);
+  bot041Dropped.version = '0.4.1';
+  bot041Dropped.download_url = bot040Asset.download_url.replaceAll('0.4.0', '0.4.1');
+  bot041Dropped.contracts = {
+    schema_version: bot040Asset.contracts.schema_version,
+    host_api: bot040Asset.contracts.host_api,
+    service_fingerprints: bot040Asset.contracts.service_fingerprints,
+    service_contracts: {},
+  };
+  botPkgDropped.version = '0.4.1';
+  botPkgDropped.versions.unshift(bot041Dropped);
+  assert.throws(
+    () => checkDualIndexPublication({ v1, v2: v2DroppedSc, policy, releases: releases041 }),
+    /dropped.*service_contracts|continuity/i,
+  );
+
+  const v2DroppedMin = structuredClone(v2);
+  const botPkgDroppedMin = v2DroppedMin.packages.find(p => p.id === 'agistack.bot');
+  const bot041DroppedMin = structuredClone(botPkgDroppedMin.versions.find(v => v.version === '0.4.0'));
+  bot041DroppedMin.version = '0.4.1';
+  bot041DroppedMin.download_url = bot041DroppedMin.download_url.replaceAll('0.4.0', '0.4.1');
+  delete bot041DroppedMin.contracts.min_host_version;
+  delete bot041DroppedMin.contracts.min_client_version;
+  botPkgDroppedMin.version = '0.4.1';
+  botPkgDroppedMin.versions.unshift(bot041DroppedMin);
+  assert.throws(
+    () => checkDualIndexPublication({ v1, v2: v2DroppedMin, policy, releases: releases041 }),
+    /min_host_version|min_client_version|continuity/i,
+  );
+
   // Negative 8: Tampering v2 signature must fail closed before Pages upload.
   const validV2 = readFileSync(v2Index);
   writeFileSync(v2Index, `${validV2}\n`);

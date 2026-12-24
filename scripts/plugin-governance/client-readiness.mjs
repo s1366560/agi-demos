@@ -565,6 +565,8 @@ export function evaluatePluginsClientReadiness({
       requiredHostApi: item.host_api_range ?? plugin?.hostApiRange ?? null,
       requiredSchemaVersion: item.schema_version ?? plugin?.schemaVersion ?? null,
       requiredCapabilities: item.required_capabilities ?? plugin?.requiredCapabilities ?? [],
+      minHostVersion: item.min_host_version ?? null,
+      minClientVersion: item.min_client_version ?? null,
     });
     if (check.ready) {
       item.satisfied_by_client_version = check.match.client_version;
