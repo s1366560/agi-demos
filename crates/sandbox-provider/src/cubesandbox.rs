@@ -420,14 +420,21 @@ impl CloudSandboxProvider for CubeSandboxProvider {
         let created: CubeCreateResponse = read_response_json_strict(resp, MAX_CUBE_JSON_BYTES)
             .await
             .map_err(map_net_guard_err)?;
+        if created.sandbox_id.trim().is_empty() {
+            return Err(SandboxProviderError::Transport(
+                "POST /sandboxes returned empty sandboxID".into(),
+            ));
+        }
 
-        let (envd_base, virtual_host) =
-            self.envd_route(&cfg, &created.sandbox_id, created.domain.as_deref());
-        let envd_headers =
-            self.envd_headers(&cfg, &virtual_host, created.envd_access_token.as_deref())?;
-        self.wait_envd_ready(&envd_base, &envd_headers).await?;
-
-        let response_mounts = if created.volume_mounts.is_empty() {
+        let response_mounts = if spec.require_durable_volume {
+            self.cube_verify_and_finalize_created_mounts(
+                &created.sandbox_id,
+                &workdir,
+                &validated_mounts,
+                created.volume_mounts,
+            )
+            .await?
+        } else if created.volume_mounts.is_empty() {
             validated_mounts
         } else {
             created
@@ -436,6 +443,13 @@ impl CloudSandboxProvider for CubeSandboxProvider {
                 .map(VolumeMountSpec::from)
                 .collect()
         };
+
+        let (envd_base, virtual_host) =
+            self.envd_route(&cfg, &created.sandbox_id, created.domain.as_deref());
+        let envd_headers =
+            self.envd_headers(&cfg, &virtual_host, created.envd_access_token.as_deref())?;
+        self.wait_envd_ready(&envd_base, &envd_headers).await?;
+
         let merged_meta = if created.metadata.is_empty() {
             metadata
         } else {
@@ -470,10 +484,7 @@ impl CloudSandboxProvider for CubeSandboxProvider {
         &self,
         sandbox_id: &str,
     ) -> SandboxProviderResult<Option<SandboxInstance>> {
-        if let Some(cached) = self.cached_instance(sandbox_id) {
-            return Ok(Some(cached));
-        }
-        self.fetch_remote_sandbox(sandbox_id).await
+        self.cube_get_sandbox(sandbox_id).await
     }
 
     async fn pause_sandbox(&self, sandbox_id: &str) -> SandboxProviderResult<()> {
@@ -494,6 +505,11 @@ impl CloudSandboxProvider for CubeSandboxProvider {
         if !resp.status().is_success() {
             let status = resp.status();
             let err_body = read_bounded_err_text(resp).await;
+            if status == StatusCode::NOT_FOUND {
+                if let Ok(mut guard) = self.instances.write() {
+                    guard.remove(sandbox_id);
+                }
+            }
             return Err(classify_cube_http_error(
                 &self.provider_id,
                 &format!("pause sandbox '{sandbox_id}' failed"),
@@ -510,40 +526,7 @@ impl CloudSandboxProvider for CubeSandboxProvider {
     }
 
     async fn resume_sandbox(&self, sandbox_id: &str) -> SandboxProviderResult<SandboxInstance> {
-        let cfg = self.config();
-        let headers = self.control_headers(&cfg)?;
-        let (client, url) = prepare_cube_request(
-            &self.api_url(&cfg, &format!("/sandboxes/{sandbox_id}/resume")),
-            CONTROL_PLANE_TIMEOUT,
-            MAX_CUBE_JSON_BYTES,
-        )
-        .await?;
-        let resp = client
-            .post(url)
-            .headers(headers)
-            .json(&json!({ "timeout": cfg.default_timeout_secs }))
-            .send()
-            .await
-            .map_err(|e| SandboxProviderError::Transport(e.to_string()))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let err_body = read_bounded_err_text(resp).await;
-            return Err(classify_cube_http_error(
-                &self.provider_id,
-                &format!("resume sandbox '{sandbox_id}' failed"),
-                status,
-                Some(&err_body),
-            ));
-        }
-        let mut inst = self
-            .cached_instance(sandbox_id)
-            .ok_or_else(|| SandboxProviderError::NotFound(sandbox_id.to_string()))?;
-        inst.state = SandboxState::Running;
-        inst.last_used_at_ms = now_ms();
-        if let Ok(mut guard) = self.instances.write() {
-            guard.insert(sandbox_id.to_string(), inst.clone());
-        }
-        Ok(inst)
+        self.cube_resume_sandbox(sandbox_id).await
     }
 
     async fn destroy_sandbox(&self, sandbox_id: &str) -> SandboxProviderResult<()> {
@@ -761,6 +744,9 @@ impl CloudSandboxProvider for CubeSandboxProvider {
         self.envd_fs_op(sandbox_id, req).await
     }
 }
+
+#[path = "cubesandbox_lifecycle.rs"]
+mod lifecycle;
 
 #[path = "cubesandbox_exec.rs"]
 mod exec;
