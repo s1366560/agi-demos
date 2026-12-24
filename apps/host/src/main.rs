@@ -18,6 +18,7 @@ mod cli;
 mod cloud_bootstrap;
 mod desktop_watchdog;
 mod headless;
+mod host_contracts_cli;
 mod identity_adapter;
 #[cfg(test)]
 use agistack_llm::echo as mock_model;
@@ -103,6 +104,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("migrate") => {
             cloud_bootstrap::run_migrate_cli().await?;
+            return Ok(());
+        }
+        Some("export-contracts") => {
+            host_contracts_cli::run(&arguments.collect::<Vec<_>>())
+                .map_err(std::io::Error::other)?;
             return Ok(());
         }
         _ => {}
@@ -503,12 +509,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     // 6. Initialize unified Zero-Privilege PluginManager and bootstrap profile plugin stack.
-    let plugin_manager = PluginManager::new(
+    let plugin_manager = PluginManager::new_with_host_version(
         cli.profile.as_str(),
         &cli.data_dir,
         kernel.clone(),
         Arc::clone(&ptc_runtime) as Arc<dyn agistack_runtime::WasmJsExecutorPort>,
-    );
+        host_contracts_cli::COMPILED_RELEASE_VERSION,
+    )?;
     if let Some(ui_lease_backend) = storage.ui_lease_backend {
         plugin_manager.attach_ui_lease_backend(ui_lease_backend);
     }

@@ -16,6 +16,9 @@ const REPO_SEG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/, YAML_KEY_RE = /^([A-Za-
 const SINGLE_Q_RE = /^'((?:[^']|'')*)'(?:\s*(?:#.*)?)?$/, DOUBLE_Q_RE = /^"((?:\\.|[^"\\])*)"(?:\s*(?:#.*)?)?$/;
 const ENVELOPE_KEYS = new Set(['created_at_utc', 'key_id', 'public_key_ed25519', 'signature']);
 const TOP_SCALARS = new Set(['version', 'path', 'sha512', 'releaseDate']), UNIFIED_SET = new Set(UNIFIED_MANIFEST_NAMES);
+const SHA256SUM_LINE_RE = /^([0-9a-f]{64})\s+\*?([^\s/\\]+)$/i;
+const HOST_CONTRACTS_FILE = 'host-contracts.json';
+const REQUIRED_PLATFORMS = Object.freeze(['macos-x86_64', 'macos-aarch64', 'windows-x86_64', 'windows-aarch64', 'linux-x86_64', 'linux-aarch64']);
 
 const isPlainObj = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const stripQH = (url) => String(url).split(/[?#]/, 1)[0].toLowerCase();
@@ -206,16 +209,30 @@ export function verifyDetachedEd25519(payloadBytes, envelopeRaw, trustedKeys) {
   if (!crypto.verify(null, payload, keyObj, decodeStrictB64(env.signature, 64, 'signature'))) fail('Ed25519 manifest signature verification failed');
   return { keyId: env.key_id, createdAtUtc: env.created_at_utc };
 }
-export function signManifestDirectory({ dir, privateKeyDer }) {
+export function signManifestDirectory({ dir, privateKeyDer, requireHostContracts = false }) {
   if (!dir || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) fail(`Manifest directory not found: ${dir}`);
   const manifests = fs.readdirSync(dir).filter((f) => /^latest.*\.yml$/.test(f)).sort();
   if (manifests.length === 0) fail(`No latest*.yml manifests found in ${dir}`);
+  const signed = [];
   for (const name of manifests) {
     const full = path.join(dir, name), bytes = fs.readFileSync(full);
     parseManifestYaml(bytes.toString('utf8'));
     fs.writeFileSync(`${full}.sig`, signPayloadEd25519(bytes, privateKeyDer), 'utf8');
+    signed.push(name);
   }
-  return manifests;
+  const contractsFull = path.join(dir, HOST_CONTRACTS_FILE);
+  if (fs.existsSync(contractsFull)) {
+    const st = fs.lstatSync(contractsFull);
+    if (st.isSymbolicLink() || !st.isFile()) fail(`Release artifact must be a regular file: ${HOST_CONTRACTS_FILE}`);
+    const bytes = fs.readFileSync(contractsFull);
+    const parsed = JSON.parse(bytes.toString('utf8'));
+    if (!isPlainObj(parsed)) fail(`${HOST_CONTRACTS_FILE} must be a JSON object`);
+    fs.writeFileSync(`${contractsFull}.sig`, signPayloadEd25519(bytes, privateKeyDer), 'utf8');
+    signed.push(HOST_CONTRACTS_FILE);
+  } else if (requireHostContracts === true) {
+    fail(`Missing required ${HOST_CONTRACTS_FILE} in ${dir}`);
+  }
+  return signed;
 }
 function assertRegularFile(dir, name) {
   if (!name || path.basename(name) !== name || /[/\\]/.test(name) || name === '.' || name === '..') fail(`Unsafe artifact filename: ${name}`);
@@ -225,7 +242,35 @@ function assertRegularFile(dir, name) {
   if (st.isSymbolicLink() || !st.isFile()) fail(`Release artifact must be a regular file: ${name}`);
   return { full, size: st.size };
 }
-export function verifyReleaseDirectory({ dir, trustedKeys, expectedVersion, requireAllArches = true }) {
+function verifySha256SumsInDir(dir) {
+  const sumsFull = assertRegularFile(dir, 'SHA256SUMS.txt').full;
+  const entries = new Map();
+  for (const rawLine of fs.readFileSync(sumsFull, 'utf8').split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const m = SHA256SUM_LINE_RE.exec(trimmed);
+    if (!m) fail(`Malformed SHA256SUMS.txt line: '${trimmed}'`);
+    if (m[2] === 'SHA256SUMS.txt' || entries.has(m[2])) fail(`Invalid or duplicate SHA256SUMS.txt entry: '${m[2]}'`);
+    entries.set(m[2], m[1].toLowerCase());
+  }
+  if (entries.size === 0) fail('SHA256SUMS.txt contains no entries');
+  const diskFiles = fs.readdirSync(dir).filter((f) => f !== 'SHA256SUMS.txt').sort();
+  for (const f of diskFiles) {
+    const { full } = assertRegularFile(dir, f);
+    const expected = entries.get(f);
+    if (!expected) fail(`SHA256SUMS.txt missing entry for staged file: ${f}`);
+    const actual = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+    if (actual !== expected) fail(`SHA-256 mismatch for ${f}: SHA256SUMS.txt=${expected}, disk=${actual}`);
+  }
+  for (const listed of entries.keys()) {
+    if (!diskFiles.includes(listed)) fail(`SHA256SUMS.txt references missing file: ${listed}`);
+  }
+  return entries.size;
+}
+export function verifyReleaseDirectory({
+  dir, trustedKeys, expectedVersion, requireAllArches = true,
+  requireHostContracts = false, requireSha256Sums = false, expectedChannel = null,
+}) {
   if (!dir || !fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) fail(`Release directory not found: ${dir}`);
   if (typeof expectedVersion !== 'string' || !SEMVER_RE.test(expectedVersion)) fail(`Invalid expectedVersion: ${expectedVersion}`);
   if (!isPlainObj(trustedKeys) || Object.keys(trustedKeys).length === 0) fail('No trusted signing keys configured');
@@ -265,6 +310,29 @@ export function verifyReleaseDirectory({ dir, trustedKeys, expectedVersion, requ
       verifiedFiles.add(f.url);
     }
   }
+  let hostContractsVerified = false;
+  if (requireHostContracts === true) {
+    const cBytes = fs.readFileSync(assertRegularFile(dir, HOST_CONTRACTS_FILE).full);
+    verifyDetachedEd25519(cBytes, fs.readFileSync(assertRegularFile(dir, `${HOST_CONTRACTS_FILE}.sig`).full, 'utf8'), trustedKeys);
+    const cDoc = JSON.parse(cBytes.toString('utf8'));
+    if (!isPlainObj(cDoc) || cDoc.host_version !== ver || cDoc.client_version !== ver) {
+      fail(`${HOST_CONTRACTS_FILE} version mismatch: expected '${ver}'`);
+    }
+    const isPre = Boolean(SEMVER_RE.exec(ver)?.[4]);
+    const expCh = isPre ? 'beta' : 'stable';
+    if (cDoc.channel !== expCh) fail(`${HOST_CONTRACTS_FILE} channel mismatch: expected '${expCh}', got '${String(cDoc.channel)}'`);
+    if (expectedChannel && expectedChannel !== 'auto' && cDoc.channel !== expectedChannel) {
+      fail(`${HOST_CONTRACTS_FILE} channel '${cDoc.channel}' mismatches requested '${expectedChannel}'`);
+    }
+    if (!isPlainObj(cDoc.platforms)) fail(`${HOST_CONTRACTS_FILE} missing platforms map`);
+    const plats = Object.keys(cDoc.platforms);
+    for (const p of plats) if (!REQUIRED_PLATFORMS.includes(p)) fail(`Unsupported platform '${p}' in ${HOST_CONTRACTS_FILE}`);
+    if (requireAllArches && REQUIRED_PLATFORMS.some((p) => !plats.includes(p))) {
+      fail(`${HOST_CONTRACTS_FILE} missing required platform(s)`);
+    }
+    hostContractsVerified = true;
+  }
+  const sha256VerifiedCount = requireSha256Sums === true ? verifySha256SumsInDir(dir) : 0;
   return {
     ok: true,
     trustDomain: 'ed25519-update-manifest',
@@ -272,6 +340,8 @@ export function verifyReleaseDirectory({ dir, trustedKeys, expectedVersion, requ
     version: ver,
     verifiedManifests: manifests,
     verifiedFiles: [...verifiedFiles].sort(),
+    ...(hostContractsVerified ? { hostContractsVerified: true } : {}),
+    ...(requireSha256Sums === true ? { sha256VerifiedCount } : {}),
   };
 }
 export function evaluateSigningCredentials({
@@ -310,7 +380,7 @@ export function evaluateSigningCredentials({
 }
 
 export function evaluateReleaseGates({
-  tagOrVersion, packageVersion, releaseRepo = DEFAULT_RELEASE_REPO, channel = '', dryRun = false,
+  tagOrVersion, packageVersion, cargoWorkspaceVersion = '', releaseRepo = DEFAULT_RELEASE_REPO, channel = '', dryRun = false,
   hasAppleSigning = false, hasWindowsSigning = false, requireOsSigning = false, trustedKeys = {}, signingKeyPkcs8B64 = '', hasReleaseToken = false,
 } = {}) {
   const errors = [], isDryRun = dryRun === true, raw = tagOrVersion === undefined ? String(packageVersion ?? '') : String(tagOrVersion);
@@ -319,6 +389,8 @@ export function evaluateReleaseGates({
   if (!verMatch) errors.push(`Invalid release tag or SemVer version: '${raw}'`);
   if (typeof packageVersion !== 'string' || !SEMVER_RE.test(packageVersion)) errors.push(`Invalid packageVersion: '${packageVersion}'`);
   else if (verMatch && stripped !== packageVersion) errors.push(`Version mismatch: tag '${stripped}' != packageVersion '${packageVersion}'`);
+  const cargoVer = typeof cargoWorkspaceVersion === 'string' ? cargoWorkspaceVersion.trim() : '';
+  if (cargoVer && !SEMVER_RE.test(cargoVer)) errors.push(`Invalid cargoWorkspaceVersion: '${cargoWorkspaceVersion}'`);
   const reqCh = typeof channel === 'string' ? channel.trim() : '';
   let resolvedChannel = hasPre ? 'beta' : 'stable';
   if (reqCh && reqCh !== 'auto') {
@@ -372,6 +444,16 @@ export function evaluateReleaseGates({
     ok: errors.length === 0, version: verMatch ? stripped : '', channel: resolvedChannel,
     appleSigned: apple, windowsSigned: win, osSigned,
     releaseOwner: repoInfo ? repoInfo.owner : '', releaseRepoName: repoInfo ? repoInfo.repo : '',
+    ...(cargoVer ? {
+      versionSync: {
+        packageVersion,
+        cargoWorkspaceVersion: cargoVer,
+        hostReleaseVersion: verMatch ? stripped : '',
+        hostApiVersion: cargoVer,
+        usesReleaseVersionOverride: Boolean(verMatch && stripped !== cargoVer),
+        workspaceBumpRequired: false,
+      },
+    } : {}),
     manifestTrust: {
       trustDomain: 'ed25519-update-manifest',
       ed25519Required: !isDryRun,
@@ -426,10 +508,18 @@ function runCli(argv) {
     writeJson({ ok: true, out: path.resolve(f.out) }, false);
   } else if (cmd === 'sign') {
     if (!f.dir || !f.key) fail('sign requires --dir and --key');
-    writeJson({ ok: true, dir: path.resolve(f.dir), signed: signManifestDirectory({ dir: f.dir, privateKeyDer: fs.readFileSync(f.key) }) }, false);
+    writeJson({ ok: true, dir: path.resolve(f.dir), signed: signManifestDirectory({ dir: f.dir, privateKeyDer: fs.readFileSync(f.key), requireHostContracts: parseBool(f['require-host-contracts'], false) }) }, false);
   } else if (cmd === 'verify') {
     if (!f.dir || !f['trusted-keys'] || !f.version) fail('verify requires --dir, --trusted-keys, and --version');
-    writeJson(verifyReleaseDirectory({ dir: f.dir, trustedKeys: JSON.parse(fs.readFileSync(f['trusted-keys'], 'utf8')), expectedVersion: f.version, requireAllArches: parseBool(f['require-all-arches'], true) }));
+    writeJson(verifyReleaseDirectory({
+      dir: f.dir,
+      trustedKeys: JSON.parse(fs.readFileSync(f['trusted-keys'], 'utf8')),
+      expectedVersion: f.version,
+      requireAllArches: parseBool(f['require-all-arches'], true),
+      requireHostContracts: parseBool(f['require-host-contracts'], false),
+      requireSha256Sums: parseBool(f['require-sha256sums'], false),
+      expectedChannel: f.channel ?? null,
+    }));
   } else if (cmd === 'check-signing-creds') {
     const res = evaluateSigningCredentials({
       appleCertPresent: parseBool(f['apple-cert-present'], false),
@@ -460,6 +550,7 @@ function runCli(argv) {
       : null;
     const res = evaluateReleaseGates({
       tagOrVersion: f.tag ?? f['tag-or-version'] ?? f.version, packageVersion,
+      cargoWorkspaceVersion: f['cargo-workspace-version'] ?? '',
       releaseRepo: f['release-repo'] || process.env.DESKTOP_RELEASE_REPO || DEFAULT_RELEASE_REPO, channel: f.channel || '',
       dryRun: parseBool(f['dry-run'], false), hasAppleSigning: parseBool(f['has-apple-signing'], envCreds?.hasAppleSigning ?? false),
       hasWindowsSigning: parseBool(f['has-windows-signing'], false),

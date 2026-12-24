@@ -306,7 +306,7 @@ impl PluginManager {
             capabilities.push("execution:process".to_owned());
         }
         self.kernel.capabilities_snapshot(
-            env!("CARGO_PKG_VERSION"),
+            self.host_version(),
             AGISTACK_PLUGIN_API_VERSION,
             crate::compat_resolver::current_host_os_arch(),
             capabilities,
