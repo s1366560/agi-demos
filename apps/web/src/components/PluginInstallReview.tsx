@@ -17,6 +17,13 @@ function verified(report: PluginInspectDto): boolean {
   return report.trusted === true && Boolean(report.signer_key_id?.trim());
 }
 
+function permissionMatchesGrant(granted: string, requested: string): boolean {
+  if (granted === requested) return true;
+  if (granted === 'ui:notify' || requested === 'ui:notify') return false;
+  if (granted === '*') return true;
+  return granted.endsWith('*') && requested.startsWith(granted.slice(0, -1));
+}
+
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
 function isStrictDowngrade(target: string, current: string): boolean {
@@ -137,7 +144,15 @@ export function PluginInstallReview({
   const [busy, setBusy] = useState(false);
   const addedPerms = report.added_permissions ?? [];
   const removedPerms = report.removed_permissions ?? [];
-  const downgradeAddsPermissions = isDowngrade && !review && addedPerms.length > 0;
+  const installedRow = installedPlugins?.find((row) => row.id === report.id);
+  const ungrantedDowngradePerms = isDowngrade && !review
+    ? (installedRow
+        ? report.permissions_required.filter(
+            (req) => !installedRow.permissions_granted.some((g) => permissionMatchesGrant(g, req)),
+          )
+        : addedPerms)
+    : [];
+  const downgradeAddsPermissions = ungrantedDowngradePerms.length > 0;
   const blocked =
     busy ||
     missingDigest ||

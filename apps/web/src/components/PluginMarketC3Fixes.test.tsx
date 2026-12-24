@@ -308,7 +308,11 @@ describe('C3-fix: Explicit Market Details downgrade confirmation & gate preserva
     render(
       <PluginInstallReview
         spec="agistack.bot@0.3.6"
-        report={{ ...botInspect036, added_permissions: ['fs:write'] }}
+        report={{
+          ...botInspect036,
+          permissions_required: ['host_service:bot', 'fs:write'],
+          added_permissions: ['fs:write'],
+        }}
         profile="desktop"
         mode="update"
         canManageGrants
@@ -335,6 +339,43 @@ describe('C3-fix: Explicit Market Details downgrade confirmation & gate preserva
     );
     fireEvent.click(screen.getByTestId('plugin-downgrade-confirm'));
     expect(screen.getByTestId('plugin-confirm-install')).toBeDisabled();
+  });
+
+  it('allows downgrade when a newly required permission is already present in effective grants', async () => {
+    const onUpdate = vi.fn().mockResolvedValue(undefined);
+    const installedWithOptionalGrant: InstalledPluginDto = {
+      ...installedBot037,
+      permissions_optional: ['fs:read'],
+      permissions_granted: ['host_service:bot', 'fs:read'],
+    };
+    render(
+      <PluginInstallReview
+        spec="agistack.bot@0.3.6"
+        report={{
+          ...botInspect036,
+          permissions_required: ['host_service:bot', 'fs:read'],
+          added_permissions: ['fs:read'],
+        }}
+        profile="desktop"
+        mode="update"
+        canManageGrants
+        installedPlugins={[installedWithOptionalGrant]}
+        onInstall={vi.fn()}
+        onUpdate={onUpdate}
+      />,
+    );
+    expect(screen.queryByTestId('downgrade-perms-blocked')).toBeNull();
+    const confirmBox = screen.getByTestId('plugin-downgrade-confirm');
+    fireEvent.click(confirmBox);
+    const submit = screen.getByTestId('plugin-confirm-install');
+    expect(submit).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(submit);
+    });
+    expect(onUpdate).toHaveBeenCalledWith(
+      'agistack.bot',
+      expect.objectContaining({ target_version: '0.3.6', allow_downgrade: true, expected_sha256: SHA_036 }),
+    );
   });
 
   it('disables the already-installed version in online Market Details while allowing Switch to older compatible version', async () => {
