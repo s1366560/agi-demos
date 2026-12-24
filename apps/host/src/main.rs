@@ -18,6 +18,7 @@ mod cli;
 mod cloud_bootstrap;
 mod desktop_watchdog;
 mod headless;
+mod host_contracts_cli;
 mod identity_adapter;
 #[cfg(test)]
 use agistack_llm::echo as mock_model;
@@ -103,6 +104,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("migrate") => {
             cloud_bootstrap::run_migrate_cli().await?;
+            return Ok(());
+        }
+        Some("export-contracts") => {
+            host_contracts_cli::run(&arguments.collect::<Vec<_>>())
+                .map_err(std::io::Error::other)?;
             return Ok(());
         }
         _ => {}

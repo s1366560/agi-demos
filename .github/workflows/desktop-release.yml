@@ -49,6 +49,7 @@ jobs:
       apple_signed: ${{ steps.gates.outputs.apple_signed }}
       windows_signed: ${{ steps.gates.outputs.windows_signed }}
       release_repo: ${{ steps.gates.outputs.release_repo }}
+      cargo_workspace_version: ${{ steps.gates.outputs.cargo_workspace_version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -120,9 +121,11 @@ jobs:
           echo "$CRED_JSON"
           HAS_APPLE_SIGNING="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).hasAppleSigning))' "$CRED_JSON")"
           HAS_WINDOWS_SIGNING="false"
+          CARGO_WORKSPACE_VERSION="$(node -e 'const s=/\[workspace\.package\]([\s\S]*?)(?=\n\[|$)/.exec(require("node:fs").readFileSync("Cargo.toml","utf8")); const m=s && /^\s*version\s*=\s*"([^"]+)"/m.exec(s[1]); if(!m) process.exit(1); process.stdout.write(m[1]);')"
 
           GATE_JSON="$(node scripts/desktop-update-manifest.mjs check-release-gates \
             --tag "$TAG_OR_VERSION" --package-json apps/desktop/package.json \
+            --cargo-workspace-version "$CARGO_WORKSPACE_VERSION" \
             --trusted-keys apps/desktop/update-trusted-keys.json --release-repo "$RELEASE_REPO" \
             --channel "$CHANNEL" --dry-run "$DRY_RUN" \
             --has-apple-signing "$HAS_APPLE_SIGNING" --has-windows-signing "$HAS_WINDOWS_SIGNING" \
@@ -133,9 +136,9 @@ jobs:
             fs.appendFileSync(process.env.GITHUB_OUTPUT, [
               `version=${g.version}`, `channel=${g.channel}`, `dry_run=${process.argv[2]}`,
               `apple_signed=${g.appleSigned}`, `windows_signed=${g.windowsSigned}`,
-              `release_repo=${process.argv[3]}`,
+              `release_repo=${process.argv[3]}`, `cargo_workspace_version=${process.argv[4]}`,
             ].join("\n")+"\n");
-          ' "$GATE_JSON" "$DRY_RUN" "$RELEASE_REPO"
+          ' "$GATE_JSON" "$DRY_RUN" "$RELEASE_REPO" "$CARGO_WORKSPACE_VERSION"
 
   build-web:
     name: Build Web SPA Bundle
@@ -187,6 +190,7 @@ jobs:
             platform: linux
             builder_os: linux
             arch: x64
+            os_arch: linux-x86_64
             channel: latest
             resources_dir: apps/desktop/release/linux-unpacked/resources
           - runner: ubuntu-24.04-arm
@@ -194,6 +198,7 @@ jobs:
             platform: linux
             builder_os: linux
             arch: arm64
+            os_arch: linux-aarch64
             channel: latest
             resources_dir: apps/desktop/release/linux-arm64-unpacked/resources
           - runner: macos-15-intel
@@ -201,6 +206,7 @@ jobs:
             platform: darwin
             builder_os: mac
             arch: x64
+            os_arch: macos-x86_64
             channel: latest
             resources_dir: apps/desktop/release/mac/AGI Stack.app/Contents/Resources
           - runner: macos-15
@@ -208,6 +214,7 @@ jobs:
             platform: darwin
             builder_os: mac
             arch: arm64
+            os_arch: macos-aarch64
             channel: latest
             resources_dir: apps/desktop/release/mac-arm64/AGI Stack.app/Contents/Resources
           - runner: windows-2025
@@ -215,6 +222,7 @@ jobs:
             platform: win32
             builder_os: win
             arch: x64
+            os_arch: windows-x86_64
             channel: latest
             resources_dir: apps/desktop/release/win-unpacked/resources
           - runner: windows-11-arm
@@ -222,6 +230,7 @@ jobs:
             platform: win32
             builder_os: win
             arch: arm64
+            os_arch: windows-aarch64
             channel: latest-arm64
             resources_dir: apps/desktop/release/win-arm64-unpacked/resources
     runs-on: ${{ matrix.runner }}
@@ -248,6 +257,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          AGISTACK_RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
           CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
@@ -262,6 +272,7 @@ jobs:
             -e RUSTUP_TOOLCHAIN=1.100.1 \
             -e WORKSPACE="$GITHUB_WORKSPACE" \
             -e TARGET="$TARGET" \
+            -e AGISTACK_RELEASE_VERSION="$AGISTACK_RELEASE_VERSION" \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -e CARGO_TERM_COLOR=always \
@@ -289,6 +300,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           MACOSX_DEPLOYMENT_TARGET: "14.0"
+          AGISTACK_RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
           cargo build --locked --release -p agistack-host -p agistack-plugin-host --target "$TARGET"
@@ -310,6 +322,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           RUSTFLAGS: "-C link-arg=/Brepro"
+          AGISTACK_RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
           cargo build --locked --release -p agistack-host -p agistack-plugin-host --target "$TARGET"
@@ -473,16 +486,51 @@ jobs:
           fi
           node scripts/desktop-verify-os-signature.mjs "${verify_args[@]}"
 
+      - name: Export and validate packaged Host contracts
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          OS_ARCH: ${{ matrix.os_arch }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          RESOURCES_DIR: ${{ matrix.resources_dir }}
+        run: |
+          set -euo pipefail
+          CANONICAL_OS_ARCH="$(node scripts/desktop-host-contracts.mjs canonical-os-arch --platform "$PLATFORM" --arch "$ARCH")"
+          if [[ "$CANONICAL_OS_ARCH" != "$OS_ARCH" ]]; then
+            echo "ERROR: Matrix os_arch '$OS_ARCH' != canonical '$CANONICAL_OS_ARCH'." >&2
+            exit 1
+          fi
+          EXE_EXT=""
+          if [[ "$PLATFORM" == "win32" ]]; then EXE_EXT=".exe"; fi
+          HOST_BIN="$RESOURCES_DIR/agistack-host$EXE_EXT"
+          CONTRACT_FILE="$RUNNER_TEMP/host-contracts-${CANONICAL_OS_ARCH}.json"
+          rm -f "$CONTRACT_FILE" "$CONTRACT_FILE.tmp"
+          "$HOST_BIN" export-contracts \
+            --profile desktop \
+            --expected-version "$VERSION" \
+            --expected-os-arch "$CANONICAL_OS_ARCH" \
+            --require-plugin-host > "$CONTRACT_FILE.tmp"
+          mv "$CONTRACT_FILE.tmp" "$CONTRACT_FILE"
+          node scripts/desktop-host-contracts.mjs validate-export \
+            --file "$CONTRACT_FILE" \
+            --version "$VERSION" \
+            --os-arch "$CANONICAL_OS_ARCH" \
+            --profile desktop \
+            --require-plugin-host true
+
       - name: Collect canonical release artifacts for upload
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
           ARCH: ${{ matrix.arch }}
+          OS_ARCH: ${{ matrix.os_arch }}
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
           OUT_DIR="$RUNNER_TEMP/pkg-upload"
           rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR"
+          cp "$RUNNER_TEMP/host-contracts-${OS_ARCH}.json" "$OUT_DIR/host-contracts-${OS_ARCH}.json"
           if [[ "$PLATFORM" == "darwin" ]]; then
             cp "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.zip" "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.zip.blockmap" "apps/desktop/release/AGI-Stack-${VERSION}-mac-${ARCH}.dmg" "$OUT_DIR/"
             cp "apps/desktop/release/latest-mac.yml" "$OUT_DIR/latest-mac-${ARCH}.yml"
@@ -540,9 +588,13 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/release-staging
 
-      - name: Merge macOS manifests, sign, verify, and checksum release
+      - name: Merge macOS manifests, host contracts, sign, verify, and checksum release
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
+          CHANNEL: ${{ needs.preflight.outputs.channel }}
+          APPLE_SIGNED: ${{ needs.preflight.outputs.apple_signed }}
+          WINDOWS_SIGNED: ${{ needs.preflight.outputs.windows_signed }}
+          RELEASE_REPO: ${{ needs.preflight.outputs.release_repo }}
           DRY_RUN: ${{ needs.preflight.outputs.dry_run }}
           DESKTOP_UPDATE_SIGNING_KEY_B64: ${{ secrets.DESKTOP_UPDATE_SIGNING_KEY_B64 }}
         run: |
@@ -556,6 +608,17 @@ jobs:
             --inputs "$STAGE_DIR" \
             --out "$STAGE_DIR/latest-mac.yml"
           rm -f "$STAGE_DIR/latest-mac-arm64.yml" "$STAGE_DIR/latest-mac-x64.yml"
+
+          # Merge and reconcile all 6 per-platform Host contract exports into canonical host-contracts.json.
+          node scripts/desktop-host-contracts.mjs merge \
+            --inputs "$STAGE_DIR" \
+            --out "$STAGE_DIR/host-contracts.json" \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            --release-repo "$RELEASE_REPO" \
+            --apple-signed "$APPLE_SIGNED" \
+            --windows-signed "$WINDOWS_SIGNED"
+          rm -f "$STAGE_DIR"/host-contracts-*.json
 
           # Prepare Ed25519 signing key (ephemeral keypair allowed in dry_run when secret is absent).
           rm -f "$KEY_FILE"
@@ -575,15 +638,31 @@ jobs:
             exit 1
           fi
 
-          node scripts/desktop-update-manifest.mjs sign --dir "$STAGE_DIR" --key "$KEY_FILE"
+          node scripts/desktop-update-manifest.mjs sign --dir "$STAGE_DIR" --key "$KEY_FILE" --require-host-contracts
           rm -f "$KEY_FILE"
-          node scripts/desktop-update-manifest.mjs verify --dir "$STAGE_DIR" --trusted-keys "$TRUSTED_KEYS" --version "$VERSION" --require-all-arches
           (cd "$STAGE_DIR" && rm -f SHA256SUMS.txt && LC_ALL=C find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%P\0' | LC_ALL=C sort -z | xargs -0 -r sha256sum > SHA256SUMS.txt)
           test -s "$STAGE_DIR/SHA256SUMS.txt"
 
-          # Assert exact 23 staged release files (6 installers + 2 DMGs + 4 blockmaps + 5 manifests + 5 sigs + SHA256SUMS.txt).
+          # Assert exact 25 staged release files (6 installers + 2 DMGs + 4 blockmaps + 5 manifests + 5 manifest sigs + host-contracts.json + host-contracts.json.sig + SHA256SUMS.txt).
           STAGED_COUNT="$(find "$STAGE_DIR" -maxdepth 1 -type f | wc -l | tr -d ' ')"
-          if [[ "$STAGED_COUNT" -ne 23 ]]; then echo "ERROR: Expected exactly 23 staged release files, found $STAGED_COUNT." >&2; exit 1; fi
+          if [[ "$STAGED_COUNT" -ne 25 ]]; then echo "ERROR: Expected exactly 25 staged release files, found $STAGED_COUNT." >&2; exit 1; fi
+
+          node scripts/desktop-update-manifest.mjs verify \
+            --dir "$STAGE_DIR" \
+            --trusted-keys "$TRUSTED_KEYS" \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            --require-all-arches \
+            --require-host-contracts \
+            --require-sha256sums
+          node scripts/desktop-host-contracts.mjs verify \
+            --dir "$STAGE_DIR" \
+            --trusted-keys "$TRUSTED_KEYS" \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            --required-channel "$CHANNEL" \
+            --require-all-arches true \
+            --require-sha256sums true
 
       - name: Clean up temporary signing key
         if: always()
@@ -603,7 +682,7 @@ jobs:
           DRY_DIR="$RUNNER_TEMP/dry-run-manifests"
           rm -rf "$DRY_DIR"
           mkdir -p "$DRY_DIR"
-          cp "$STAGE_DIR"/latest*.yml "$STAGE_DIR"/latest*.yml.sig "$STAGE_DIR/SHA256SUMS.txt" "$DRY_DIR/"
+          cp "$STAGE_DIR"/latest*.yml "$STAGE_DIR"/latest*.yml.sig "$STAGE_DIR/host-contracts.json" "$STAGE_DIR/host-contracts.json.sig" "$STAGE_DIR/SHA256SUMS.txt" "$DRY_DIR/"
 
           MAC_STATUS="blocked_unsigned (macOS ad-hoc bundle seal only; requires Apple Developer ID + App Store Connect API Key notarization for Gatekeeper and auto-update)"
           if [[ "$APPLE_SIGNED" == "true" ]]; then
@@ -631,6 +710,14 @@ jobs:
           while IFS= read -r -d '' f; do
             echo "| \`$(basename "$f")\` | $(stat -c '%s' "$f") |" >> "$GITHUB_STEP_SUMMARY"
           done < <(find "$STAGE_DIR" -maxdepth 1 -type f -print0 | LC_ALL=C sort -z)
+          node -e '
+            const fs=require("node:fs"), doc=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
+            const lines=["\n### Per-Platform Host Contracts & Binary Digests\n","| Platform | Host Version | host_api | Embedded Host SHA-256 | Plugin Host SHA-256 | Installer SHA-256 |","| --- | --- | --- | --- | --- | --- |"];
+            for (const [k,v] of Object.entries(doc.platforms)) {
+              lines.push(`| \`${k}\` | \`${v.host_version}\` | \`${v.host_api}\` | \`${v.host_binary_sha256}\` | \`${v.plugin_host_binary_sha256}\` | \`${v.installer_sha256}\` |`);
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n")+"\n");
+          ' "$STAGE_DIR/host-contracts.json"
 
       - name: Upload verified dry-run manifests and checksums
         if: needs.preflight.outputs.dry_run == 'true'
@@ -656,8 +743,8 @@ jobs:
           TAG="v${VERSION}"
           mapfile -t ASSETS < <(find "$STAGE_DIR" -maxdepth 1 -type f | LC_ALL=C sort)
           EXPECTED_COUNT="${#ASSETS[@]}"
-          if [[ "$EXPECTED_COUNT" -ne 23 ]]; then
-            echo "ERROR: Expected exactly 23 staged release assets, found $EXPECTED_COUNT." >&2
+          if [[ "$EXPECTED_COUNT" -ne 25 ]]; then
+            echo "ERROR: Expected exactly 25 staged release assets, found $EXPECTED_COUNT." >&2
             exit 1
           fi
 
@@ -701,8 +788,16 @@ jobs:
           | Tag | \`$TAG\` |
           | Repository | \`$RELEASE_REPO\` |
           | Channel | \`$CHANNEL\` |
-          | Update Manifest Trust | Ed25519 detached \`.sig\` + SHA-512 + \`SHA256SUMS.txt\` verified |
+          | Update Manifest Trust | Ed25519 detached \`.sig\` (manifests + \`host-contracts.json\`) + SHA-512 + \`SHA256SUMS.txt\` verified |
           | Apple OS Signed | \`$APPLE_SIGNED\` |
           | Windows OS Signed | \`$WINDOWS_SIGNED\` |
           | Uploaded Assets | $REMOTE_COUNT |
           EOF
+          node -e '
+            const fs=require("node:fs"), doc=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
+            const lines=["\n### Per-Platform Host Contracts & Binary Digests\n","| Platform | Host Version | host_api | Embedded Host SHA-256 | Plugin Host SHA-256 | Installer SHA-256 |","| --- | --- | --- | --- | --- | --- |"];
+            for (const [k,v] of Object.entries(doc.platforms)) {
+              lines.push(`| \`${k}\` | \`${v.host_version}\` | \`${v.host_api}\` | \`${v.host_binary_sha256}\` | \`${v.plugin_host_binary_sha256}\` | \`${v.installer_sha256}\` |`);
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n")+"\n");
+          ' "$STAGE_DIR/host-contracts.json"
