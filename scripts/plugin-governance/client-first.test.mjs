@@ -115,7 +115,7 @@ function makeSignedDesktopRelease({
     trustedKeys,
     release: {
       source,
-      tag: `desktop-v${version}`,
+      tag: `v${version}`,
       version,
       channel: prerelease ? 'beta' : 'stable',
       prerelease,

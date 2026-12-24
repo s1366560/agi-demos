@@ -155,6 +155,7 @@ jobs:
       - name: Run Client-First contract and runtime-feature publisher gate
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DESKTOP_RELEASE_REPO: ${{ vars.DESKTOP_RELEASE_REPO || 's1366560/agi-stack-releases' }}
         run: |
           set -euo pipefail
           LIVE_V2_DIR="$RUNNER_TEMP/live-v2"
@@ -167,7 +168,7 @@ jobs:
             --v2-index "$LIVE_V2_DIR/index.json" \
             --policy market/host-compatibility.json \
             --trusted-client-keys apps/desktop/update-trusted-keys.json \
-            --github-repo "$GITHUB_REPOSITORY"
+            --desktop-release-repo "$DESKTOP_RELEASE_REPO"
 
       - uses: actions/download-artifact@v8
         if: needs.programs.outputs.source == 'build'

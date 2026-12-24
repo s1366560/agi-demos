@@ -11,6 +11,7 @@ import {
 import {
   compareSemver,
   isPrerelease,
+  parseSemver,
   trySatisfiesRange,
   validateSemverRange,
 } from './semver.mjs';
@@ -23,6 +24,29 @@ export const DESKTOP_REQUIRED_PLATFORMS = Object.freeze([
   'linux-x86_64',
   'linux-aarch64',
 ]);
+
+/**
+ * Parse canonical Desktop GitHub Release tags published in the dedicated
+ * Desktop release repository (e.g. `v0.2.0`, `v0.2.0-beta.1`, `v0.3.0`).
+ * Rejects non-canonical tags (`desktop-v*`, plugin tags, malformed SemVer).
+ */
+export function parseDesktopReleaseTag(rawTag) {
+  if (typeof rawTag !== 'string') return null;
+  const trimmed = rawTag.trim();
+  if (!trimmed.startsWith('v')) return null;
+  const verRaw = trimmed.slice(1);
+  if (!verRaw) return null;
+  try {
+    const parsed = parseSemver(verRaw);
+    return {
+      tag: trimmed,
+      version: parsed.raw,
+      prerelease: parsed.prerelease.length > 0,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function compareSchemaVersions(a, b) {
   const parse = (raw) => String(raw ?? '2.0').split('.').map((n) => Number.parseInt(n, 10) || 0);
@@ -117,8 +141,35 @@ export function verifyClientReleaseReadiness({
     };
   }
 
+  // 2.5) Strictly validate canonical Desktop release tag format (`v<semver>`) and bind it to version.
+  let tagVersion = null;
+  if (release.tag !== undefined && release.tag !== null) {
+    const parsedTag = parseDesktopReleaseTag(release.tag);
+    if (!parsedTag) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_TAG_INVALID',
+        message: `Client release tag '${String(release.tag)}' does not match canonical Desktop release tag format 'v<semver>'`,
+      };
+    }
+    tagVersion = parsedTag.version;
+    if (
+      typeof release.version === 'string'
+      && release.version.trim()
+      && release.version.trim() !== tagVersion
+    ) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_TAG_INVALID',
+        message: `Client release tag '${release.tag}' version '${tagVersion}' mismatches declared version '${release.version.trim()}'`,
+      };
+    }
+  }
+
   // 3) Enforce channel discipline: beta Desktop unlocks prerelease plugins ONLY, never stable.
-  const isBeta = release.prerelease === true || release.channel === 'beta';
+  const isBeta = release.prerelease === true
+    || release.channel === 'beta'
+    || (tagVersion !== null && isPrerelease(tagVersion));
   if (requiredChannel === 'stable' && isBeta) {
     return {
       ready: false,
@@ -177,9 +228,8 @@ export function verifyClientReleaseReadiness({
   //    plus actual installer presence & SHA256SUMS.txt binding for all 6 platforms.
   const verifiedPlatforms = new Set();
   const missingInstallers = [];
-  let verifiedVersion = typeof release.version === 'string' && release.version.trim()
-    ? release.version.trim()
-    : null;
+  let verifiedVersion = tagVersion
+    ?? (typeof release.version === 'string' && release.version.trim() ? release.version.trim() : null);
   try {
     for (const name of UNIFIED_MANIFEST_NAMES) {
       const payloadBuf = toUtf8Buffer(assets[name]);

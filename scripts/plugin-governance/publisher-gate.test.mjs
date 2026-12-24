@@ -24,9 +24,11 @@ import { loadWorkspaceInventory } from './inventory.mjs';
 import { createMockMarketAdapter } from './mock-market.mjs';
 import { PUBLISH_STATE, runPublishStateMachine } from './publish-state-machine.mjs';
 import {
+  DEFAULT_DESKTOP_RELEASE_REPO,
   auditBaselineRollbackCoverage,
   evaluatePublisherGate,
   fetchGithubDesktopReleases,
+  parseDesktopReleaseTag,
 } from './publisher-gate.mjs';
 import { applyReleasePlanTransaction } from './tx-sync.mjs';
 import { buildReleasePlan } from './version-planner.mjs';
@@ -92,7 +94,7 @@ function makeSignedDesktopRelease({
     trustedKeys,
     release: {
       source: 'github_release',
-      tag: `desktop-v${version}`,
+      tag: `v${version}`,
       version,
       channel,
       prerelease,
@@ -523,47 +525,228 @@ test('baseline rollback audit blocks beta-as-stable forgery and flags missing de
   assert.equal(cleanAudit.unverified_rollback_entries.length, 0);
 });
 
-test('fetchGithubDesktopReleases paginates past plugin releases to discover desktop-v* releases', async () => {
-  const stable030 = makeSignedDesktopRelease({ version: '0.3.0', capabilities: ['execution:process', 'activation:on_tool'] });
-  const page1 = [{ tag_name: 'agistack.bot@0.4.0', draft: false, prerelease: false, assets: [] }];
-  const page2 = [{
-    tag_name: 'desktop-v0.3.0',
-    draft: false,
+test('fetchGithubDesktopReleases targets s1366560/agi-stack-releases v<semver> tags, unlocks stable on qualified v0.3.0, and fails closed on beta/draft/missing-assets/bad-sig/unknown-tag', async (t) => {
+  assert.equal(DEFAULT_DESKTOP_RELEASE_REPO, 's1366560/agi-stack-releases');
+  assert.deepEqual(parseDesktopReleaseTag('v0.2.0'), { tag: 'v0.2.0', version: '0.2.0', prerelease: false });
+  assert.deepEqual(parseDesktopReleaseTag('v0.2.0-beta.1'), { tag: 'v0.2.0-beta.1', version: '0.2.0-beta.1', prerelease: true });
+  for (const badTag of ['desktop-v0.3.0', 'agistack.bot@0.4.0', '0.3.0', 'v0.3', 'vnot-semver', 'latest', '']) {
+    assert.equal(parseDesktopReleaseTag(badTag), null, `expected null for non-canonical tag '${badTag}'`);
+  }
+
+  const stable030 = makeSignedDesktopRelease({
+    version: '0.3.0',
+    channel: 'stable',
     prerelease: false,
+    capabilities: ['execution:process', 'activation:on_tool'],
+    serviceContracts: { bot: ['2.0.0', '2.1.0'] },
+  });
+  const beta030 = makeSignedDesktopRelease({
+    version: '0.3.0-beta.1',
+    channel: 'beta',
+    prerelease: true,
+    capabilities: ['execution:process', 'activation:on_tool'],
+    serviceContracts: { bot: ['2.0.0', '2.1.0'] },
+  });
+  // Realistic shipped v0.2.0 shape: all 5 manifests + .sig + SHA256SUMS.txt + 6 installers,
+  // but NO host-contracts.json / host-contracts.json.sig (must be recognized as v0.2.0 and fail NOT_READY, never empty list).
+  const realShape020 = makeSignedDesktopRelease({
+    version: '0.2.0',
+    channel: 'stable',
+    prerelease: false,
+    capabilities: ['execution:process'],
+    serviceContracts: { bot: ['2.0.0'] },
+  });
+  delete realShape020.release.assets['host-contracts.json'];
+  delete realShape020.release.assets['host-contracts.json.sig'];
+
+  const toApiRelease = (rel, overrides = {}) => ({
+    tag_name: rel.tag,
+    draft: rel.draft === true,
+    prerelease: rel.prerelease === true,
     assets: [
-      ...Object.keys(stable030.release.assets).map((name) => ({
+      ...Object.keys(rel.assets).map((name) => ({
         name,
-        browser_download_url: `https://example.test/assets/${name}`,
+        browser_download_url: `https://release-assets.test/${rel.tag}/${name}`,
       })),
-      ...stable030.release.asset_names.map((name) => ({
+      ...rel.asset_names.map((name) => ({
         name,
-        browser_download_url: `https://example.test/installers/${name}`,
+        browser_download_url: `https://release-assets.test/${rel.tag}/${name}`,
       })),
     ],
-  }];
-  const fetchImpl = async (url) => {
-    if (url.endsWith('per_page=100')) {
+    ...overrides,
+  });
+
+  const assetPayloads = new Map();
+  for (const rel of [stable030.release, beta030.release, realShape020.release]) {
+    for (const [name, content] of Object.entries(rel.assets)) {
+      assetPayloads.set(`https://release-assets.test/${rel.tag}/${name}`, content);
+    }
+  }
+
+  // Simulate TWO repos:
+  // - Source repo (s1366560/agi-stack): ONLY plugin tags (agistack.*@*), ZERO Desktop releases!
+  // - Dedicated Desktop release repo (s1366560/agi-stack-releases): real v0.2.0, v0.3.0-beta.1, draft v0.3.0, unknown tags, and page-2 qualified v0.3.0.
+  const makeFetch = (releaseRepoPages) => async (url) => {
+    if (url.includes('/repos/s1366560/agi-stack/releases')) {
       return {
         ok: true,
         status: 200,
-        headers: new Map([['link', '<https://api.github.com/repos/o/r/releases?per_page=100&page=2>; rel="next"']]),
-        json: async () => page1,
+        headers: new Map(),
+        json: async () => [
+          { tag_name: 'agistack.subagent-team@0.3.10', draft: false, prerelease: false, assets: [] },
+          { tag_name: 'agistack.bot@0.4.0', draft: false, prerelease: false, assets: [] },
+        ],
       };
     }
-    if (url.endsWith('page=2')) {
-      return { ok: true, status: 200, headers: new Map(), json: async () => page2 };
+    if (url.includes('/repos/s1366560/agi-stack-releases/releases')) {
+      const pageMatch = /[?&]page=(\d+)/.exec(url);
+      const pageIdx = pageMatch ? Number.parseInt(pageMatch[1], 10) - 1 : 0;
+      const hasNext = pageIdx + 1 < releaseRepoPages.length;
+      const headers = new Map();
+      if (hasNext) {
+        headers.set('link', `<https://api.github.com/repos/s1366560/agi-stack-releases/releases?per_page=100&page=${pageIdx + 2}>; rel="next"`);
+      }
+      return { ok: true, status: 200, headers, json: async () => releaseRepoPages[pageIdx] ?? [] };
     }
-    const name = url.split('/').pop();
-    return { ok: true, status: 200, text: async () => stable030.release.assets[name] };
+    if (assetPayloads.has(url)) {
+      return { ok: true, status: 200, text: async () => assetPayloads.get(url) };
+    }
+    return { ok: false, status: 404, text: async () => 'not found' };
   };
-  const releases = await fetchGithubDesktopReleases({ repo: 'o/r', token: '', fetchImpl });
-  assert.equal(releases.length, 1);
-  assert.equal(releases[0].tag, 'desktop-v0.3.0');
-  const check = verifyClientReleaseReadiness({
-    release: releases[0],
-    trustedKeys: stable030.trustedKeys,
+
+  // Build synthetic workspace with a brand-new unpublished stable plugin requiring activation:on_tool (non-empty new_releases!).
+  const ws = createSyntheticWorkspace(t, { includeCurated: false });
+  const inv0 = loadWorkspaceInventory(ws.root);
+  const v2Index0 = {
+    schema_version: 2,
+    version: 2,
+    host_releases: DESKTOP_020_POLICY.host_releases,
+    packages: inv0.officialPlugins.map((p) => ({
+      id: p.id,
+      version: p.version,
+      versions: [{ version: p.version, contracts: { schema_version: p.schemaVersion, host_api: p.hostApiRange, required_capabilities: p.requiredCapabilities } }],
+    })),
+  };
+  const agentDir = path.join(ws.root, 'plugins/agistack.agent-runtime');
+  fs.writeFileSync(
+    path.join(agentDir, 'agistack-plugin.toml'),
+    fs.readFileSync(path.join(agentDir, 'agistack-plugin.toml'), 'utf8')
+      .replace('schema_version = "2.1"', 'schema_version = "2.2"')
+      .replace('version = "0.3.13"', 'version = "0.3.14"')
+      .replace('host_api = "^0.2.0"', 'host_api = "^0.2.0"\nrequired_capabilities = ["activation:on_tool"]')
+      .replace('[runtime]', '[runtime]\nactivation = "on_tool"'),
+  );
+  fs.writeFileSync(
+    path.join(agentDir, 'backend/Cargo.toml'),
+    fs.readFileSync(path.join(agentDir, 'backend/Cargo.toml'), 'utf8').replace('version = "0.3.13"', 'version = "0.3.14"'),
+  );
+  fs.writeFileSync(
+    path.join(agentDir, 'ui/package.json'),
+    fs.readFileSync(path.join(agentDir, 'ui/package.json'), 'utf8').replace('"0.3.13"', '"0.3.14"'),
+  );
+  const invNew = loadWorkspaceInventory(ws.root);
+  const policyWithCap = {
+    ...DESKTOP_020_POLICY,
+    legacy_v1_caps: { ...DESKTOP_020_POLICY.legacy_v1_caps, 'agistack.agent-runtime': '0.3.13' },
+  };
+  const allKeys = { ...stable030.trustedKeys, ...beta030.trustedKeys, ...realShape020.trustedKeys };
+
+  // 1) Source repo has 0 Desktop releases -> BLOCK_CLIENT_NOT_RELEASED.
+  const srcReleases = await fetchGithubDesktopReleases({
+    repo: 's1366560/agi-stack',
+    token: '',
+    fetchImpl: makeFetch([]),
+  });
+  assert.equal(srcReleases.length, 0);
+  const gateFromSrc = evaluatePublisherGate({
+    inventory: invNew,
+    v2Index: v2Index0,
+    policy: policyWithCap,
+    clientReleases: srcReleases,
+    trustedClientKeys: allKeys,
+  });
+  assert.equal(gateFromSrc.status, 'BLOCKED');
+  assert.deepEqual(gateFromSrc.new_releases, ['agistack.agent-runtime@0.3.14']);
+  assert.equal(gateFromSrc.blockers[0].code, 'BLOCK_CLIENT_NOT_RELEASED');
+
+  // 2) Release repo with ONLY real-shape v0.2.0 (missing host-contracts.json) + v0.3.0-beta.1 + draft v0.3.0 + unknown tag desktop-v0.3.0:
+  //    v0.2.0 IS recognized (NOT empty list!) and fails BLOCK_CLIENT_ASSETS_INCOMPLETE;
+  //    v0.3.0-beta.1 does NOT unlock stable (BLOCK_CLIENT_CHANNEL_MISMATCH);
+  //    draft v0.3.0 fails BLOCK_CLIENT_DRAFT_RELEASE; unknown tag desktop-v0.3.0 is ignored.
+  const preReleases = await fetchGithubDesktopReleases({
+    repo: DEFAULT_DESKTOP_RELEASE_REPO,
+    token: '',
+    fetchImpl: makeFetch([[
+      toApiRelease(stable030.release, { tag_name: 'desktop-v0.3.0' }), // unknown tag convention -> ignored
+      toApiRelease(stable030.release, { draft: true }), // draft -> BLOCK_CLIENT_DRAFT_RELEASE
+      toApiRelease(beta030.release), // beta -> BLOCK_CLIENT_CHANNEL_MISMATCH
+      toApiRelease(realShape020.release), // real v0.2.0 shape -> BLOCK_CLIENT_ASSETS_INCOMPLETE
+    ]]),
+  });
+  assert.deepEqual(preReleases.map((r) => r.tag), ['v0.3.0', 'v0.3.0-beta.1', 'v0.2.0']);
+  const v020Check = verifyClientReleaseReadiness({
+    release: preReleases.find((r) => r.tag === 'v0.2.0'),
+    trustedKeys: allKeys,
+    requiredChannel: 'stable',
+  });
+  assert.equal(v020Check.ready, false);
+  assert.equal(v020Check.code, 'BLOCK_CLIENT_ASSETS_INCOMPLETE');
+  assert.ok(v020Check.missing_assets.includes('host-contracts.json'));
+
+  const gatePreStable = evaluatePublisherGate({
+    inventory: invNew,
+    v2Index: v2Index0,
+    policy: policyWithCap,
+    clientReleases: preReleases,
+    trustedClientKeys: allKeys,
+  });
+  assert.equal(gatePreStable.status, 'BLOCKED');
+
+  // 3) Release repo with qualified 6-platform stable v0.3.0 on page 2 -> POSITIVE READY unlocking agistack.agent-runtime@0.3.14!
+  const readyReleases = await fetchGithubDesktopReleases({
+    repo: DEFAULT_DESKTOP_RELEASE_REPO,
+    token: '',
+    fetchImpl: makeFetch([
+      [toApiRelease(beta030.release), toApiRelease(realShape020.release)],
+      [toApiRelease(stable030.release)],
+    ]),
+  });
+  const gateReady = evaluatePublisherGate({
+    inventory: invNew,
+    v2Index: v2Index0,
+    policy: policyWithCap,
+    clientReleases: readyReleases,
+    trustedClientKeys: allKeys,
+  });
+  assert.equal(gateReady.status, 'READY');
+  assert.deepEqual(gateReady.new_releases, ['agistack.agent-runtime@0.3.14']);
+  assert.equal(gateReady.blockers.length, 0);
+
+  // 4) Direct verifyClientReleaseReadiness rejects unknown tag, tag/version mismatch, and untrusted signature.
+  const unknownTagCheck = verifyClientReleaseReadiness({
+    release: { ...stable030.release, tag: 'desktop-v0.3.0' },
+    trustedKeys: allKeys,
     requiredChannel: 'stable',
     requiredCapabilities: ['activation:on_tool'],
   });
-  assert.equal(check.ready, true);
+  assert.equal(unknownTagCheck.ready, false);
+  assert.equal(unknownTagCheck.code, 'BLOCK_CLIENT_TAG_INVALID');
+
+  const mismatchedTagCheck = verifyClientReleaseReadiness({
+    release: { ...stable030.release, tag: 'v0.3.1', version: '0.3.0' },
+    trustedKeys: allKeys,
+    requiredChannel: 'stable',
+    requiredCapabilities: ['activation:on_tool'],
+  });
+  assert.equal(mismatchedTagCheck.ready, false);
+  assert.equal(mismatchedTagCheck.code, 'BLOCK_CLIENT_TAG_INVALID');
+
+  const badSigCheck = verifyClientReleaseReadiness({
+    release: stable030.release,
+    trustedKeys: beta030.trustedKeys, // wrong publisher key!
+    requiredChannel: 'stable',
+    requiredCapabilities: ['activation:on_tool'],
+  });
+  assert.equal(badSigCheck.ready, false);
+  assert.equal(badSigCheck.code, 'BLOCK_CLIENT_SIGNATURE_INVALID');
 });

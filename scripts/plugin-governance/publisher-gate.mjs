@@ -2,9 +2,13 @@
 // Legacy v1 compatibility protection, Client-First 6-platform signed Desktop
 // release verification, and baseline rollback-coverage auditing.
 import { UNIFIED_MANIFEST_NAMES } from '../desktop-update-manifest.mjs';
-import { findReadyClientRelease } from './client-readiness.mjs';
+import { findReadyClientRelease, parseDesktopReleaseTag } from './client-readiness.mjs';
 import { auditPluginContractChange } from './contract-audit.mjs';
 import { isPrerelease, trySatisfiesRange } from './semver.mjs';
+
+export const DEFAULT_DESKTOP_RELEASE_REPO = 's1366560/agi-stack-releases';
+const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export { parseDesktopReleaseTag };
 
 function compareSchemaVersions(a, b) {
   const parse = (raw) => String(raw ?? '2.0').split('.').map((n) => Number.parseInt(n, 10) || 0);
@@ -237,18 +241,22 @@ function parseNextLink(linkHeader) {
 }
 
 /**
- * Fetch real Desktop GitHub Releases (desktop-v*) across paginated release lists
- * and download their small verification assets (5 unified manifests + .sig,
- * SHA256SUMS.txt, host-contracts.json + .sig) using read-only GitHub API access.
- * Never treats drafts or PR CI as releases.
+ * Fetch real Desktop GitHub Releases (`v<semver>`) from the dedicated Desktop
+ * release repository (`vars.DESKTOP_RELEASE_REPO || 's1366560/agi-stack-releases'`)
+ * across paginated release lists and download their small verification assets
+ * (5 unified manifests + .sig, SHA256SUMS.txt, host-contracts.json + .sig) using
+ * read-only public GitHub API access. Never treats drafts, unknown tags, or PR CI as releases.
  */
 export async function fetchGithubDesktopReleases({
-  repo,
+  repo = DEFAULT_DESKTOP_RELEASE_REPO,
   token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '',
-  tagPrefix = 'desktop-v',
   maxPages = 10,
   fetchImpl = globalThis.fetch,
-}) {
+} = {}) {
+  const targetRepo = typeof repo === 'string' && repo.trim() ? repo.trim() : DEFAULT_DESKTOP_RELEASE_REPO;
+  if (!GITHUB_REPO_RE.test(targetRepo)) {
+    throw new Error(`Invalid Desktop release repository '${String(repo)}'`);
+  }
   const headers = {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'agistack-plugin-governance',
@@ -264,33 +272,37 @@ export async function fetchGithubDesktopReleases({
   ]);
 
   const releases = [];
-  let nextUrl = `https://api.github.com/repos/${repo}/releases?per_page=100`;
+  let nextUrl = `https://api.github.com/repos/${targetRepo}/releases?per_page=100`;
   for (let page = 0; page < maxPages && nextUrl; page += 1) {
     const resp = await fetchImpl(nextUrl, { headers });
     if (!resp.ok) {
-      throw new Error(`Failed to fetch GitHub releases for ${repo}: HTTP ${resp.status}`);
+      throw new Error(`Failed to fetch GitHub releases for ${targetRepo}: HTTP ${resp.status}`);
     }
     const rawReleases = await resp.json();
     for (const rel of Array.isArray(rawReleases) ? rawReleases : []) {
-      const tag = String(rel?.tag_name ?? '');
-      if (!tag.startsWith(tagPrefix)) continue;
-      const version = tag.slice(tagPrefix.length);
+      const parsedTag = parseDesktopReleaseTag(rel?.tag_name);
+      if (!parsedTag) continue;
+      const isDraft = rel.draft === true;
+      const isPre = rel.prerelease === true || parsedTag.prerelease;
       const assetList = Array.isArray(rel.assets) ? rel.assets : [];
       const assetNames = assetList.map((a) => String(a?.name ?? '')).filter(Boolean);
       const assets = {};
-      for (const asset of assetList) {
-        if (!wantedAssetNames.has(asset.name) || !asset.browser_download_url) continue;
-        const assetResp = await fetchImpl(asset.browser_download_url, { headers: { 'User-Agent': 'agistack-plugin-governance' } });
-        if (!assetResp.ok) continue;
-        assets[asset.name] = await assetResp.text();
+      if (!isDraft) {
+        for (const asset of assetList) {
+          if (!wantedAssetNames.has(asset.name) || !asset.browser_download_url) continue;
+          const assetResp = await fetchImpl(asset.browser_download_url, { headers: { 'User-Agent': 'agistack-plugin-governance' } });
+          if (!assetResp.ok) continue;
+          assets[asset.name] = await assetResp.text();
+        }
       }
       releases.push({
         source: 'github_release',
-        tag,
-        version,
-        channel: rel.prerelease ? 'beta' : 'stable',
-        prerelease: rel.prerelease === true,
-        draft: rel.draft === true,
+        repo: targetRepo,
+        tag: parsedTag.tag,
+        version: parsedTag.version,
+        channel: isPre ? 'beta' : 'stable',
+        prerelease: isPre,
+        draft: isDraft,
         asset_names: assetNames,
         assets,
       });

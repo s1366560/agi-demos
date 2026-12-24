@@ -15,7 +15,11 @@ import { loadWorkspaceInventory } from './inventory.mjs';
 import { createMockMarketAdapter } from './mock-market.mjs';
 import { verifyReleasePlan } from './plan-validator.mjs';
 import { PUBLISH_STATE, runPublishStateMachine } from './publish-state-machine.mjs';
-import { evaluatePublisherGate, fetchGithubDesktopReleases } from './publisher-gate.mjs';
+import {
+  DEFAULT_DESKTOP_RELEASE_REPO,
+  evaluatePublisherGate,
+  fetchGithubDesktopReleases,
+} from './publisher-gate.mjs';
 import { parseToml } from './toml.mjs';
 import { applyReleasePlanTransaction } from './tx-sync.mjs';
 import { buildReleasePlan, formatPlanMarkdown } from './version-planner.mjs';
@@ -24,7 +28,7 @@ const USAGE = `Usage: node scripts/plugin-governance/cli.mjs <command> [options]
   inventory         [--root <dir>] [--json]
   deps              [--root <dir>] [--plugin <id>] [--changed-files <a,b>] [--json]
   contract-audit    [--root <dir>] [--baseline <file>] [--policy <file>] [--json]
-  publisher-gate    [--root <dir>] --v2-index <file> [--policy <file>] [--client-releases <file>] [--trusted-client-keys <file>] [--github-repo <owner/repo>] [--json]
+  publisher-gate    [--root <dir>] --v2-index <file> [--policy <file>] [--client-releases <file>] [--trusted-client-keys <file>] [--desktop-release-repo <owner/repo>] [--json]
   snapshot-baseline [--root <dir>]
   precheck          [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--enforce-contract-audit] [--client-releases <file>] [--trusted-client-keys <file>] [--format json|markdown] [--strict-no-manual-bump]
   plan              [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--enforce-contract-audit] [--client-releases <file>] [--trusted-client-keys <file>] [--source-sha <sha>] [--format json|markdown]
@@ -369,20 +373,25 @@ async function runPublisherGate(root, opts) {
     ? JSON.parse(readFileSync(keysPath, 'utf8'))
     : {};
   let clientReleases = [];
+  const desktopReleaseRepo = typeof opts['desktop-release-repo'] === 'string'
+    ? opts['desktop-release-repo']
+    : typeof opts['github-repo'] === 'string'
+      ? opts['github-repo']
+      : DEFAULT_DESKTOP_RELEASE_REPO;
   if (typeof opts['client-releases'] === 'string') {
     const parsed = JSON.parse(readFileSync(path.resolve(root, opts['client-releases']), 'utf8'));
     if (!Array.isArray(parsed)) {
       throw new Error(`--client-releases file '${opts['client-releases']}' must contain a JSON array`);
     }
     clientReleases = parsed;
-  } else if (typeof opts['github-repo'] === 'string') {
+  } else {
     const v2ById = new Map((Array.isArray(v2Index?.packages) ? v2Index.packages : []).map((pkg) => [pkg.id, pkg]));
     const hasUnpublishedOfficial = inv.officialPlugins.some((plugin) => {
       const published = new Set((v2ById.get(plugin.id)?.versions ?? []).map((v) => v.version));
       return !published.has(plugin.version);
     });
     if (hasUnpublishedOfficial) {
-      clientReleases = await fetchGithubDesktopReleases({ repo: opts['github-repo'] });
+      clientReleases = await fetchGithubDesktopReleases({ repo: desktopReleaseRepo });
     }
   }
   const result = evaluatePublisherGate({

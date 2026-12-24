@@ -81,7 +81,7 @@ function makeSignedDesktopRelease({
     trustedKeys,
     release: {
       source: 'github_release',
-      tag: `desktop-v${version}`,
+      tag: `v${version}`,
       version,
       channel: 'stable',
       prerelease: false,
