@@ -438,9 +438,16 @@ export function evaluatePluginsClientReadiness({
       if (!plugin) continue;
       let deferredByDep = null;
       for (const dep of plugin.dependencies ?? []) {
-        if (dep.optional || !deferredPluginIds.has(dep.target)) continue;
+        if (!deferredPluginIds.has(dep.target)) continue;
         const depItem = byId.get(dep.target);
         const currentDepVer = depItem?.to_version ?? null;
+        if (dep.optional) {
+          if (!dep.version_range || !currentDepVer || satisfiesRange(currentDepVer, dep.version_range)) {
+            continue;
+          }
+          deferredByDep = dep.target;
+          break;
+        }
         const satisfiedByCurrent = currentDepVer
           && (!dep.version_range || satisfiesRange(currentDepVer, dep.version_range));
         if (!satisfiedByCurrent) {

@@ -653,3 +653,145 @@ test('C6/C7 regression: shared multi-plugin changesets defer atomically and defe
   assert.equal(addBotItem.requires_client_first, true);
   assert.equal(addBotItem.action, 'deferred_waiting_for_client');
 });
+
+test('implicit execution:process capability adoption triggers client-first gating', (t) => {
+  const ws = createSyntheticWorkspace(t, { includeCurated: false });
+  const lspManifestPath = path.join(ws.root, 'plugins/agistack.lsp/agistack-plugin.toml');
+  // Start on Schema 2.2 in-process (no explicit required_capabilities, no service_contracts).
+  fs.writeFileSync(
+    lspManifestPath,
+    fs.readFileSync(lspManifestPath, 'utf8').replace('schema_version = "2.1"', 'schema_version = "2.2"'),
+    'utf8',
+  );
+  const inv0 = loadWorkspaceInventory(ws.root);
+  const base0 = buildSnapshotBaseline(inv0, resolvePluginGraph(ws.root, inv0));
+  assert.equal(base0.packages['agistack.lsp'].required_capabilities, undefined);
+
+  // Switch to execution = "process" + activation = "on_request" without explicitly
+  // listing required_capabilities = ["execution:process"].
+  fs.writeFileSync(
+    lspManifestPath,
+    fs.readFileSync(lspManifestPath, 'utf8').replace(
+      '[runtime]\nkind = "mcp"\nparallel = true',
+      '[runtime]\nkind = "mcp"\nparallel = true\nexecution = "process"\nactivation = "on_request"',
+    ),
+    'utf8',
+  );
+  ws.writeChangeset('cs-process-exec.json', {
+    schema_version: 1,
+    id: 'cs-process-exec',
+    summary: 'Adopt process execution mode',
+    changes: [{ plugin_id: 'agistack.lsp', bump: 'minor' }],
+  });
+
+  const inv1 = loadWorkspaceInventory(ws.root);
+  const graph1 = resolvePluginGraph(ws.root, inv1);
+  const cs1 = loadChangesets(ws.root);
+  const det1 = detectChanges({ inventory: inv1, graph: graph1, baseline: base0, changesets: cs1 });
+
+  const planNoClient = buildReleasePlan({
+    inventory: inv1,
+    graph: graph1,
+    baseline: base0,
+    changesets: cs1,
+    detections: det1,
+    mode: 'plan',
+    enforceContractAudit: true,
+    clientReleases: [],
+    trustedClientKeys: {},
+  });
+  const lspDeferred = planNoClient.items.find((i) => i.plugin_id === 'agistack.lsp');
+  assert.deepEqual(lspDeferred.required_capabilities, ['execution:process']);
+  assert.equal(lspDeferred.requires_client_first, true);
+  assert.equal(lspDeferred.action, 'deferred_waiting_for_client');
+
+  // Once a signed Client release advertising execution:process is ready, it publishes.
+  const readyClient = makeSignedDesktopRelease({
+    version: '0.3.0',
+    botContracts: ['2.1.0', '2.0.0'],
+    capabilities: ['execution:process'],
+  });
+  const planReady = buildReleasePlan({
+    inventory: inv1,
+    graph: graph1,
+    baseline: base0,
+    changesets: cs1,
+    detections: det1,
+    mode: 'plan',
+    enforceContractAudit: true,
+    clientReleases: [readyClient.release],
+    trustedClientKeys: readyClient.trustedKeys,
+  });
+  const lspReady = planReady.items.find((i) => i.plugin_id === 'agistack.lsp');
+  assert.equal(lspReady.action, 'publish');
+  assert.equal(lspReady.satisfied_by_client_version, '0.3.0');
+});
+
+test('constrained optional dependency on a deferred plugin defers dependent without blocking independent siblings', (t) => {
+  const ws = createSyntheticWorkspace(t, { includeCurated: false });
+  const inv0 = loadWorkspaceInventory(ws.root);
+  const base0 = buildSnapshotBaseline(inv0, resolvePluginGraph(ws.root, inv0));
+
+  // agent-runtime upgrades schema_version 2.1 -> 2.2 (requires client-first, deferred at 0.3.13).
+  const arPath = path.join(ws.root, 'plugins/agistack.agent-runtime/agistack-plugin.toml');
+  fs.writeFileSync(
+    arPath,
+    fs.readFileSync(arPath, 'utf8').replace('schema_version = "2.1"', 'schema_version = "2.2"'),
+    'utf8',
+  );
+  // bot declares a constrained optional dependency >=0.4.0 on agent-runtime (not satisfied by 0.3.13).
+  const botPath = path.join(ws.root, 'plugins/agistack.bot/agistack-plugin.toml');
+  fs.writeFileSync(
+    botPath,
+    `${fs.readFileSync(botPath, 'utf8')}\n[[dependencies]]\ntarget = "agistack.agent-runtime"\noptional = true\nversion_range = ">=0.4.0"\n`,
+    'utf8',
+  );
+  // lsp is an independent compatible patch (plus an unconstrained optional dep on agent-runtime).
+  const lspPath = path.join(ws.root, 'plugins/agistack.lsp/agistack-plugin.toml');
+  fs.writeFileSync(
+    lspPath,
+    `${fs.readFileSync(lspPath, 'utf8')}\n[[dependencies]]\ntarget = "agistack.agent-runtime"\noptional = true\n`,
+    'utf8',
+  );
+  ws.writeChangeset('cs-ar.json', {
+    schema_version: 1,
+    id: 'cs-ar',
+    summary: 'Agent runtime schema 2.2 upgrade',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'minor' }],
+  });
+  ws.writeChangeset('cs-bot.json', {
+    schema_version: 1,
+    id: 'cs-bot',
+    summary: 'Bot optional >=0.4.0 dep on agent-runtime',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'minor' }],
+  });
+  ws.writeChangeset('cs-lsp.json', {
+    schema_version: 1,
+    id: 'cs-lsp',
+    summary: 'Independent LSP compatible patch',
+    changes: [{ plugin_id: 'agistack.lsp', bump: 'patch' }],
+  });
+
+  const inv1 = loadWorkspaceInventory(ws.root);
+  const graph1 = resolvePluginGraph(ws.root, inv1);
+  const cs1 = loadChangesets(ws.root);
+  const det1 = detectChanges({ inventory: inv1, graph: graph1, baseline: base0, changesets: cs1 });
+  const plan = buildReleasePlan({
+    inventory: inv1,
+    graph: graph1,
+    baseline: base0,
+    changesets: cs1,
+    detections: det1,
+    mode: 'plan',
+    enforceContractAudit: true,
+    clientReleases: [],
+    trustedClientKeys: {},
+  });
+
+  assert.deepEqual(plan.blockers, []);
+  assert.equal(plan.items.find((i) => i.plugin_id === 'agistack.agent-runtime').action, 'deferred_waiting_for_client');
+  const botItem = plan.items.find((i) => i.plugin_id === 'agistack.bot');
+  assert.equal(botItem.action, 'deferred_waiting_for_client');
+  assert.equal(botItem.blocked_by_dependency, 'agistack.agent-runtime');
+  assert.equal(plan.items.find((i) => i.plugin_id === 'agistack.lsp').action, 'publish');
+});

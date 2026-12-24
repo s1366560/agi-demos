@@ -212,9 +212,19 @@ export function extractManifestContractSummary(manifest) {
   const profiles = Array.isArray(manifest?.compatibility?.profiles)
     ? manifest.compatibility.profiles.filter((p) => typeof p === 'string' && p.trim())
     : [];
-  const requiredCapabilities = Array.isArray(manifest?.compatibility?.required_capabilities)
-    ? [...new Set(manifest.compatibility.required_capabilities.filter((c) => typeof c === 'string' && c.trim()))].sort(cmpCodepoint)
-    : [];
+  const requiredCapabilitiesSet = new Set(
+    Array.isArray(manifest?.compatibility?.required_capabilities)
+      ? manifest.compatibility.required_capabilities
+        .filter((c) => typeof c === 'string' && c.trim())
+        .map((c) => c.trim())
+      : [],
+  );
+  // Mirror crates/plugin-abi::PluginRuntime::is_process() and
+  // crates/plugins/src/compat_resolver.rs::extract_version_contracts_from_manifest().
+  if (manifest?.runtime?.execution === 'process' && manifest?.runtime?.activation === 'on_request') {
+    requiredCapabilitiesSet.add('execution:process');
+  }
+  const requiredCapabilities = [...requiredCapabilitiesSet].sort(cmpCodepoint);
   return {
     serviceNames: extractRequestedHostServices(manifest),
     contractFingerprint: computeAuthorizationContractFingerprint(manifest),
@@ -265,6 +275,9 @@ export function auditPluginContractChange({ manifest, baselinePackage = null }) 
   const prevCapabilities = new Set(
     Array.isArray(baselinePackage?.required_capabilities) ? baselinePackage.required_capabilities : [],
   );
+  if (baselinePackage?.runtime_execution === 'process') {
+    prevCapabilities.add('execution:process');
+  }
 
   const fingerprintChanged = Boolean(prevFingerprint && prevFingerprint !== summary.contractFingerprint);
   const boundServices = [...new Set([
