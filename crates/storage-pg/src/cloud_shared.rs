@@ -114,6 +114,7 @@ pub struct StoredPgAttachment {
 pub struct PgAttachmentMetadataStore {
     pool: PgPool,
     project_id: String,
+    tenant_id: Option<String>,
 }
 
 impl PgAttachmentMetadataStore {
@@ -121,14 +122,32 @@ impl PgAttachmentMetadataStore {
         Self {
             pool,
             project_id: normalize_project(project_id),
+            tenant_id: None,
         }
+    }
+
+    /// Scope writes to an explicit tenant ID instead of deriving attribution solely from `session_headers`.
+    pub fn with_tenant(mut self, tenant_id: impl Into<String>) -> Self {
+        let trimmed = tenant_id.into().trim().to_string();
+        self.tenant_id = (!trimmed.is_empty()).then_some(trimmed);
+        self
     }
 
     pub async fn insert(&self, record: &StoredPgAttachment) -> CoreResult<()> {
         sqlx::query(
             "INSERT INTO attachments
-                (id, project_id, session_id, filename, mime_type, byte_size, sha256, object_key, created_at_ms)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                (id, project_id, session_id, filename, mime_type, byte_size, sha256, object_key, created_at_ms, tenant_id)
+             VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9,
+                COALESCE(
+                    $10,
+                    (
+                        SELECT CASE WHEN COUNT(DISTINCT sh.tenant_id) = 1 THEN MIN(sh.tenant_id) END
+                        FROM session_headers sh
+                        WHERE sh.project_id = $2 AND sh.session_id = $3
+                    )
+                )
+             )",
         )
         .bind(&record.id)
         .bind(&self.project_id)
@@ -139,6 +158,7 @@ impl PgAttachmentMetadataStore {
         .bind(&record.sha256)
         .bind(&record.object_key)
         .bind(record.created_at_ms)
+        .bind(&self.tenant_id)
         .execute(&self.pool)
         .await
         .map_err(|e| CoreError::Storage(format!("pg insert attachment metadata: {e}")))?;

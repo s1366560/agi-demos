@@ -112,6 +112,11 @@ impl CloudSandboxProvider for FaultyProvider {
                     endpoint: None,
                     created_at_ms: now,
                     last_used_at_ms: now,
+                    volume_mounts: Vec::new(),
+                    backend: None,
+                    pause_snapshot_id: None,
+                    pause_remote_status: None,
+                    metadata: std::collections::BTreeMap::new(),
                 })
             }
         }
@@ -134,6 +139,11 @@ impl CloudSandboxProvider for FaultyProvider {
             endpoint: None,
             created_at_ms: now,
             last_used_at_ms: now,
+            volume_mounts: Vec::new(),
+            backend: None,
+            pause_snapshot_id: None,
+            pause_remote_status: None,
+            metadata: std::collections::BTreeMap::new(),
         }))
     }
 

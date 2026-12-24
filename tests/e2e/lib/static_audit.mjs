@@ -171,8 +171,9 @@ export function extractRustTsExportNames(repoRoot, projects = rustTsProjects(rep
 
 export function auditGeneratedDtos(repoRoot) {
   const genDir = path.join(repoRoot, 'packages/plugin-contracts/src/generated');
+  const adminGenDir = path.join(repoRoot, 'packages/admin-contracts/src/generated');
   const plugins = path.join(repoRoot, 'plugins');
-  const dirs = [genDir, ...(fs.existsSync(plugins) ? fs.readdirSync(plugins) : [])
+  const dirs = [genDir, adminGenDir, ...(fs.existsSync(plugins) ? fs.readdirSync(plugins) : [])
     .map((id) => path.join(plugins, id, 'contracts/src/generated'))];
   const tsFiles = dirs.flatMap((dir) => fs.existsSync(dir) ? fs.readdirSync(dir) : [])
     .filter((f) => f.endsWith('.ts'))

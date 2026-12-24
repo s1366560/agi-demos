@@ -380,6 +380,11 @@ impl CloudSandboxProvider for DockerCloudSandboxProvider {
             supports_remote_fs: true,
             supports_egress_policy: true,
             supports_persistent_session: true,
+            supports_volumes: false,
+            supports_volume_v2_private_data: false,
+            supports_volume_hot_attach: false,
+            supports_volume_content_read: false,
+            supports_durable_workspace: false,
         }
     }
 
@@ -408,6 +413,18 @@ impl CloudSandboxProvider for DockerCloudSandboxProvider {
         &self,
         spec: SandboxCreateSpec,
     ) -> SandboxProviderResult<SandboxInstance> {
+        if spec.require_durable_volume {
+            return Err(SandboxProviderError::DurabilityViolation(
+                "docker/DinD provider is ephemeral_local_dev and does not support durable cross-node workspaces".into(),
+            ));
+        }
+        if !spec.volume_mounts.is_empty() {
+            return Err(SandboxProviderError::Unsupported(
+                "docker".into(),
+                "external persistent volume mounts are not supported by docker/DinD provider"
+                    .into(),
+            ));
+        }
         let cfg = self.config();
         let runtime = self.connect_runtime().await?;
         let suffix = Uuid::new_v4().simple().to_string()[..12].to_string();
@@ -446,6 +463,11 @@ impl CloudSandboxProvider for DockerCloudSandboxProvider {
             endpoint: Some(format!("docker://{container_id}")),
             created_at_ms: now,
             last_used_at_ms: now,
+            volume_mounts: Vec::new(),
+            backend: None,
+            pause_snapshot_id: None,
+            pause_remote_status: None,
+            metadata: spec.metadata,
         };
         if let Ok(mut guard) = self.instances.write() {
             guard.insert(container_id.clone(), instance.clone());

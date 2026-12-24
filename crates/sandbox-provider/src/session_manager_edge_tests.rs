@@ -89,6 +89,11 @@ impl CloudSandboxProvider for ScriptedProvider {
             endpoint: None,
             created_at_ms: 1,
             last_used_at_ms: 1,
+            volume_mounts: Vec::new(),
+            backend: None,
+            pause_snapshot_id: None,
+            pause_remote_status: None,
+            metadata: std::collections::BTreeMap::new(),
         })
     }
     async fn get_sandbox(
@@ -107,6 +112,11 @@ impl CloudSandboxProvider for ScriptedProvider {
             endpoint: None,
             created_at_ms: 1,
             last_used_at_ms: 1,
+            volume_mounts: Vec::new(),
+            backend: None,
+            pause_snapshot_id: None,
+            pause_remote_status: None,
+            metadata: std::collections::BTreeMap::new(),
         }))
     }
     async fn destroy_sandbox(&self, _sandbox_id: &str) -> SandboxProviderResult<()> {
