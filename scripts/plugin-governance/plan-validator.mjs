@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { resolvePluginGraph } from './dependency-graph.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
-import { compareSemver, isPrerelease, maxSemver, satisfiesRange } from './semver.mjs';
+import { compareSemver, isPrerelease, maxSemver, trySatisfiesRange } from './semver.mjs';
 import { parseCargoLock } from './toml.mjs';
 import { computePlanSha256 } from './version-planner.mjs';
 
@@ -290,7 +290,14 @@ export function verifyReleasePlan({
 
     // 6) Host API compatibility
     if (plugin.origin === 'official' && plugin.hostApiRange && inventory.toolchain.hostApiVersion) {
-      if (!satisfiesRange(inventory.toolchain.hostApiVersion, plugin.hostApiRange)) {
+      const apiCheck = trySatisfiesRange(inventory.toolchain.hostApiVersion, plugin.hostApiRange);
+      if (!apiCheck.ok) {
+        issues.push({
+          code: 'BLOCK_INVALID_SEMVER_RANGE',
+          plugin_id: plugin.id,
+          message: `${plugin.id} declares invalid host_api range '${plugin.hostApiRange}': ${apiCheck.error}`,
+        });
+      } else if (!apiCheck.matched) {
         issues.push({
           code: 'BLOCK_HOST_API_INCOMPATIBLE',
           plugin_id: plugin.id,
@@ -415,7 +422,15 @@ export function verifyReleasePlan({
     for (const dep of plugin.dependencies) {
       if (!dep.version_range) continue;
       const depVer = targetVersions.get(dep.target);
-      if (depVer && !satisfiesRange(depVer, dep.version_range)) {
+      if (!depVer) continue;
+      const depCheck = trySatisfiesRange(depVer, dep.version_range);
+      if (!depCheck.ok) {
+        issues.push({
+          code: 'BLOCK_INVALID_SEMVER_RANGE',
+          plugin_id: plugin.id,
+          message: `${plugin.id} declares invalid dependency range '${dep.version_range}' for ${dep.target}: ${depCheck.error}`,
+        });
+      } else if (!depCheck.matched) {
         issues.push({
           code: 'BLOCK_DEPENDENCY_RANGE_INCOMPATIBLE',
           plugin_id: plugin.id,

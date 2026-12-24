@@ -226,8 +226,9 @@ test('prerelease lifecycle, graduate, forward-revert, and dependency version_ran
   assert.equal(incompat.plan.status, 'BLOCKED');
   assert.ok(incompat.plan.blockers.some((b) => b.code === 'BLOCK_DEPENDENCY_RANGE_INCOMPATIBLE'));
 
-  // 2) Relax bot constraint to >=0.3.0 <1.0.0 -> 0.4.0-rc.1 succeeds with prerelease=true
-  const fx2 = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botDepRange: '>=0.3.0 <1.0.0' });
+  // 2) Stable range >=0.3.0 <1.0.0 still rejects unrequested prerelease 0.4.0-rc.1 (Rust parity);
+  //    explicitly opting into 0.4.0-rc.1 via OR clause allows rc.1 while remaining valid for 0.3.x & 0.4.x.
+  const fx2 = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botDepRange: '>=0.3.0 <1.0.0 || >=0.4.0-rc.1 <1.0.0' });
   const base2 = fx2.buildBaseline();
   fx2.write('plugins/agistack.agent-runtime/backend/src/lib.rs', 'pub fn run_agent() -> u32 { 2 }\n');
   fx2.writeChangeset('rc1.json', {

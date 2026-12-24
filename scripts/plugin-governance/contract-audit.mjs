@@ -1,9 +1,12 @@
 // Canonical authorization contract fingerprinting (byte-identical to Rust
-// `crates/runtime/src/host_capabilities.rs::authorization_contract_fingerprint`)
-// and undeclared service-contract change auditing for Client-First governance.
+// `crates/runtime/src/host_capabilities.rs::authorization_contract_fingerprint`),
+// manifest schema/runtime feature extraction, and undeclared compatibility auditing.
 import { createHash } from 'node:crypto';
+import { trySatisfiesRange, validateSemverRange } from './semver.mjs';
 
 const HOST_SERVICE_GRANT_PREFIX = 'event:request:host.service.';
+const BASELINE_020_RUNTIME_KINDS = new Set(['native_module', 'wasm_js', 'wasm_module', 'mcp', 'declarative']);
+const BASELINE_020_CAPABILITIES = new Set(['execution:process']);
 
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -212,28 +215,48 @@ export function extractManifestContractSummary(manifest) {
   const profiles = Array.isArray(manifest?.compatibility?.profiles)
     ? manifest.compatibility.profiles.filter((p) => typeof p === 'string' && p.trim())
     : [];
-  const requiredCapabilitiesSet = new Set(
-    Array.isArray(manifest?.compatibility?.required_capabilities)
-      ? manifest.compatibility.required_capabilities
+  const declaredCapabilities = Array.isArray(manifest?.compatibility?.required_capabilities)
+    ? [...new Set(
+      manifest.compatibility.required_capabilities
         .filter((c) => typeof c === 'string' && c.trim())
-        .map((c) => c.trim())
-      : [],
-  );
-  // Mirror crates/plugin-abi::PluginRuntime::is_process() and
-  // crates/plugins/src/compat_resolver.rs::extract_version_contracts_from_manifest().
-  if (manifest?.runtime?.execution === 'process' && manifest?.runtime?.activation === 'on_request') {
-    requiredCapabilitiesSet.add('execution:process');
+        .map((c) => c.trim()),
+    )].sort(cmpCodepoint)
+    : [];
+  const implicitCapabilitiesSet = new Set();
+  const runtimeKind = manifest?.runtime?.kind ?? 'declarative';
+  const runtimeExecution = manifest?.runtime?.execution ?? null;
+  const runtimeActivation = manifest?.runtime?.activation ?? null;
+  // Mirror crates/plugin-abi::PluginRuntime::is_process() and derive implicit
+  // runtime-feature capabilities for any execution/activation/kind beyond 0.2.0.
+  if (runtimeExecution === 'process' && runtimeActivation === 'on_request') {
+    implicitCapabilitiesSet.add('execution:process');
+  } else if (typeof runtimeExecution === 'string' && runtimeExecution.trim()) {
+    implicitCapabilitiesSet.add(`execution:${runtimeExecution.trim()}`);
   }
-  const requiredCapabilities = [...requiredCapabilitiesSet].sort(cmpCodepoint);
+  if (typeof runtimeActivation === 'string' && runtimeActivation.trim() && runtimeActivation.trim() !== 'on_request') {
+    implicitCapabilitiesSet.add(`activation:${runtimeActivation.trim()}`);
+  }
+  if (typeof runtimeKind === 'string' && runtimeKind.trim() && !BASELINE_020_RUNTIME_KINDS.has(runtimeKind.trim())) {
+    implicitCapabilitiesSet.add(`runtime_kind:${runtimeKind.trim()}`);
+  }
+  const implicitCapabilities = [...implicitCapabilitiesSet].sort(cmpCodepoint);
+  const requiredCapabilities = [...new Set([...declaredCapabilities, ...implicitCapabilities])].sort(cmpCodepoint);
+  const serviceNames = extractRequestedHostServices(manifest);
+  const contractFingerprint = computeAuthorizationContractFingerprint(manifest);
+  const serviceFingerprints = Object.fromEntries(serviceNames.map((svc) => [svc, contractFingerprint]));
   return {
-    serviceNames: extractRequestedHostServices(manifest),
-    contractFingerprint: computeAuthorizationContractFingerprint(manifest),
+    serviceNames,
+    contractFingerprint,
+    serviceFingerprints,
     serviceContracts,
     profiles,
+    declaredCapabilities,
+    implicitCapabilities,
     requiredCapabilities,
     hostApi: typeof manifest?.compatibility?.host_api === 'string' ? manifest.compatibility.host_api : null,
     schemaVersion: String(manifest?.schema_version ?? '2.1'),
-    runtimeExecution: manifest?.runtime?.execution ?? null,
+    runtimeExecution,
+    runtimeActivation,
   };
 }
 
@@ -261,8 +284,51 @@ function compareSchemaVersions(a, b) {
   return 0;
 }
 
-export function auditPluginContractChange({ manifest, baselinePackage = null }) {
+export function auditPluginContractChange({
+  manifest,
+  baselinePackage = null,
+  hostCompatibilityPolicy = null,
+}) {
   const summary = extractManifestContractSummary(manifest);
+
+  // 1) Fail-closed SemVer range validation for host_api and service_contracts.
+  if (summary.hostApi !== null) {
+    try {
+      validateSemverRange(summary.hostApi);
+    } catch (err) {
+      return {
+        blocked: true,
+        code: 'BLOCK_INVALID_SEMVER_RANGE',
+        message: `${manifest.id} declares invalid compatibility.host_api range '${summary.hostApi}': ${err instanceof Error ? err.message : String(err)}`,
+        contractChanged: true,
+        requiresClientFirst: true,
+        fingerprint: summary.contractFingerprint,
+        requiredContracts: summary.serviceContracts,
+        requiredCapabilities: summary.requiredCapabilities,
+        hostApi: summary.hostApi,
+        schemaVersion: summary.schemaVersion,
+      };
+    }
+  }
+  for (const [svc, range] of Object.entries(summary.serviceContracts)) {
+    try {
+      validateSemverRange(range);
+    } catch (err) {
+      return {
+        blocked: true,
+        code: 'BLOCK_INVALID_SEMVER_RANGE',
+        message: `${manifest.id} declares invalid compatibility.service_contracts.${svc} range '${range}': ${err instanceof Error ? err.message : String(err)}`,
+        contractChanged: true,
+        requiresClientFirst: true,
+        fingerprint: summary.contractFingerprint,
+        requiredContracts: summary.serviceContracts,
+        requiredCapabilities: summary.requiredCapabilities,
+        hostApi: summary.hostApi,
+        schemaVersion: summary.schemaVersion,
+      };
+    }
+  }
+
   const prevFingerprint = typeof baselinePackage?.contract_fingerprint === 'string'
     ? baselinePackage.contract_fingerprint
     : null;
@@ -277,6 +343,9 @@ export function auditPluginContractChange({ manifest, baselinePackage = null }) 
   );
   if (baselinePackage?.runtime_execution === 'process') {
     prevCapabilities.add('execution:process');
+  }
+  if (typeof baselinePackage?.runtime_activation === 'string' && baselinePackage.runtime_activation !== 'on_request') {
+    prevCapabilities.add(`activation:${baselinePackage.runtime_activation}`);
   }
 
   const fingerprintChanged = Boolean(prevFingerprint && prevFingerprint !== summary.contractFingerprint);
@@ -300,7 +369,7 @@ export function auditPluginContractChange({ manifest, baselinePackage = null }) 
   const hostApiChanged = Boolean(summary.hostApi && prevHostApi !== summary.hostApi);
   const addedCapabilities = summary.requiredCapabilities.filter((cap) => !prevCapabilities.has(cap));
 
-  // Hard fail-closed gate: a guest service plugin that changed its authorization
+  // 2) Hard fail-closed gate: a guest service plugin that changed its authorization
   // contract fingerprint MUST declare/bump its compatibility.service_contracts range.
   if (isGuestServicePlugin && fingerprintChanged && !serviceContractsBumped) {
     const targetServices = boundServices.join(', ');
@@ -316,6 +385,41 @@ export function auditPluginContractChange({ manifest, baselinePackage = null }) 
       hostApi: summary.hostApi,
       schemaVersion: summary.schemaVersion,
     };
+  }
+
+  // 3) Hard fail-closed manifest schema/runtime feature gate (e.g. #276 on_tool):
+  // If a manifest introduces an implicit runtime capability (like activation:on_tool)
+  // unsupported by a known older Host baseline whose host_api still matches this
+  // plugin's compatibility.host_api range, the plugin MUST explicitly declare that
+  // capability in compatibility.required_capabilities (or raise host_api) rather than
+  // silently advertising ^0.2.0 compatibility.
+  const declaredCapSet = new Set(summary.declaredCapabilities);
+  const knownBaselines = Array.isArray(hostCompatibilityPolicy?.host_releases) && hostCompatibilityPolicy.host_releases.length > 0
+    ? hostCompatibilityPolicy.host_releases
+    : [{ id: 'desktop-0.2.0', host_api: '0.2.0', max_schema_version: '2.2', capabilities: [...BASELINE_020_CAPABILITIES] }];
+  for (const cap of summary.implicitCapabilities) {
+    if (declaredCapSet.has(cap)) continue;
+    const exposedBaseline = knownBaselines.find((rel) => {
+      const apiMatches = !summary.hostApi
+        || trySatisfiesRange(rel.host_api ?? '0.2.0', summary.hostApi).matched;
+      if (!apiMatches) return false;
+      const relCaps = new Set(Array.isArray(rel.capabilities) ? rel.capabilities : []);
+      return !relCaps.has(cap);
+    });
+    if (exposedBaseline) {
+      return {
+        blocked: true,
+        code: 'BLOCK_UNDECLARED_RUNTIME_FEATURE',
+        message: `${manifest.id} uses runtime/manifest feature '${cap}' unsupported by ${exposedBaseline.id} (host_api ${exposedBaseline.host_api}) while still matching host_api '${summary.hostApi ?? '*'}' without declaring '${cap}' in compatibility.required_capabilities`,
+        contractChanged: true,
+        requiresClientFirst: true,
+        fingerprint: summary.contractFingerprint,
+        requiredContracts: declaredContracts,
+        requiredCapabilities: summary.requiredCapabilities,
+        hostApi: summary.hostApi,
+        schemaVersion: summary.schemaVersion,
+      };
+    }
   }
 
   const contractChanged = fingerprintChanged || serviceContractsBumped || schemaUpgraded || hostApiChanged || addedCapabilities.length > 0;
@@ -337,6 +441,7 @@ export function auditPluginContractChange({ manifest, baselinePackage = null }) 
     contractChanged,
     requiresClientFirst,
     fingerprint: summary.contractFingerprint,
+    serviceFingerprints: summary.serviceFingerprints,
     requiredContracts: declaredContracts,
     requiredCapabilities: summary.requiredCapabilities,
     hostApi: summary.hostApi,

@@ -67,7 +67,7 @@ function makeSignedDesktopRelease({
     service_contracts: Object.fromEntries(
       Object.entries(serviceContracts).map(([svc, versions]) => [
         svc,
-        versions.map((v) => ({ service: svc, contract_version: v, parallel: true })),
+        versions.map((v) => (typeof v === 'string' ? { service: svc, contract_version: v, parallel: true } : { service: svc, parallel: true, ...v })),
       ]),
     ),
   });
@@ -81,7 +81,7 @@ function makeSignedDesktopRelease({
     trustedKeys,
     release: {
       source: 'github_release',
-      tag: `desktop-v${version}`,
+      tag: `v${version}`,
       version,
       channel: 'stable',
       prerelease: false,
@@ -161,8 +161,8 @@ test('C7 regression: deferred baselines survive sibling publish, contract metada
   assert.equal(baseline1.packages['agistack.bot'].content_digest, baseline0.packages['agistack.bot'].content_digest);
 
   // Batch 2: Desktop 0.3.0 ships -> deferred bot MUST now plan & publish 0.4.0 cleanly!
-  const newClient = makeSignedDesktopRelease({ version: '0.3.0', serviceContracts: { bot: ['2.0.0', '2.1.0'] } });
   const inv2 = loadWorkspaceInventory(ws.root);
+  const newClient = makeSignedDesktopRelease({ version: '0.3.0', serviceContracts: { bot: ['2.0.0', { contract_version: '2.1.0', fingerprint: inv2.byId.get('agistack.bot').contractFingerprint }] } });
   const graph2 = resolvePluginGraph(ws.root, inv2);
   const cs2 = loadChangesets(ws.root);
   const det2 = detectChanges({ inventory: inv2, graph: graph2, baseline: baseline1, changesets: cs2 });
@@ -331,13 +331,13 @@ test('C6/C7 regression: shared multi-plugin changesets defer atomically and defe
   assert.equal(receipt1.updated_release_state.packages['agistack.gpu-demo'], undefined);
 
   // Now Desktop 0.3.0 with bot@2.1.0 + desktop:gpu ships -> bot, lsp, AND gpu-demo ALL resume with zero BLOCK_EMPTY_BUMP!
+  const baseline1 = receipt1.updated_release_state;
+  const inv2 = loadWorkspaceInventory(ws.root);
   const newClient = makeSignedDesktopRelease({
     version: '0.3.0',
     capabilities: ['execution:process', 'desktop:gpu'],
-    serviceContracts: { bot: ['2.0.0', '2.1.0'] },
+    serviceContracts: { bot: ['2.0.0', { contract_version: '2.1.0', fingerprint: inv2.byId.get('agistack.bot').contractFingerprint }] },
   });
-  const baseline1 = receipt1.updated_release_state;
-  const inv2 = loadWorkspaceInventory(ws.root);
   const graph2 = resolvePluginGraph(ws.root, inv2);
   const cs2 = loadChangesets(ws.root);
   const det2 = detectChanges({ inventory: inv2, graph: graph2, baseline: baseline1, changesets: cs2 });

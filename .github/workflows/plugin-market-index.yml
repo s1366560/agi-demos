@@ -32,7 +32,7 @@ on:
       - packages/**
       - scripts/check-market-publication.mjs
       - scripts/lib/check-market-publication.test.mjs
-      - scripts/plugin-governance/semver.mjs
+      - scripts/plugin-governance/**
       - .github/workflows/plugin-market-index.yml
   pull_request:
     paths:
@@ -55,7 +55,7 @@ on:
       - market/host-compatibility.json
       - scripts/check-market-publication.mjs
       - scripts/lib/check-market-publication.test.mjs
-      - scripts/plugin-governance/semver.mjs
+      - scripts/plugin-governance/**
       - .github/workflows/plugin-market-index.yml
   schedule:
     - cron: "15 * * * *"
@@ -149,8 +149,26 @@ jobs:
         if: env.PUBLISH == 'true'
         run: cargo build --locked -p agistack-plugins --example export_curated
 
-      - name: Test publication checks with a local signed index
-        run: node --test scripts/lib/check-market-publication.test.mjs scripts/lib/plugin-programs.test.mjs
+      - name: Test publication checks and Client-First governance gates
+        run: node --test scripts/lib/check-market-publication.test.mjs scripts/lib/plugin-programs.test.mjs scripts/plugin-governance/*.test.mjs
+
+      - name: Run Client-First contract and runtime-feature publisher gate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DESKTOP_RELEASE_REPO: ${{ vars.DESKTOP_RELEASE_REPO || 's1366560/agi-stack-releases' }}
+        run: |
+          set -euo pipefail
+          LIVE_V2_DIR="$RUNNER_TEMP/live-v2"
+          rm -rf "$LIVE_V2_DIR"
+          mkdir -p "$LIVE_V2_DIR"
+          curl -fsSL --retry 3 "https://s1366560.github.io/agi-stack/v2/index.json" -o "$LIVE_V2_DIR/index.json"
+          curl -fsSL --retry 3 "https://s1366560.github.io/agi-stack/v2/index.json.sig" -o "$LIVE_V2_DIR/index.json.sig"
+          ./target/debug/agistack-host plugin index-verify "$LIVE_V2_DIR/index.json" --trusted-keys market/trusted-publishers.json
+          node scripts/plugin-governance/cli.mjs publisher-gate \
+            --v2-index "$LIVE_V2_DIR/index.json" \
+            --policy market/host-compatibility.json \
+            --trusted-client-keys apps/desktop/update-trusted-keys.json \
+            --desktop-release-repo "$DESKTOP_RELEASE_REPO"
 
       - uses: actions/download-artifact@v8
         if: needs.programs.outputs.source == 'build'

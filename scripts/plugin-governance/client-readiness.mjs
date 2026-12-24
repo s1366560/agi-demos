@@ -8,7 +8,13 @@ import {
   parseManifestYaml,
   verifyDetachedEd25519,
 } from '../desktop-update-manifest.mjs';
-import { compareSemver, isPrerelease, satisfiesRange } from './semver.mjs';
+import {
+  compareSemver,
+  isPrerelease,
+  parseSemver,
+  trySatisfiesRange,
+  validateSemverRange,
+} from './semver.mjs';
 
 export const DESKTOP_REQUIRED_PLATFORMS = Object.freeze([
   'macos-x86_64',
@@ -18,6 +24,29 @@ export const DESKTOP_REQUIRED_PLATFORMS = Object.freeze([
   'linux-x86_64',
   'linux-aarch64',
 ]);
+
+/**
+ * Parse canonical Desktop GitHub Release tags published in the dedicated
+ * Desktop release repository (e.g. `v0.2.0`, `v0.2.0-beta.1`, `v0.3.0`).
+ * Rejects non-canonical tags (`desktop-v*`, plugin tags, malformed SemVer).
+ */
+export function parseDesktopReleaseTag(rawTag) {
+  if (typeof rawTag !== 'string') return null;
+  const trimmed = rawTag.trim();
+  if (!trimmed.startsWith('v')) return null;
+  const verRaw = trimmed.slice(1);
+  if (!verRaw) return null;
+  try {
+    const parsed = parseSemver(verRaw);
+    return {
+      tag: trimmed,
+      version: parsed.raw,
+      prerelease: parsed.prerelease.length > 0,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function compareSchemaVersions(a, b) {
   const parse = (raw) => String(raw ?? '2.0').split('.').map((n) => Number.parseInt(n, 10) || 0);
@@ -90,9 +119,12 @@ export function verifyClientReleaseReadiness({
   trustedKeys,
   requiredChannel = 'stable',
   requiredContracts = {},
+  requiredServiceFingerprints = {},
   requiredHostApi = null,
   requiredSchemaVersion = null,
   requiredCapabilities = [],
+  minHostVersion = null,
+  minClientVersion = null,
 } = {}) {
   // 1) Reject PR CI or non-release sources fail-closed.
   if (!release || typeof release !== 'object' || release.source === 'pr_ci' || (release.source && release.source !== 'github_release')) {
@@ -112,8 +144,35 @@ export function verifyClientReleaseReadiness({
     };
   }
 
+  // 2.5) Strictly validate canonical Desktop release tag format (`v<semver>`) and bind it to version.
+  let tagVersion = null;
+  if (release.tag !== undefined && release.tag !== null) {
+    const parsedTag = parseDesktopReleaseTag(release.tag);
+    if (!parsedTag) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_TAG_INVALID',
+        message: `Client release tag '${String(release.tag)}' does not match canonical Desktop release tag format 'v<semver>'`,
+      };
+    }
+    tagVersion = parsedTag.version;
+    if (
+      typeof release.version === 'string'
+      && release.version.trim()
+      && release.version.trim() !== tagVersion
+    ) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_TAG_INVALID',
+        message: `Client release tag '${release.tag}' version '${tagVersion}' mismatches declared version '${release.version.trim()}'`,
+      };
+    }
+  }
+
   // 3) Enforce channel discipline: beta Desktop unlocks prerelease plugins ONLY, never stable.
-  const isBeta = release.prerelease === true || release.channel === 'beta';
+  const isBeta = release.prerelease === true
+    || release.channel === 'beta'
+    || (tagVersion !== null && isPrerelease(tagVersion));
   if (requiredChannel === 'stable' && isBeta) {
     return {
       ready: false,
@@ -172,9 +231,8 @@ export function verifyClientReleaseReadiness({
   //    plus actual installer presence & SHA256SUMS.txt binding for all 6 platforms.
   const verifiedPlatforms = new Set();
   const missingInstallers = [];
-  let verifiedVersion = typeof release.version === 'string' && release.version.trim()
-    ? release.version.trim()
-    : null;
+  let verifiedVersion = tagVersion
+    ?? (typeof release.version === 'string' && release.version.trim() ? release.version.trim() : null);
   try {
     for (const name of UNIFIED_MANIFEST_NAMES) {
       const payloadBuf = toUtf8Buffer(assets[name]);
@@ -276,12 +334,64 @@ export function verifyClientReleaseReadiness({
     };
   }
 
-  if (requiredHostApi && (!hostContracts?.host_api || !satisfiesRange(hostContracts.host_api, requiredHostApi))) {
-    return {
-      ready: false,
-      code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
-      message: `Client host_api '${String(hostContracts?.host_api ?? 'missing')}' does not satisfy '${requiredHostApi}'`,
-    };
+  if (minHostVersion) {
+    try {
+      parseSemver(minHostVersion);
+    } catch (err) {
+      return {
+        ready: false,
+        code: 'BLOCK_INVALID_SEMVER_RANGE',
+        message: `Invalid min_host_version '${String(minHostVersion)}': ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (compareSemver(hostContracts.host_version, minHostVersion) < 0) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+        message: `Client host_version '${hostContracts.host_version}' is below required min_host_version '${minHostVersion}'`,
+      };
+    }
+  }
+
+  if (minClientVersion) {
+    try {
+      parseSemver(minClientVersion);
+    } catch (err) {
+      return {
+        ready: false,
+        code: 'BLOCK_INVALID_SEMVER_RANGE',
+        message: `Invalid min_client_version '${String(minClientVersion)}': ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (compareSemver(verifiedVersion, minClientVersion) < 0) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+        message: `Client version '${verifiedVersion}' is below required min_client_version '${minClientVersion}'`,
+      };
+    }
+  }
+
+  if (requiredHostApi) {
+    try {
+      validateSemverRange(requiredHostApi);
+    } catch (err) {
+      return {
+        ready: false,
+        code: 'BLOCK_INVALID_SEMVER_RANGE',
+        message: `Invalid required host_api range '${requiredHostApi}': ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    const apiMatch = hostContracts?.host_api
+      ? trySatisfiesRange(hostContracts.host_api, requiredHostApi)
+      : { ok: true, matched: false };
+    if (!apiMatch.ok || !apiMatch.matched) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+        message: `Client host_api '${String(hostContracts?.host_api ?? 'missing')}' does not satisfy '${requiredHostApi}'`,
+      };
+    }
   }
 
   if (
@@ -309,17 +419,52 @@ export function verifyClientReleaseReadiness({
   const hostServiceContracts = hostContracts?.service_contracts && typeof hostContracts.service_contracts === 'object'
     ? hostContracts.service_contracts
     : {};
+  const expectedFingerprints = requiredServiceFingerprints && typeof requiredServiceFingerprints === 'object'
+    ? requiredServiceFingerprints
+    : {};
   for (const [service, range] of Object.entries(requiredContracts ?? {})) {
+    try {
+      validateSemverRange(range);
+    } catch (err) {
+      return {
+        ready: false,
+        code: 'BLOCK_INVALID_SEMVER_RANGE',
+        message: `Invalid required service contract range ${service}@'${range}': ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    const expectedFp = typeof expectedFingerprints[service] === 'string' && expectedFingerprints[service].trim()
+      ? expectedFingerprints[service].trim()
+      : null;
     const supported = Array.isArray(hostServiceContracts[service]) ? hostServiceContracts[service] : [];
     const matched = supported.some((entry) => {
       const ver = typeof entry === 'string' ? entry : entry?.contract_version;
-      return typeof ver === 'string' && satisfiesRange(ver, range);
+      if (typeof ver !== 'string' || !trySatisfiesRange(ver, range).matched) return false;
+      if (!expectedFp) return true;
+      return typeof entry === 'object' && entry !== null && entry.fingerprint === expectedFp;
     });
     if (!matched) {
       return {
         ready: false,
         code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
-        message: `Client release '${String(release.version ?? hostContracts?.host_version)}' does not satisfy service contract ${service}@${range}`,
+        message: expectedFp
+          ? `Client release '${String(release.version ?? hostContracts?.host_version)}' does not satisfy service contract ${service}@${range} with fingerprint ${expectedFp}`
+          : `Client release '${String(release.version ?? hostContracts?.host_version)}' does not satisfy service contract ${service}@${range}`,
+      };
+    }
+  }
+  for (const [service, rawFp] of Object.entries(expectedFingerprints)) {
+    if (Object.prototype.hasOwnProperty.call(requiredContracts ?? {}, service)) continue;
+    const expectedFp = typeof rawFp === 'string' ? rawFp.trim() : '';
+    if (!expectedFp) continue;
+    const supported = Array.isArray(hostServiceContracts[service]) ? hostServiceContracts[service] : [];
+    const matched = supported.some(
+      (entry) => typeof entry === 'object' && entry !== null && entry.fingerprint === expectedFp,
+    );
+    if (!matched) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+        message: `Client release '${String(release.version ?? hostContracts?.host_version)}' does not advertise matching service fingerprint ${expectedFp} for ${service}`,
       };
     }
   }
@@ -338,9 +483,12 @@ export function findReadyClientRelease({
   trustedKeys = {},
   requiredChannel = 'stable',
   requiredContracts = {},
+  requiredServiceFingerprints = {},
   requiredHostApi = null,
   requiredSchemaVersion = null,
   requiredCapabilities = [],
+  minHostVersion = null,
+  minClientVersion = null,
 } = {}) {
   const readyMatches = [];
   const failures = [];
@@ -350,9 +498,12 @@ export function findReadyClientRelease({
       trustedKeys,
       requiredChannel,
       requiredContracts,
+      requiredServiceFingerprints,
       requiredHostApi,
       requiredSchemaVersion,
       requiredCapabilities,
+      minHostVersion,
+      minClientVersion,
     });
     if (check.ready) {
       readyMatches.push(check);
@@ -410,6 +561,7 @@ export function evaluatePluginsClientReadiness({
       trustedKeys,
       requiredChannel: item.prerelease ? 'beta' : 'stable',
       requiredContracts: item.required_service_contracts ?? plugin?.serviceContracts ?? {},
+      requiredServiceFingerprints: plugin?.serviceFingerprints ?? {},
       requiredHostApi: item.host_api_range ?? plugin?.hostApiRange ?? null,
       requiredSchemaVersion: item.schema_version ?? plugin?.schemaVersion ?? null,
       requiredCapabilities: item.required_capabilities ?? plugin?.requiredCapabilities ?? [],
@@ -442,14 +594,14 @@ export function evaluatePluginsClientReadiness({
         const depItem = byId.get(dep.target);
         const currentDepVer = depItem?.to_version ?? null;
         if (dep.optional) {
-          if (!dep.version_range || !currentDepVer || satisfiesRange(currentDepVer, dep.version_range)) {
+          if (!dep.version_range || !currentDepVer || trySatisfiesRange(currentDepVer, dep.version_range).matched) {
             continue;
           }
           deferredByDep = dep.target;
           break;
         }
         const satisfiedByCurrent = currentDepVer
-          && (!dep.version_range || satisfiesRange(currentDepVer, dep.version_range));
+          && (!dep.version_range || trySatisfiesRange(currentDepVer, dep.version_range).matched);
         if (!satisfiedByCurrent) {
           deferredByDep = dep.target;
           break;

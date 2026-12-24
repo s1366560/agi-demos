@@ -4,7 +4,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compareSemver } from './plugin-governance/semver.mjs';
+import { compareSemver, isPrerelease, trySatisfiesRange } from './plugin-governance/semver.mjs';
+import { baselineSupportsRequirements } from './plugin-governance/publisher-gate.mjs';
 
 const KEY_ID_RE = /^[a-f0-9]{32}$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
@@ -147,8 +148,10 @@ function checkAtomicDualParity(v1, v2, policy) {
     if (!isPlainObject(rel) || typeof rel.id !== 'string' || !rel.id) {
       throw new Error('v2 host_releases contains malformed entry');
     }
-    if (rel.channel !== 'stable') {
-      throw new Error(`v2 host_releases entry '${rel.id}' must be stable channel (got '${String(rel.channel)}')`);
+    const hostPre = typeof rel.host_version === 'string' && isPrerelease(rel.host_version);
+    const clientPre = typeof rel.client_version === 'string' && isPrerelease(rel.client_version);
+    if (rel.channel !== 'stable' || hostPre || clientPre) {
+      throw new Error(`v2 host_releases entry '${rel.id}' must be a real stable release (got channel='${String(rel.channel)}', host='${String(rel.host_version)}', client='${String(rel.client_version)}')`);
     }
   }
 }
@@ -312,6 +315,36 @@ export function checkDualIndexPublication({ v1, v2, policy, releases = null }) {
   }
 
   checkV2ContractOverrides(v2ById, policy);
+
+  // Every version exposed in Legacy v1 whose host_api matches shipped desktop-0.2.0
+  // MUST also satisfy desktop-0.2.0's schema, capabilities (e.g. blocking activation:on_tool),
+  // and service_contracts (e.g. blocking bot@^2.1.0), so 0.2.0 clients are never misled
+  // into installing a package that passes host_api yet fails at runtime.
+  const legacyBaseline = policy.host_releases.find(r => r.id === 'desktop-0.2.0');
+  if (legacyBaseline) {
+    for (const [id, v1Rec] of v1ById) {
+      const v2Rec = v2ById.get(id);
+      for (const [ver, v1Asset] of v1Rec.verMap) {
+        const contracts = v1Asset.contracts ?? v2Rec?.verMap.get(ver)?.contracts ?? null;
+        if (!contracts) continue;
+        const hostApi = contracts.host_api ?? v1Asset.engine_range ?? null;
+        const matchesLegacyHostApi = !hostApi
+          || trySatisfiesRange(legacyBaseline.host_api ?? '0.2.0', hostApi).matched;
+        if (!matchesLegacyHostApi) continue;
+        const ok = baselineSupportsRequirements(legacyBaseline, {
+          hostApi,
+          schemaVersion: contracts.schema_version ?? null,
+          requiredCapabilities: contracts.required_capabilities ?? [],
+          serviceContracts: contracts.service_contracts ?? {},
+        });
+        if (!ok) {
+          throw new Error(
+            `Legacy v1 exposes ${id}@${ver}, which matches ${legacyBaseline.id} host_api '${String(hostApi ?? '*')}' yet is incompatible with ${legacyBaseline.id} (capabilities=${JSON.stringify(contracts.required_capabilities ?? [])}, service_contracts=${JSON.stringify(contracts.service_contracts ?? {})})`,
+          );
+        }
+      }
+    }
+  }
 
   if (Array.isArray(releases)) {
     // v2 MUST publish every workspace official plugin at its current stable version (including Bot 0.4.0).

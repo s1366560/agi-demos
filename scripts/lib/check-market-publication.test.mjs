@@ -200,6 +200,39 @@ test('policy-aware dual-index gate verifies capped Legacy v1, complete v2, atomi
   v2FakeClient.host_releases.push({ ...v2.host_releases[0], id: 'desktop-0.3.0', host_version: '0.3.0', client_version: '0.3.0' });
   assert.throws(() => checkDualIndexPublication({ v1, v2: v2FakeClient, policy, releases }), /host_releases/);
 
+  // Negative 6b: Disguising a beta client version as channel="stable" in policy/v2 must fail closed.
+  const betaPolicy = structuredClone(policy);
+  betaPolicy.host_releases.push({
+    ...policy.host_releases[0],
+    id: 'desktop-0.3.0-beta.1',
+    host_version: '0.3.0-beta.1',
+    client_version: '0.3.0-beta.1',
+    channel: 'stable',
+  });
+  const v2BetaAsStable = structuredClone(v2);
+  v2BetaAsStable.host_releases = structuredClone(betaPolicy.host_releases);
+  assert.throws(
+    () => checkDualIndexPublication({ v1, v2: v2BetaAsStable, policy: betaPolicy, releases }),
+    /prerelease|stable/i,
+  );
+
+  // Negative 6c: Uncapped Legacy v1 package matching desktop-0.2.0 host_api (^0.2.0) while requiring
+  // activation:on_tool (unsupported by desktop-0.2.0) must fail closed; explicit host_api >=9.0.0
+  // preview packages (already rejected natively by 0.2.0 CompatibilityStore) remain allowed.
+  const v1OnToolLeak = structuredClone(v1);
+  const v2OnToolLeak = structuredClone(v2);
+  const probeV1 = v1OnToolLeak.packages.find(p => p.id === 'agistack.probe');
+  const probeV2 = v2OnToolLeak.packages.find(p => p.id === 'agistack.probe');
+  probeV1.versions[0].contracts = { schema_version: '2.2', host_api: '^0.2.0', required_capabilities: ['activation:on_tool'] };
+  probeV2.versions[0].contracts = { schema_version: '2.2', host_api: '^0.2.0', required_capabilities: ['activation:on_tool'] };
+  assert.throws(
+    () => checkDualIndexPublication({ v1: v1OnToolLeak, v2: v2OnToolLeak, policy, releases }),
+    /activation:on_tool|desktop-0\.2\.0|Legacy v1/i,
+  );
+  probeV1.versions[0].contracts = { schema_version: '2.0', host_api: '>=9.0.0' };
+  probeV2.versions[0].contracts = { schema_version: '2.0', host_api: '>=9.0.0' };
+  assert.doesNotThrow(() => checkDualIndexPublication({ v1: v1OnToolLeak, v2: v2OnToolLeak, policy, releases }));
+
   // Negative 7: Missing v2 contract metadata on agistack.bot@0.4.0 must fail closed.
   const v2NoContracts = structuredClone(v2);
   delete v2NoContracts.packages.find(p => p.id === 'agistack.bot').versions.find(v => v.version === '0.4.0').contracts;

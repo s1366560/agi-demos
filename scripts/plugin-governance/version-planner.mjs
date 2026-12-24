@@ -10,7 +10,7 @@ import {
   isPrerelease,
   maxBumpLevel,
   maxSemver,
-  satisfiesRange,
+  trySatisfiesRange,
 } from './semver.mjs';
 
 const BLOCKING_VERDICTS = new Set([
@@ -133,6 +133,7 @@ export function buildReleasePlan({
   sourceSha = null,
   strictNoManualVersionBump = false,
   enforceContractAudit = false,
+  hostCompatibilityPolicy = null,
   clientReleases = null,
   trustedClientKeys = null,
 }) {
@@ -142,6 +143,15 @@ export function buildReleasePlan({
   const baselinePackages = baseline?.packages ?? {};
   const plannedVersions = new Map();
   const reusableVersionByPlugin = new Map();
+  const runContractAudit = enforceContractAudit === true || Array.isArray(clientReleases);
+
+  if (clientReleases !== null && clientReleases !== undefined && !Array.isArray(clientReleases)) {
+    blockers.push({
+      code: 'BLOCK_INVALID_CLIENT_RELEASES',
+      plugin_id: '*',
+      message: 'clientReleases must be an array when supplied',
+    });
+  }
 
   for (const plugin of inventory.allPlugins) {
     const node = graph.nodes.get(plugin.id);
@@ -162,7 +172,14 @@ export function buildReleasePlan({
     }
 
     if (plugin.hostApiRange && inventory.toolchain.hostApiVersion) {
-      if (!satisfiesRange(inventory.toolchain.hostApiVersion, plugin.hostApiRange) && plugin.origin === 'official') {
+      const apiCheck = trySatisfiesRange(inventory.toolchain.hostApiVersion, plugin.hostApiRange);
+      if (!apiCheck.ok) {
+        blockers.push({
+          code: 'BLOCK_INVALID_SEMVER_RANGE',
+          plugin_id: plugin.id,
+          message: `${plugin.id} declares invalid host_api range '${plugin.hostApiRange}': ${apiCheck.error}`,
+        });
+      } else if (!apiCheck.matched && plugin.origin === 'official') {
         blockers.push({
           code: 'BLOCK_HOST_API_INCOMPATIBLE',
           plugin_id: plugin.id,
@@ -267,8 +284,33 @@ export function buildReleasePlan({
 
     if (det.verdict === VERDICT.PLAN_INITIAL) {
       let contractMeta = {};
-      if (enforceContractAudit && plugin.origin === 'official' && plugin.manifest) {
-        const audit = auditPluginContractChange({ manifest: plugin.manifest, baselinePackage: null });
+      if (runContractAudit && plugin.origin === 'official' && plugin.manifest) {
+        const audit = auditPluginContractChange({
+          manifest: plugin.manifest,
+          baselinePackage: null,
+          hostCompatibilityPolicy,
+        });
+        if (audit.blocked) {
+          blockers.push({ code: audit.code, plugin_id: plugin.id, message: audit.message });
+          items.push({
+            plugin_id: plugin.id,
+            origin: plugin.origin,
+            action: 'blocked',
+            verdict: audit.code,
+            from_version: null,
+            to_version: plugin.version,
+            bump_source: 'none',
+            prerelease: isPrerelease(plugin.version),
+            input_digest: node.inputDigest,
+            content_digest: node.contentDigest,
+            expected_checksums_sha256: det.checksumsSha256 ?? null,
+            missing_variants: det.missingVariants ?? [],
+            trigger_reasons: [audit.message],
+            contract_fingerprint: audit.fingerprint,
+          });
+          plannedVersions.set(plugin.id, plugin.version);
+          continue;
+        }
         contractMeta = {
           requires_client_first: audit.requiresClientFirst,
           contract_fingerprint: audit.fingerprint,
@@ -299,8 +341,12 @@ export function buildReleasePlan({
     }
 
     let contractMeta = {};
-    if (enforceContractAudit && plugin.origin === 'official' && plugin.manifest) {
-      const audit = auditPluginContractChange({ manifest: plugin.manifest, baselinePackage: basePkg });
+    if (runContractAudit && plugin.origin === 'official' && plugin.manifest) {
+      const audit = auditPluginContractChange({
+        manifest: plugin.manifest,
+        baselinePackage: basePkg,
+        hostCompatibilityPolicy,
+      });
       if (audit.blocked) {
         blockers.push({ code: audit.code, plugin_id: plugin.id, message: audit.message });
         items.push({
@@ -436,7 +482,14 @@ export function buildReleasePlan({
       if (!dep.version_range) continue;
       const targetVer = plannedVersions.get(dep.target);
       if (!targetVer) continue;
-      if (!satisfiesRange(targetVer, dep.version_range)) {
+      const depCheck = trySatisfiesRange(targetVer, dep.version_range);
+      if (!depCheck.ok) {
+        blockers.push({
+          code: 'BLOCK_INVALID_SEMVER_RANGE',
+          plugin_id: plugin.id,
+          message: `${plugin.id} declares invalid dependency range '${dep.version_range}' for ${dep.target}: ${depCheck.error}`,
+        });
+      } else if (!depCheck.matched) {
         blockers.push({
           code: 'BLOCK_DEPENDENCY_RANGE_INCOMPATIBLE',
           plugin_id: plugin.id,
