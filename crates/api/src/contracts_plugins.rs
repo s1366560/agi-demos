@@ -5,10 +5,11 @@ mod market;
 pub use market::{
     AddTrustedPublisherRequest, BootstrapStateDto, InstallPlanDto, InstallPlanStepDto,
     MarketIndexConfigDto, MarketIndexRefreshRequest, MarketIndexRefreshResultDto,
-    MarketPackSummaryDto, MarketPluginSummaryDto, MarketSearchResponseDto, MarketVersionDto,
-    PluginBatchInstallRequest, PluginBatchInstallResponseDto, PluginBatchUpdateRequest,
-    PluginInstallPlanRequest, PluginReleaseDto, PluginUpdateCandidateDto,
-    PluginUpdatePreviewRequest, PluginUpdateRequestDto, TrustedPublisherDto,
+    MarketPackSummaryDto, MarketPluginResolutionDto, MarketPluginSummaryDto,
+    MarketSearchResponseDto, MarketVersionDto, PluginBatchInstallRequest,
+    PluginBatchInstallResponseDto, PluginBatchUpdateRequest, PluginInstallPlanRequest,
+    PluginReleaseDto, PluginUpdateCandidateDto, PluginUpdatePreviewRequest, PluginUpdateRequestDto,
+    ResolvedVersionCompatibilityDto, TrustedPublisherDto,
 };
 
 use agistack_plugins::{

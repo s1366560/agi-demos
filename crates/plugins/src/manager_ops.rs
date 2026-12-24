@@ -535,11 +535,6 @@ impl PluginManager {
                     r.status
                         == crate::compat_resolver::MarketResolutionStatus::UpdateRequiresUpgrade
                 });
-            // Do not emit upgrade-only entries until API DTO serialization exposes
-            // `requires_client_upgrade` and `upgrade_version` (PR-C3).
-            if requires_client_upgrade {
-                continue;
-            }
             let upgrade_version =
                 resolution.and_then(|r| r.latest_visible_requires_upgrade_version.clone());
             let min_host_version = resolution.and_then(|r| r.min_host_version.clone());

@@ -1,9 +1,10 @@
 //! Marketplace catalogue and index configuration contracts.
 use super::{format_plugin_kind, CompatibilityReportDto};
 use agistack_plugins::{
-    MarketIndexConfig, MarketIndexKind, MarketIndexRefreshResult, MarketPluginSummary,
-    MarketSearchResponse, MarketVersionEntry, PluginUpdateCandidate, PluginUpdateRequest,
-    PluginUpdateReviewDto, TrustedPublisherEntry,
+    MarketIndexConfig, MarketIndexKind, MarketIndexRefreshResult, MarketPluginResolution,
+    MarketPluginSummary, MarketResolutionStatus, MarketSearchResponse, MarketVersionEntry,
+    PluginUpdateCandidate, PluginUpdateRequest, PluginUpdateReviewDto,
+    ResolvedVersionCompatibility, TrustedPublisherEntry, VersionVisibilityState,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -261,6 +262,21 @@ pub struct PluginUpdateCandidateDto {
     pub signer_matches_installed: bool,
     pub compatibility: CompatibilityReportDto,
     pub available_versions: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub requires_client_upgrade: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub upgrade_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub min_host_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub min_client_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub missing_contracts: Vec<String>,
 }
 
 impl From<PluginUpdateCandidate> for PluginUpdateCandidateDto {
@@ -277,6 +293,104 @@ impl From<PluginUpdateCandidate> for PluginUpdateCandidateDto {
             signer_matches_installed: c.signer_matches_installed,
             compatibility: c.compatibility.into(),
             available_versions: c.available_versions,
+            requires_client_upgrade: c.requires_client_upgrade,
+            upgrade_version: c.upgrade_version,
+            min_host_version: c.min_host_version,
+            min_client_version: c.min_client_version,
+            missing_contracts: c.missing_contracts,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct ResolvedVersionCompatibilityDto {
+    #[ts(type = "'installable' | 'requires_upgrade' | 'unsupported_or_unknown'")]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub min_host_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub min_client_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub missing_contracts: Vec<String>,
+    pub hard_blocked: bool,
+}
+
+impl From<ResolvedVersionCompatibility> for ResolvedVersionCompatibilityDto {
+    fn from(v: ResolvedVersionCompatibility) -> Self {
+        let state = match v.state {
+            VersionVisibilityState::Installable => "installable",
+            VersionVisibilityState::RequiresUpgrade => "requires_upgrade",
+            VersionVisibilityState::UnsupportedOrUnknown => "unsupported_or_unknown",
+        }
+        .to_owned();
+        Self {
+            state,
+            reason: v.reason,
+            min_host_version: v.min_host_version,
+            min_client_version: v.min_client_version,
+            missing_contracts: v.missing_contracts,
+            hard_blocked: v.hard_blocked,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(
+    export,
+    export_to = "../../../packages/plugin-contracts/src/generated/"
+)]
+pub struct MarketPluginResolutionDto {
+    #[ts(
+        type = "'installable' | 'upgrade_required' | 'update_requires_upgrade' | 'unsupported_or_unknown'"
+    )]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_installable_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub latest_visible_requires_upgrade_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub min_host_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub min_client_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub missing_contracts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+}
+
+impl From<MarketPluginResolution> for MarketPluginResolutionDto {
+    fn from(r: MarketPluginResolution) -> Self {
+        let status = match r.status {
+            MarketResolutionStatus::Installable => "installable",
+            MarketResolutionStatus::UpgradeRequired => "upgrade_required",
+            MarketResolutionStatus::UpdateRequiresUpgrade => "update_requires_upgrade",
+            MarketResolutionStatus::UnsupportedOrUnknown => "unsupported_or_unknown",
+        }
+        .to_owned();
+        Self {
+            status,
+            latest_installable_version: r.latest_installable_version,
+            latest_visible_requires_upgrade_version: r.latest_visible_requires_upgrade_version,
+            min_host_version: r.min_host_version,
+            min_client_version: r.min_client_version,
+            missing_contracts: r.missing_contracts,
+            reason: r.reason,
         }
     }
 }
@@ -302,6 +416,9 @@ pub struct MarketVersionDto {
     pub engine_range: Option<String>,
     pub published_at: Option<String>,
     pub download_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub visibility: Option<ResolvedVersionCompatibilityDto>,
 }
 
 impl From<MarketVersionEntry> for MarketVersionDto {
@@ -315,6 +432,7 @@ impl From<MarketVersionEntry> for MarketVersionDto {
             engine_range: v.engine_range,
             published_at: v.published_at,
             download_url: v.download_url,
+            visibility: v.visibility.map(Into::into),
         }
     }
 }
@@ -353,6 +471,9 @@ pub struct MarketPluginSummaryDto {
     pub installed_version: Option<String>,
     pub update_available: bool,
     pub compatibility: Option<CompatibilityReportDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolution: Option<MarketPluginResolutionDto>,
 }
 
 impl From<MarketPluginSummary> for MarketPluginSummaryDto {
@@ -382,6 +503,7 @@ impl From<MarketPluginSummary> for MarketPluginSummaryDto {
             installed_version: s.installed_version,
             update_available: s.update_available,
             compatibility: s.compatibility.map(Into::into),
+            resolution: s.resolution.map(Into::into),
         }
     }
 }
