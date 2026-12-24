@@ -342,7 +342,7 @@ export function PluginMarketTab({
                       ? t('plugin.marketUpgradeNotice', { version: upgradeVersion, minVersion: minRequired })
                       : t('plugin.marketUpgradeNoticeGeneric', { version: upgradeVersion })}
                   </span>
-                  {desktopUpdater && (
+                  {desktopUpdater ? (
                     <button
                       type="button"
                       className="btn ghost sm"
@@ -351,6 +351,15 @@ export function PluginMarketTab({
                     >
                       {t('plugin.marketUpgradeClientCta')}
                     </button>
+                  ) : (
+                    <span
+                      style={{ fontSize: 11, color: 'var(--text-muted)' }}
+                      data-testid={`market-web-upgrade-guidance-${item.id}`}
+                    >
+                      {minRequired
+                        ? t('plugin.webUpgradeGuidance', { minVersion: minRequired })
+                        : t('plugin.webUpgradeGuidanceGeneric')}
+                    </span>
                   )}
                 </div>
               )}
@@ -524,7 +533,12 @@ export function PluginMarketTab({
                       type="button"
                       className="btn sm"
                       data-testid={`market-version-action-${ver.version}`}
-                      disabled={busyId !== null || (local && !ver.install_spec) || verBlocked}
+                      disabled={
+                        busyId !== null ||
+                        (local && !ver.install_spec) ||
+                        (!local && detail.installed && detail.installed_version === ver.version) ||
+                        verBlocked
+                      }
                       onClick={() => {
                         const spec = local
                           ? ver.install_spec
@@ -540,6 +554,7 @@ export function PluginMarketTab({
                           : t('plugin.marketUnsupported')
                         : local && !ver.install_spec ? t('plugin.olderBuild')
                         : local && detail.installed_version === ver.version ? t('plugin.action.reinstall')
+                        : !local && detail.installed && detail.installed_version === ver.version ? t('plugin.installed')
                         : t(detail.installed ? 'plugin.marketSwitch' : 'plugin.marketInstall', { version: ver.version })}
                     </button>
                   </div>
