@@ -7,6 +7,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { findReadyClientRelease } from './client-readiness.mjs';
+import { auditPluginContractChange } from './contract-audit.mjs';
 import { resolvePluginGraph } from './dependency-graph.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
 import { verifyReleasePlan } from './plan-validator.mjs';
@@ -170,8 +171,31 @@ export function runPublishStateMachine({
     .filter((item) => item.action === 'reuse' || (item.action === 'deferred_waiting_for_client' && item.from_version !== null))
     .sort((a, b) => a.plugin_id.localeCompare(b.plugin_id));
 
-  // 1.5) CHECK_CLIENT_READINESS — fail-closed gate before any build or publish
-  const clientFirstItems = publishItems.filter((item) => item.requires_client_first === true);
+  // 1.5) Authoritative contract & runtime-feature audit + CHECK_CLIENT_READINESS
+  // Re-audit every official publish item against liveBaseline so a crafted plan
+  // omitting requires_client_first cannot bypass Client-First readiness checks.
+  const auditedClientFirstIds = new Set();
+  for (const item of publishItems) {
+    const plugin = inventory.byId.get(item.plugin_id);
+    if (!plugin || plugin.origin !== 'official' || !plugin.manifest) continue;
+    const livePkg = liveBaseline?.packages?.[item.plugin_id] ?? null;
+    const audit = auditPluginContractChange({ manifest: plugin.manifest, baselinePackage: livePkg });
+    if (audit.blocked) {
+      blockers.push({ code: audit.code, plugin_id: item.plugin_id, message: audit.message });
+      continue;
+    }
+    if (audit.requiresClientFirst && (item.requires_client_first === true || audit.contractChanged)) {
+      auditedClientFirstIds.add(item.plugin_id);
+    }
+  }
+  if (blockers.length > 0) {
+    transition(PUBLISH_STATE.FAILED_BLOCKED);
+    return makeReceipt();
+  }
+
+  const clientFirstItems = publishItems.filter(
+    (item) => item.requires_client_first === true || auditedClientFirstIds.has(item.plugin_id),
+  );
   if (clientFirstItems.length > 0) {
     transition(PUBLISH_STATE.CHECK_CLIENT_READINESS);
     if (typeof adapter.fetchClientReleases !== 'function') {

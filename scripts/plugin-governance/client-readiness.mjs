@@ -8,7 +8,12 @@ import {
   parseManifestYaml,
   verifyDetachedEd25519,
 } from '../desktop-update-manifest.mjs';
-import { compareSemver, isPrerelease, satisfiesRange } from './semver.mjs';
+import {
+  compareSemver,
+  isPrerelease,
+  trySatisfiesRange,
+  validateSemverRange,
+} from './semver.mjs';
 
 export const DESKTOP_REQUIRED_PLATFORMS = Object.freeze([
   'macos-x86_64',
@@ -276,12 +281,26 @@ export function verifyClientReleaseReadiness({
     };
   }
 
-  if (requiredHostApi && (!hostContracts?.host_api || !satisfiesRange(hostContracts.host_api, requiredHostApi))) {
-    return {
-      ready: false,
-      code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
-      message: `Client host_api '${String(hostContracts?.host_api ?? 'missing')}' does not satisfy '${requiredHostApi}'`,
-    };
+  if (requiredHostApi) {
+    try {
+      validateSemverRange(requiredHostApi);
+    } catch (err) {
+      return {
+        ready: false,
+        code: 'BLOCK_INVALID_SEMVER_RANGE',
+        message: `Invalid required host_api range '${requiredHostApi}': ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    const apiMatch = hostContracts?.host_api
+      ? trySatisfiesRange(hostContracts.host_api, requiredHostApi)
+      : { ok: true, matched: false };
+    if (!apiMatch.ok || !apiMatch.matched) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+        message: `Client host_api '${String(hostContracts?.host_api ?? 'missing')}' does not satisfy '${requiredHostApi}'`,
+      };
+    }
   }
 
   if (
@@ -310,10 +329,19 @@ export function verifyClientReleaseReadiness({
     ? hostContracts.service_contracts
     : {};
   for (const [service, range] of Object.entries(requiredContracts ?? {})) {
+    try {
+      validateSemverRange(range);
+    } catch (err) {
+      return {
+        ready: false,
+        code: 'BLOCK_INVALID_SEMVER_RANGE',
+        message: `Invalid required service contract range ${service}@'${range}': ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
     const supported = Array.isArray(hostServiceContracts[service]) ? hostServiceContracts[service] : [];
     const matched = supported.some((entry) => {
       const ver = typeof entry === 'string' ? entry : entry?.contract_version;
-      return typeof ver === 'string' && satisfiesRange(ver, range);
+      return typeof ver === 'string' && trySatisfiesRange(ver, range).matched;
     });
     if (!matched) {
       return {
@@ -442,14 +470,14 @@ export function evaluatePluginsClientReadiness({
         const depItem = byId.get(dep.target);
         const currentDepVer = depItem?.to_version ?? null;
         if (dep.optional) {
-          if (!dep.version_range || !currentDepVer || satisfiesRange(currentDepVer, dep.version_range)) {
+          if (!dep.version_range || !currentDepVer || trySatisfiesRange(currentDepVer, dep.version_range).matched) {
             continue;
           }
           deferredByDep = dep.target;
           break;
         }
         const satisfiedByCurrent = currentDepVer
-          && (!dep.version_range || satisfiesRange(currentDepVer, dep.version_range));
+          && (!dep.version_range || trySatisfiesRange(currentDepVer, dep.version_range).matched);
         if (!satisfiedByCurrent) {
           deferredByDep = dep.target;
           break;

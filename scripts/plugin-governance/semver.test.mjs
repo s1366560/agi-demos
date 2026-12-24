@@ -7,6 +7,8 @@ import {
   maxSemver,
   parseSemver,
   satisfiesRange,
+  trySatisfiesRange,
+  validateSemverRange,
 } from './semver.mjs';
 
 test('parseSemver parses stable, prerelease, and build metadata strictly', () => {
@@ -50,6 +52,42 @@ test('satisfiesRange evaluates caret, tilde, comparators, AND, and OR clauses', 
   assert.equal(satisfiesRange('0.2.0', '>=2.0.0 || ^0.2.0'), true);
   assert.equal(satisfiesRange('0.2.0', '>=9.0.0'), false);
   assert.equal(satisfiesRange('0.3.13', '*'), true);
+});
+
+test('satisfiesRange matches Rust prerelease opt-in semantics and rejects invalid ranges strictly', () => {
+  // Stable ranges MUST NOT match unrequested prereleases (matches Rust host_capabilities.rs).
+  assert.equal(satisfiesRange('0.3.1-beta.1', '^0.3.0'), false);
+  assert.equal(satisfiesRange('2.1.1-alpha.1', '^2.1.0'), false);
+  assert.equal(satisfiesRange('2.1.0-beta.1', '>=2.0.0'), false);
+  assert.equal(satisfiesRange('1.0.0-beta.1', '*'), false);
+  assert.equal(satisfiesRange('0.3.1-beta.1', '^0.3.0-beta.1'), false);
+
+  // Explicit prerelease on the same [major, minor, patch] core opts in.
+  assert.equal(satisfiesRange('0.3.0-beta.2', '^0.3.0-beta.1'), true);
+  assert.equal(satisfiesRange('0.3.0-beta.1', '>=0.3.0-beta.1 <0.4.0'), true);
+  assert.equal(satisfiesRange('0.3.0', '^0.3.0-beta.1'), true);
+  assert.equal(satisfiesRange('0.3.0-alpha.9', '^0.3.0-beta.1'), false);
+
+  // Partial bounds match Rust next_bound / below_core semantics.
+  assert.equal(satisfiesRange('0.3.5', '^0.3'), true);
+  assert.equal(satisfiesRange('0.4.0', '^0.3'), false);
+  assert.equal(satisfiesRange('0.3.9', '<=0.3'), true);
+  assert.equal(satisfiesRange('0.4.0', '<=0.3'), false);
+  assert.equal(satisfiesRange('0.4.0', '>0.3'), true);
+  assert.equal(satisfiesRange('0.3.9', '>0.3'), false);
+  assert.equal(satisfiesRange('1.9.0', '~1'), true);
+  assert.equal(satisfiesRange('2.0.0', '~1'), false);
+  assert.equal(satisfiesRange('1.2.9', '=1.2'), true);
+  assert.equal(satisfiesRange('1.3.0', '=1.2'), false);
+
+  // Invalid ranges fail strictly (including trailing malformed OR clauses).
+  for (const bad of ['', '   ', '^0.2.0 || ', '|| ^0.2.0', '^1.0.0 || bogus', '==1.0.0', '>>1.0.0', '^1.2-beta.1', '01.0.0', 'not-a-range']) {
+    assert.throws(() => validateSemverRange(bad), /Invalid SemVer range|empty/i, `expected rejection for '${bad}'`);
+    assert.throws(() => satisfiesRange('0.2.0', bad), /Invalid SemVer range|empty/i, `expected satisfiesRange throw for '${bad}'`);
+    const res = trySatisfiesRange('0.2.0', bad);
+    assert.equal(res.ok, false, `expected trySatisfiesRange ok=false for '${bad}'`);
+    assert.ok(res.error);
+  }
 });
 
 test('bumpVersion computes patch, minor, major, prerelease, graduate, and enforces monotonic floor', () => {

@@ -468,7 +468,7 @@ test('S9: concurrent main drift and external published drift block stale Release
 
 test('S10: prerelease lifecycle, stable graduation, forward-revert, and dependency version_range incompatibility', (t) => {
   // 1) Prerelease -> rc.1 -> rc.2 -> graduate 0.4.0 -> publish 0.4.1 -> git revert -> forward-roll 0.4.2
-  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botDepRange: '>=0.3.0 <1.0.0' });
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botDepRange: '>=0.3.0 <1.0.0 || >=0.4.0-rc.1 <1.0.0' });
   let currentState = fx.buildBaseline();
   initRepo(t, fx.root);
   const prClient = createInMemoryPrClient();

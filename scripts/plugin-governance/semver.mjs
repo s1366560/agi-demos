@@ -1,5 +1,6 @@
-// Strict SemVer 2.0.0 parsing, comparison, range matching, and monotonic bumping.
-// Mirrors crates/plugins/src/compat.rs numeric prerelease and range semantics.
+// Strict SemVer 2.0.0 parsing, comparison, Rust-parity range matching, and monotonic bumping.
+// Mirrors crates/runtime/src/host_capabilities.rs::contract_version_satisfies and
+// crates/plugins/src/compat.rs numeric prerelease and range semantics.
 
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 const NUMERIC_ID_RE = /^(0|[1-9]\d*)$/;
@@ -80,54 +81,142 @@ export function maxBumpLevel(levels) {
   return best;
 }
 
-function parseRangeBase(token) {
+function parseRangeBasePartial(token) {
   const trimmed = token.trim().replace(/^v/, '');
+  if (!trimmed) throw new Error(`Invalid SemVer range token: '${token}'`);
   const [noBuild] = trimmed.split('+');
   const dash = noBuild.indexOf('-');
   const core = dash >= 0 ? noBuild.slice(0, dash) : noBuild;
-  const pre = dash >= 0 ? noBuild.slice(dash + 1) : '';
+  const pre = dash >= 0 ? noBuild.slice(dash + 1) : null;
+  if (pre !== null && !pre) throw new Error(`Invalid SemVer range token: '${token}'`);
   const parts = core.split('.');
   if (parts.length < 1 || parts.length > 3) throw new Error(`Invalid SemVer range token: '${token}'`);
+  if (parts.length < 3 && pre !== null) throw new Error(`Invalid SemVer range token: '${token}'`);
   const nums = [0, 0, 0];
   for (let i = 0; i < parts.length; i += 1) {
-    if (!/^\d+$/.test(parts[i])) throw new Error(`Invalid SemVer range token: '${token}'`);
+    if (!NUMERIC_ID_RE.test(parts[i])) throw new Error(`Invalid SemVer range token: '${token}'`);
     nums[i] = Number.parseInt(parts[i], 10);
   }
-  return parseSemver(`${nums[0]}.${nums[1]}.${nums[2]}${pre ? `-${pre}` : ''}`);
+  const ver = parseSemver(`${nums[0]}.${nums[1]}.${nums[2]}${pre !== null ? `-${pre}` : ''}`);
+  return { ver, prec: parts.length };
+}
+
+function sameCorePrerelease(ver, base) {
+  return base.prerelease.length > 0
+    && ver.major === base.major
+    && ver.minor === base.minor
+    && ver.patch === base.patch;
+}
+
+function nextBound(base, prec) {
+  if (prec === 1) return { major: base.major + 1, minor: 0, patch: 0, prerelease: [], build: null, raw: `${base.major + 1}.0.0` };
+  if (prec === 2) return { major: base.major, minor: base.minor + 1, patch: 0, prerelease: [], build: null, raw: `${base.major}.${base.minor + 1}.0` };
+  return { major: base.major, minor: base.minor, patch: base.patch + 1, prerelease: [], build: null, raw: `${base.major}.${base.minor}.${base.patch + 1}` };
+}
+
+function belowCore(ver, bound) {
+  if (ver.major !== bound.major) return ver.major < bound.major;
+  if (ver.minor !== bound.minor) return ver.minor < bound.minor;
+  return ver.patch < bound.patch;
 }
 
 function matchesComparator(ver, comp) {
-  if (comp === '*' || comp === 'x' || comp === 'X') return true;
-  if (comp.startsWith('>=')) return compareSemver(ver, parseRangeBase(comp.slice(2))) >= 0;
-  if (comp.startsWith('<=')) return compareSemver(ver, parseRangeBase(comp.slice(2))) <= 0;
-  if (comp.startsWith('>')) return compareSemver(ver, parseRangeBase(comp.slice(1))) > 0;
-  if (comp.startsWith('<')) return compareSemver(ver, parseRangeBase(comp.slice(1))) < 0;
+  if (comp === '*' || comp === 'x' || comp === 'X') {
+    return { matched: true, optIn: false };
+  }
+  if (comp.startsWith('>=')) {
+    const { ver: base } = parseRangeBasePartial(comp.slice(2));
+    return { matched: compareSemver(ver, base) >= 0, optIn: sameCorePrerelease(ver, base) };
+  }
+  if (comp.startsWith('<=')) {
+    const { ver: base, prec } = parseRangeBasePartial(comp.slice(2));
+    const matched = prec < 3 ? belowCore(ver, nextBound(base, prec)) : compareSemver(ver, base) <= 0;
+    return { matched, optIn: sameCorePrerelease(ver, base) };
+  }
+  if (comp.startsWith('>')) {
+    const { ver: base, prec } = parseRangeBasePartial(comp.slice(1));
+    const matched = prec < 3 ? compareSemver(ver, nextBound(base, prec)) >= 0 : compareSemver(ver, base) > 0;
+    return { matched, optIn: sameCorePrerelease(ver, base) };
+  }
+  if (comp.startsWith('<')) {
+    const { ver: base, prec } = parseRangeBasePartial(comp.slice(1));
+    const matched = prec < 3 ? belowCore(ver, base) : compareSemver(ver, base) < 0;
+    return { matched, optIn: sameCorePrerelease(ver, base) };
+  }
   if (comp.startsWith('^')) {
-    const base = parseRangeBase(comp.slice(1));
-    if (compareSemver(ver, base) < 0) return false;
-    if (base.major > 0) return ver.major === base.major;
-    if (base.minor > 0) return ver.major === 0 && ver.minor === base.minor;
-    return ver.major === 0 && ver.minor === 0 && ver.patch === base.patch;
+    const { ver: base, prec } = parseRangeBasePartial(comp.slice(1));
+    const upperPrec = (base.major > 0 || prec === 1) ? 1 : (base.minor > 0 || prec === 2) ? 2 : 3;
+    const upper = nextBound(base, upperPrec);
+    const matched = compareSemver(ver, base) >= 0 && belowCore(ver, upper);
+    return { matched, optIn: sameCorePrerelease(ver, base) };
   }
   if (comp.startsWith('~')) {
-    const base = parseRangeBase(comp.slice(1));
-    return compareSemver(ver, base) >= 0 && ver.major === base.major && ver.minor === base.minor;
+    const { ver: base, prec } = parseRangeBasePartial(comp.slice(1));
+    const upperPrec = prec === 1 ? 1 : 2;
+    const upper = nextBound(base, upperPrec);
+    const matched = compareSemver(ver, base) >= 0 && belowCore(ver, upper);
+    return { matched, optIn: sameCorePrerelease(ver, base) };
+  }
+  if (comp.startsWith('==')) {
+    throw new Error(`Invalid SemVer range token: '${comp}'`);
   }
   const rest = comp.startsWith('=') ? comp.slice(1) : comp;
-  return compareSemver(ver, parseRangeBase(rest)) === 0;
+  const { ver: base, prec } = parseRangeBasePartial(rest);
+  const matched = prec < 3
+    ? (compareSemver(ver, base) >= 0 && belowCore(ver, nextBound(base, prec)))
+    : compareSemver(ver, base) === 0;
+  return { matched, optIn: sameCorePrerelease(ver, base) };
 }
 
 export function satisfiesRange(version, range) {
   const ver = parseSemver(version);
-  const trimmed = (range ?? '').trim();
-  if (!trimmed || trimmed === '*' || trimmed.toLowerCase() === 'latest') return true;
-  for (const orClause of trimmed.split('||')) {
-    const clause = orClause.trim();
-    if (!clause) continue;
-    const tokens = clause.split(/[\s,]+/).filter(Boolean);
-    if (tokens.every((tok) => matchesComparator(ver, tok))) return true;
+  if (typeof range !== 'string') {
+    throw new Error(`Invalid SemVer range: ${String(range)}`);
   }
-  return false;
+  const trimmed = range.trim();
+  if (!trimmed) {
+    throw new Error('Invalid SemVer range: range must not be empty');
+  }
+  if (trimmed === '*') {
+    return ver.prerelease.length === 0;
+  }
+  let matchedAny = false;
+  const orClauses = trimmed.split('||');
+  for (const rawClause of orClauses) {
+    const clause = rawClause.trim();
+    if (!clause) {
+      throw new Error(`Invalid SemVer range '${range}': empty OR clause`);
+    }
+    const tokens = clause.split(/[\s,]+/).filter(Boolean);
+    if (tokens.length === 0) {
+      throw new Error(`Invalid SemVer range '${range}': empty comparator`);
+    }
+    let allOk = true;
+    let prereleaseOptedIn = ver.prerelease.length === 0;
+    for (const tok of tokens) {
+      const { matched, optIn } = matchesComparator(ver, tok);
+      if (optIn) prereleaseOptedIn = true;
+      if (!matched) allOk = false;
+    }
+    if (allOk && prereleaseOptedIn) matchedAny = true;
+  }
+  return matchedAny;
+}
+
+export function validateSemverRange(range) {
+  satisfiesRange('0.0.0', range);
+}
+
+export function trySatisfiesRange(version, range) {
+  try {
+    return { ok: true, matched: satisfiesRange(version, range), error: null };
+  } catch (err) {
+    return {
+      ok: false,
+      matched: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 function nextCoreFromStable(v, level) {

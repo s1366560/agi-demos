@@ -15,6 +15,7 @@ import { loadWorkspaceInventory } from './inventory.mjs';
 import { createMockMarketAdapter } from './mock-market.mjs';
 import { verifyReleasePlan } from './plan-validator.mjs';
 import { PUBLISH_STATE, runPublishStateMachine } from './publish-state-machine.mjs';
+import { evaluatePublisherGate, fetchGithubDesktopReleases } from './publisher-gate.mjs';
 import { parseToml } from './toml.mjs';
 import { applyReleasePlanTransaction } from './tx-sync.mjs';
 import { buildReleasePlan, formatPlanMarkdown } from './version-planner.mjs';
@@ -22,7 +23,8 @@ import { buildReleasePlan, formatPlanMarkdown } from './version-planner.mjs';
 const USAGE = `Usage: node scripts/plugin-governance/cli.mjs <command> [options]
   inventory         [--root <dir>] [--json]
   deps              [--root <dir>] [--plugin <id>] [--changed-files <a,b>] [--json]
-  contract-audit    [--root <dir>] [--baseline <file>] [--json]
+  contract-audit    [--root <dir>] [--baseline <file>] [--policy <file>] [--json]
+  publisher-gate    [--root <dir>] --v2-index <file> [--policy <file>] [--client-releases <file>] [--trusted-client-keys <file>] [--github-repo <owner/repo>] [--json]
   snapshot-baseline [--root <dir>]
   precheck          [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--enforce-contract-audit] [--client-releases <file>] [--trusted-client-keys <file>] [--format json|markdown] [--strict-no-manual-bump]
   plan              [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--enforce-contract-audit] [--client-releases <file>] [--trusted-client-keys <file>] [--source-sha <sha>] [--format json|markdown]
@@ -200,6 +202,12 @@ function runPlanMode(root, opts, mode) {
     mode,
   });
   const { clientReleases, trustedClientKeys } = loadClientReadinessInputs(root, opts);
+  const policyPath = typeof opts.policy === 'string'
+    ? path.resolve(root, opts.policy)
+    : path.join(root, 'market/host-compatibility.json');
+  const hostCompatibilityPolicy = existsSync(policyPath)
+    ? JSON.parse(readFileSync(policyPath, 'utf8'))
+    : null;
   const plan = buildReleasePlan({
     inventory: inv,
     graph,
@@ -209,7 +217,8 @@ function runPlanMode(root, opts, mode) {
     mode,
     sourceSha: typeof opts['source-sha'] === 'string' ? opts['source-sha'] : null,
     strictNoManualVersionBump: opts['strict-no-manual-bump'] === true,
-    enforceContractAudit: opts['enforce-contract-audit'] === true,
+    enforceContractAudit: opts['enforce-contract-audit'] === true || Array.isArray(clientReleases),
+    hostCompatibilityPolicy,
     clientReleases,
     trustedClientKeys,
   });
@@ -269,9 +278,14 @@ function runVerifyPlan(root, opts) {
 }
 
 function loadClientReadinessInputs(root, opts) {
-  const clientReleases = typeof opts['client-releases'] === 'string'
-    ? JSON.parse(readFileSync(path.resolve(root, opts['client-releases']), 'utf8'))
-    : null;
+  let clientReleases = null;
+  if (typeof opts['client-releases'] === 'string') {
+    const parsed = JSON.parse(readFileSync(path.resolve(root, opts['client-releases']), 'utf8'));
+    if (!Array.isArray(parsed)) {
+      throw new Error(`--client-releases file '${opts['client-releases']}' must contain a JSON array`);
+    }
+    clientReleases = parsed;
+  }
   const trustedClientKeys = typeof opts['trusted-client-keys'] === 'string'
     ? JSON.parse(readFileSync(path.resolve(root, opts['trusted-client-keys']), 'utf8'))
     : null;
@@ -307,9 +321,19 @@ function runContractAudit(root, opts) {
     : existsSync(defaultStatePath)
       ? loadBaseline(defaultStatePath, { trustedKeyIds: inv.trustedPublisherKeyIds })
       : null;
+  const policyPath = typeof opts.policy === 'string'
+    ? path.resolve(root, opts.policy)
+    : path.join(root, 'market/host-compatibility.json');
+  const hostCompatibilityPolicy = existsSync(policyPath)
+    ? JSON.parse(readFileSync(policyPath, 'utf8'))
+    : null;
   const results = inv.officialPlugins.map((plugin) => {
     const basePkg = baseline?.packages?.[plugin.id] ?? null;
-    const audit = auditPluginContractChange({ manifest: plugin.manifest, baselinePackage: basePkg });
+    const audit = auditPluginContractChange({
+      manifest: plugin.manifest,
+      baselinePackage: basePkg,
+      hostCompatibilityPolicy,
+    });
     return {
       plugin_id: plugin.id,
       version: plugin.version,
@@ -328,6 +352,50 @@ function runContractAudit(root, opts) {
   return blockedCount > 0 ? 1 : 0;
 }
 
+async function runPublisherGate(root, opts) {
+  if (typeof opts['v2-index'] !== 'string') {
+    throw new Error("Command 'publisher-gate' requires --v2-index <file>");
+  }
+  const inv = loadWorkspaceInventory(root);
+  const v2Index = JSON.parse(readFileSync(path.resolve(root, opts['v2-index']), 'utf8'));
+  const policyPath = typeof opts.policy === 'string'
+    ? path.resolve(root, opts.policy)
+    : path.join(root, 'market/host-compatibility.json');
+  const policy = JSON.parse(readFileSync(policyPath, 'utf8'));
+  const keysPath = typeof opts['trusted-client-keys'] === 'string'
+    ? path.resolve(root, opts['trusted-client-keys'])
+    : path.join(root, 'apps/desktop/update-trusted-keys.json');
+  const trustedClientKeys = existsSync(keysPath)
+    ? JSON.parse(readFileSync(keysPath, 'utf8'))
+    : {};
+  let clientReleases = [];
+  if (typeof opts['client-releases'] === 'string') {
+    const parsed = JSON.parse(readFileSync(path.resolve(root, opts['client-releases']), 'utf8'));
+    if (!Array.isArray(parsed)) {
+      throw new Error(`--client-releases file '${opts['client-releases']}' must contain a JSON array`);
+    }
+    clientReleases = parsed;
+  } else if (typeof opts['github-repo'] === 'string') {
+    const v2ById = new Map((Array.isArray(v2Index?.packages) ? v2Index.packages : []).map((pkg) => [pkg.id, pkg]));
+    const hasUnpublishedOfficial = inv.officialPlugins.some((plugin) => {
+      const published = new Set((v2ById.get(plugin.id)?.versions ?? []).map((v) => v.version));
+      return !published.has(plugin.version);
+    });
+    if (hasUnpublishedOfficial) {
+      clientReleases = await fetchGithubDesktopReleases({ repo: opts['github-repo'] });
+    }
+  }
+  const result = evaluatePublisherGate({
+    inventory: inv,
+    v2Index,
+    policy,
+    clientReleases,
+    trustedClientKeys,
+  });
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  return result.status === 'READY' ? 0 : 1;
+}
+
 export function runCli(argv) {
   const [command, ...rest] = argv;
   if (!command || command === '--help' || command === '-h') {
@@ -343,6 +411,8 @@ export function runCli(argv) {
       return runDeps(root, opts);
     case 'contract-audit':
       return runContractAudit(root, opts);
+    case 'publisher-gate':
+      return runPublisherGate(root, opts);
     case 'snapshot-baseline': {
       const inv = loadWorkspaceInventory(root);
       const graph = resolvePluginGraph(root, inv);
@@ -365,10 +435,13 @@ export function runCli(argv) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    process.exitCode = runCli(process.argv.slice(2));
-  } catch (err) {
-    process.stderr.write(`ERROR: ${err instanceof Error ? err.message : String(err)}\n`);
-    process.exitCode = 1;
-  }
+  Promise.resolve()
+    .then(() => runCli(process.argv.slice(2)))
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((err) => {
+      process.stderr.write(`ERROR: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exitCode = 1;
+    });
 }
