@@ -522,6 +522,60 @@ impl QuotaLedger for PgQuotaLedger {
         Ok(row_to_reservation(existing))
     }
 
+    async fn renew_reservation(
+        &self,
+        reservation_id: &str,
+        ttl_ms: i64,
+    ) -> GovernanceResult<QuotaReservationDto> {
+        let ttl = if ttl_ms <= 0 {
+            DEFAULT_RESERVATION_TTL_MS
+        } else {
+            ttl_ms
+        };
+        let now = now_ms();
+        let next_exp = now.saturating_add(ttl);
+        let row = sqlx::query(
+            "UPDATE quota_reservations SET lease_expires_at_ms = $2, updated_at_ms = $3 \
+             WHERE reservation_id = $1 AND state = 'active' AND lease_expires_at_ms > $3 \
+             RETURNING reservation_id, tenant_id, dimension, amount, resource_ref, idempotency_key, state, lease_expires_at_ms, created_at_ms",
+        )
+        .bind(reservation_id)
+        .bind(next_exp)
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| pg_err("renew reservation", e))?;
+        if let Some(r) = row {
+            return Ok(row_to_reservation(r));
+        }
+        let existing = sqlx::query(
+            "SELECT state, lease_expires_at_ms FROM quota_reservations WHERE reservation_id = $1",
+        )
+        .bind(reservation_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| pg_err("lookup reservation for renew", e))?
+        .ok_or_else(|| GovernanceError::NotFound(format!("reservation '{reservation_id}'")))?;
+        let state: String = existing.get("state");
+        let lease_exp: i64 = existing.get("lease_expires_at_ms");
+        if state == "active" && lease_exp <= now {
+            let _ = sqlx::query(
+                "UPDATE quota_reservations SET state = 'expired', updated_at_ms = $2 \
+                 WHERE reservation_id = $1 AND state = 'active' AND lease_expires_at_ms <= $2",
+            )
+            .bind(reservation_id)
+            .bind(now)
+            .execute(&self.pool)
+            .await;
+            return Err(GovernanceError::Conflict(format!(
+                "reservation '{reservation_id}' expired and cannot be renewed"
+            )));
+        }
+        Err(GovernanceError::Conflict(format!(
+            "reservation '{reservation_id}' is '{state}' and cannot be renewed"
+        )))
+    }
+
     async fn list_reservations(
         &self,
         tenant_id: &str,

@@ -494,6 +494,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(durable_inbox) = storage.durable_inbox {
         builder = builder.with_durable_inbox(durable_inbox);
     }
+    let builder = governance_wiring::maybe_attach_turn_quota(builder, cloud_pg.as_ref());
     let harness = builder.into_arc();
     let boot_context_limit = boot_catalog
         .provider(&provider_name)

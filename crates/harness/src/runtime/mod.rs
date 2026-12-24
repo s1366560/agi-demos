@@ -37,6 +37,8 @@ mod sweeper;
 pub use sweeper::IdleSweepReport;
 pub mod turn_executor;
 mod turn_flush;
+pub mod turn_quota;
+pub use turn_quota::{TurnQuotaConfig, TurnQuotaLease, TurnQuotaPort, TurnQuotaRejection};
 mod upgrade;
 pub use upgrade::AgentAdmission;
 mod workspace_model;
@@ -84,6 +86,9 @@ pub struct HarnessRuntime {
     pub(crate) persistence: Arc<dyn SessionPersistencePort>,
     pub(crate) session_leases: Option<Arc<dyn SessionLeasePort>>,
     pub(crate) lease_owner_id: String,
+    pub(crate) turn_quota: Option<Arc<dyn TurnQuotaPort>>,
+    pub(crate) turn_quota_config: TurnQuotaConfig,
+    pub(crate) turn_quota_release_notify: Arc<tokio::sync::Notify>,
     pub(crate) projection_checkpoints: Option<Arc<dyn ProjectionCheckpointPort>>,
     pub(crate) durable_inbox: Option<Arc<dyn durable_inbox::DurableInboxPort>>,
     model: Arc<Volatile<Arc<dyn SurfaceModelPort>>>,
@@ -177,6 +182,9 @@ impl HarnessRuntime {
             persistence,
             session_leases: None,
             lease_owner_id: format!("host-{}", uuid::Uuid::new_v4().simple()),
+            turn_quota: None,
+            turn_quota_config: TurnQuotaConfig::default(),
+            turn_quota_release_notify: Arc::new(tokio::sync::Notify::new()),
             projection_checkpoints: None,
             durable_inbox: None,
             model: Arc::new(Volatile::new(model)),
@@ -275,6 +283,19 @@ impl HarnessRuntime {
     /// to fence multi-instance turns and inbox flushes with epoch leases.
     pub fn with_session_leases(mut self, port: Arc<dyn SessionLeasePort>) -> Self {
         self.session_leases = Some(port);
+        self
+    }
+
+    /// Attach an optional authoritative [`TurnQuotaPort`] (e.g. Cloud PostgreSQL governance)
+    /// to enforce renewable `concurrent_turns` admission across every turn execution path.
+    pub fn with_turn_quota(mut self, port: Arc<dyn TurnQuotaPort>) -> Self {
+        self.turn_quota = Some(port);
+        self
+    }
+
+    /// Override default turn quota lease TTL and child/resume slot wait timeout.
+    pub fn with_turn_quota_config(mut self, config: TurnQuotaConfig) -> Self {
+        self.turn_quota_config = config;
         self
     }
 

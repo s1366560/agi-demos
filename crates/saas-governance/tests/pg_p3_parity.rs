@@ -6,13 +6,14 @@
 
 use agistack_admin_contracts::{
     AdminApiKeyStatus, ClusterIsolationMode, ExternalProviderKind, ExternalTemplateDto,
-    PlatformRoleDto, QuotaDimension, SandboxAttributionStatus, TenantQuotaLimitsDto,
+    PlatformRoleDto, QuotaDimension, QuotaReservationState, SandboxAttributionStatus,
+    TenantQuotaLimitsDto,
 };
 use agistack_saas_governance::{
     default_capabilities_for_kind, default_limitations_note, now_ms, ExternalResourceStore,
     GovernanceError, PgExternalResourceStore, PgPlatformAuthStore, PgQuotaLedger,
-    PlatformAuthStore, QuotaLedger, RecordUsageInput, RecordWebhookInput, ReserveQuotaInput,
-    UpsertProviderInput, UpsertSandboxInstanceInput,
+    PlatformAuthStore, QuotaLedger, RecordUsageInput, RecordWebhookInput, ReserveOutcome,
+    ReserveQuotaInput, UpsertProviderInput, UpsertSandboxInstanceInput,
 };
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
@@ -372,6 +373,120 @@ async fn pg_p3_api_key_expiry_status_and_fk_not_found_parity() {
         .await,
         Err(GovernanceError::NotFound(_))
     ));
+
+    // Renewable quota reservation parity on PG16 (active extend, released conflict, expired conflict, NotFound).
+    quota
+        .upsert_policy(
+            "tenant-alpha",
+            0,
+            "enforce",
+            TenantQuotaLimitsDto {
+                max_concurrent_turns: Some(1),
+                ..Default::default()
+            },
+            "platform-admin",
+        )
+        .await
+        .unwrap();
+    let ReserveOutcome::Reserved(r1) = quota
+        .reserve(ReserveQuotaInput {
+            tenant_id: "tenant-alpha".into(),
+            dimension: QuotaDimension::ConcurrentTurns,
+            amount: 1,
+            resource_ref: "session/pg-renew-1".into(),
+            idempotency_key: "pg-renew-1".into(),
+            ttl_ms: 2_000,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected Reserved");
+    };
+    let renewed = quota
+        .renew_reservation(&r1.reservation_id, 60_000)
+        .await
+        .unwrap();
+    assert_eq!(renewed.state, QuotaReservationState::Active);
+    assert!(renewed.lease_expires_at_ms > r1.lease_expires_at_ms);
+
+    // Released reservation rejects renewal and replays as Released (caller must not accept as live).
+    quota.release_reservation(&r1.reservation_id).await.unwrap();
+    assert!(matches!(
+        quota.renew_reservation(&r1.reservation_id, 60_000).await,
+        Err(GovernanceError::Conflict(_))
+    ));
+    let replay = quota
+        .reserve(ReserveQuotaInput {
+            tenant_id: "tenant-alpha".into(),
+            dimension: QuotaDimension::ConcurrentTurns,
+            amount: 1,
+            resource_ref: "session/pg-renew-1".into(),
+            idempotency_key: "pg-renew-1".into(),
+            ttl_ms: 2_000,
+        })
+        .await
+        .unwrap();
+    match replay {
+        ReserveOutcome::IdempotentReplay(prev) => {
+            assert_eq!(prev.state, QuotaReservationState::Released);
+        }
+        other => panic!("expected IdempotentReplay of released row, got {other:?}"),
+    }
+
+    // Expired active reservation fails renewal and transitions to expired so a fresh turn succeeds.
+    let ReserveOutcome::Reserved(r2) = quota
+        .reserve(ReserveQuotaInput {
+            tenant_id: "tenant-alpha".into(),
+            dimension: QuotaDimension::ConcurrentTurns,
+            amount: 1,
+            resource_ref: "session/pg-renew-2".into(),
+            idempotency_key: "pg-renew-2".into(),
+            ttl_ms: 5_000,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected Reserved");
+    };
+    sqlx::query("UPDATE quota_reservations SET lease_expires_at_ms = $2 WHERE reservation_id = $1")
+        .bind(&r2.reservation_id)
+        .bind(now - 5_000)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        quota.renew_reservation(&r2.reservation_id, 60_000).await,
+        Err(GovernanceError::Conflict(_))
+    ));
+    assert!(matches!(
+        quota.renew_reservation("qres_missing_pg", 60_000).await,
+        Err(GovernanceError::NotFound(_))
+    ));
+
+    // Fresh reservation succeeds cleanly once stale lease expired.
+    let ReserveOutcome::Reserved(r3) = quota
+        .reserve(ReserveQuotaInput {
+            tenant_id: "tenant-alpha".into(),
+            dimension: QuotaDimension::ConcurrentTurns,
+            amount: 1,
+            resource_ref: "session/pg-renew-3".into(),
+            idempotency_key: "pg-renew-3".into(),
+            ttl_ms: 5_000,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected Reserved after expired lease reclaimed");
+    };
+    quota.release_reservation(&r3.reservation_id).await.unwrap();
+    assert_eq!(
+        quota
+            .list_reservations("tenant-alpha", true)
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
 
     sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
         .execute(&pool)

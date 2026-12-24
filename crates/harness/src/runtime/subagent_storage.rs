@@ -11,8 +11,8 @@ use agistack_core::agent::session::{
     SessionLog, SessionWorkspaceBinding, TurnEndReason,
 };
 use agistack_core::agent::subagent::{
-    SubagentCapabilities, SubagentMode, SubagentProvider, SubagentRecord, SubagentRecordSummary,
-    SubagentSettledEvent, SubagentStatus,
+    SubagentMode, SubagentProvider, SubagentRecord, SubagentRecordSummary, SubagentSettledEvent,
+    SubagentStatus,
 };
 use agistack_core::ports::{CoreError, CoreResult};
 use async_trait::async_trait;
@@ -548,39 +548,9 @@ pub(crate) async fn execute_managed_child(
     spec: ChildExecSpec,
 ) -> (String, String, bool, u32, u32) {
     let exec_fut = async move {
-        if let Some(provider) = spec.external_provider {
-            let prompt_blocks = vec![ContentBlock::Text {
-                text: spec.prompt.clone(),
-            }];
-            let caps = SubagentCapabilities {
-                allowed_tools: spec.allowed_tools,
-                max_steps: spec.max_steps,
-                writable_scopes: spec.writable_scopes,
-            };
-            match provider
-                .run_external_cancellable(
-                    &spec.child_session_id,
-                    &prompt_blocks,
-                    &caps,
-                    Some(&spec.cancel),
-                )
+        if let Some(provider) = spec.external_provider.clone() {
+            crate::runtime::turn_quota::execute_external_child_with_quota(runtime, provider, spec)
                 .await
-            {
-                Ok((summary, stop_reason)) => (summary, stop_reason, false, 1u32, 1u32),
-                Err(err) => {
-                    let stop = if err.is_cancelled() {
-                        "aborted"
-                    } else {
-                        "provider_error"
-                    };
-                    let summary = if err.is_cancelled() {
-                        "External subagent cancellation requested"
-                    } else {
-                        "External subagent result unconfirmed; verify before retrying"
-                    };
-                    (summary.into(), stop.to_string(), true, 1u32, 0u32)
-                }
-            }
         } else {
             // The server-assigned child id is also its single managed operation
             // id. This binds an agent message, never an end-user identity.

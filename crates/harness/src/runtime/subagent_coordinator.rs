@@ -590,21 +590,32 @@ impl SubagentCoordinator {
             armed: true,
         };
         let wait = await_settled_watch(settled_rx, ctx.active_parent_cancel.as_ref());
-        let settled = match deadline {
-            None => wait.await?,
-            Some(until) => match tokio::time::timeout_at(until, wait).await {
-                Ok(result) => result?,
-                Err(_) => {
-                    // Only the watch expires. The child has a durable identity
-                    // and keeps its own cancellation, limits and settlement.
-                    drop_guard.armed = false;
-                    return Ok(active_spawn_outcome(
-                        child_session_id,
-                        path,
-                        ctx.resolved_preset,
-                    ));
+        let settled_opt = crate::runtime::turn_quota::await_with_parent_yield(
+            &parent_session_id,
+            Some(&caller_tenant),
+            ctx.active_parent_cancel.as_ref(),
+            async {
+                match deadline {
+                    None => wait.await.map(Some),
+                    Some(until) => match tokio::time::timeout_at(until, wait).await {
+                        Ok(result) => result.map(Some),
+                        Err(_) => {
+                            // Only the watch expires. The child has a durable identity
+                            // and keeps its own cancellation, limits and settlement.
+                            drop_guard.armed = false;
+                            Ok(None)
+                        }
+                    },
                 }
             },
+        )
+        .await?;
+        let Some(settled) = settled_opt else {
+            return Ok(active_spawn_outcome(
+                child_session_id,
+                path,
+                ctx.resolved_preset,
+            ));
         };
         drop_guard.armed = false;
         let (turn, steps_executed) = outcome_rx.await.unwrap_or((1, 0));
