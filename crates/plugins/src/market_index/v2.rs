@@ -14,6 +14,10 @@ use crate::market_parsers::parse_dsh_v1_index;
 
 const MAX_POLICY_BYTES: usize = 1024 * 1024;
 
+fn is_valid_sha256_hex(raw: &str) -> bool {
+    raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Additive metadata annotation for immutable historical `.agipkg` releases
 /// that predate explicit `[compatibility.service_contracts]` declarations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,7 +89,84 @@ impl HostCompatibilityPolicy {
                 ));
             }
         }
+        policy.validate_package_overrides()?;
         Ok(policy)
+    }
+
+    pub fn validate_package_overrides(&self) -> Result<(), String> {
+        let known_baselines: BTreeSet<&str> = self
+            .host_releases
+            .iter()
+            .map(|r| r.id.as_str())
+            .filter(|id| !id.is_empty())
+            .collect();
+        for (key, ov) in &self.package_overrides {
+            let Some((plugin_id, version)) = key.split_once('@') else {
+                return Err(format!(
+                    "invalid compatibility policy override key '{key}' (expected '<plugin_id>@<version>' or '<plugin_id>@*')"
+                ));
+            };
+            if plugin_id.trim().is_empty() || version.trim().is_empty() {
+                return Err(format!(
+                    "invalid compatibility policy override key '{key}' (expected '<plugin_id>@<version>' or '<plugin_id>@*')"
+                ));
+            }
+            let is_wildcard = version == "*";
+            if is_wildcard && !ov.verified_baselines.is_empty() {
+                return Err(format!(
+                    "wildcard compatibility policy override '{key}' must not declare verified_baselines (receipts must bind an exact version and expected_sha256)"
+                ));
+            }
+            if is_wildcard && ov.expected_sha256.is_some() {
+                return Err(format!(
+                    "wildcard compatibility policy override '{key}' must not declare expected_sha256"
+                ));
+            }
+            if let Some(expected) = ov.expected_sha256.as_deref() {
+                if !is_valid_sha256_hex(expected) {
+                    return Err(format!(
+                        "compatibility policy override '{key}' has invalid expected_sha256 '{expected}' (expected 64 hex chars)"
+                    ));
+                }
+            }
+            if !ov.verified_baselines.is_empty() {
+                if ov.expected_sha256.is_none() {
+                    return Err(format!(
+                        "compatibility policy override '{key}' declares verified_baselines without pinning immutable expected_sha256"
+                    ));
+                }
+                for baseline_id in &ov.verified_baselines {
+                    if !known_baselines.contains(baseline_id.as_str()) {
+                        return Err(format!(
+                            "compatibility policy override '{key}' references unknown verified_baselines '{baseline_id}' not in host_releases"
+                        ));
+                    }
+                }
+            }
+            for (svc, range) in &ov.service_contracts {
+                let trimmed = range.trim();
+                if trimmed.is_empty() || semver::VersionReq::parse(trimmed).is_err() {
+                    return Err(format!(
+                        "compatibility policy override '{key}' declares invalid service_contracts.{svc} range '{range}'"
+                    ));
+                }
+            }
+            if let Some(min_host) = ov.min_host_version.as_deref() {
+                if semver::Version::parse(min_host.trim()).is_err() {
+                    return Err(format!(
+                        "compatibility policy override '{key}' declares invalid min_host_version '{min_host}'"
+                    ));
+                }
+            }
+            if let Some(min_client) = ov.min_client_version.as_deref() {
+                if semver::Version::parse(min_client.trim()).is_err() {
+                    return Err(format!(
+                        "compatibility policy override '{key}' declares invalid min_client_version '{min_client}'"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn apply_to_contracts(
@@ -95,28 +176,63 @@ impl HostCompatibilityPolicy {
         sha256: &str,
         contracts: &mut MarketVersionContracts,
     ) -> Result<(), String> {
+        self.validate_package_overrides()?;
         let wildcard_key = format!("{plugin_id}@*");
         let exact_key = format!("{plugin_id}@{version}");
-        for key in [wildcard_key, exact_key] {
-            let Some(ov) = self.package_overrides.get(&key) else {
-                continue;
-            };
+        let wildcard_ov = self.package_overrides.get(&wildcard_key);
+        let exact_ov = self.package_overrides.get(&exact_key);
+
+        if let Some(ov) = exact_ov {
             if let Some(expected) = ov.expected_sha256.as_deref() {
                 if !expected.eq_ignore_ascii_case(sha256) {
                     return Err(format!(
-                        "compatibility policy override '{key}' sha256 mismatch (expected {expected}, got {sha256})"
+                        "compatibility policy override '{exact_key}' sha256 mismatch (expected {expected}, got {sha256})"
                     ));
                 }
             }
+            // Exact <id>@<version> overrides must never silently disagree with explicit manifest declarations.
             for (svc, range) in &ov.service_contracts {
+                let exact_range = range.trim();
+                if exact_range.is_empty() {
+                    continue;
+                }
+                if let Some(manifest_range) = contracts.service_contracts.get(svc) {
+                    if manifest_range.trim() != exact_range {
+                        return Err(format!(
+                            "compatibility policy override conflict for '{exact_key}' service_contracts.{svc}: manifest declares '{manifest_range}', exact policy override declares '{exact_range}'"
+                        ));
+                    }
+                } else {
+                    contracts
+                        .service_contracts
+                        .insert(svc.clone(), exact_range.to_owned());
+                }
+            }
+        }
+
+        // Wildcard <id>@* provides defaults strictly below manifest and exact <id>@<version> (`manifest > exact > wildcard`).
+        if let Some(ov) = wildcard_ov {
+            for (svc, range) in &ov.service_contracts {
+                let wc_range = range.trim();
+                if wc_range.is_empty() {
+                    continue;
+                }
                 contracts
                     .service_contracts
                     .entry(svc.clone())
-                    .or_insert_with(|| range.clone());
+                    .or_insert_with(|| wc_range.to_owned());
             }
-            if contracts.profiles.is_empty() && !ov.profiles.is_empty() {
+        }
+
+        if contracts.profiles.is_empty() {
+            if let Some(ov) = exact_ov.filter(|o| !o.profiles.is_empty()) {
+                contracts.profiles = ov.profiles.clone();
+            } else if let Some(ov) = wildcard_ov.filter(|o| !o.profiles.is_empty()) {
                 contracts.profiles = ov.profiles.clone();
             }
+        }
+
+        for ov in [wildcard_ov, exact_ov].into_iter().flatten() {
             for cap in &ov.required_capabilities {
                 if !contracts.required_capabilities.iter().any(|c| c == cap) {
                     contracts.required_capabilities.push(cap.clone());
@@ -128,6 +244,10 @@ impl HostCompatibilityPolicy {
             if ov.min_client_version.is_some() {
                 contracts.min_client_version = ov.min_client_version.clone();
             }
+        }
+
+        // Verification receipts come strictly from digest-pinned exact overrides, never wildcards.
+        if let Some(ov) = exact_ov {
             for baseline in &ov.verified_baselines {
                 if !contracts.verified_baselines.iter().any(|b| b == baseline) {
                     contracts.verified_baselines.push(baseline.clone());

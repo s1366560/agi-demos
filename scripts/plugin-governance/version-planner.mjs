@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { VERDICT } from './change-detector.mjs';
 import { evaluatePluginsClientReadiness } from './client-readiness.mjs';
 import { auditPluginContractChange } from './contract-audit.mjs';
+import { validatePolicyPackageOverrides } from './contract-continuity.mjs';
 import {
   PRERELEASE_TAGS,
   bumpVersion,
@@ -153,6 +154,9 @@ export function buildReleasePlan({
       plugin_id: '*',
       message: 'clientReleases must be an array when supplied',
     });
+  }
+  if (runContractAudit && hostCompatibilityPolicy) {
+    blockers.push(...validatePolicyPackageOverrides(hostCompatibilityPolicy));
   }
 
   for (const plugin of inventory.allPlugins) {

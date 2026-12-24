@@ -19,6 +19,8 @@ export const DEFAULT_DESKTOP_020_BASELINE = Object.freeze({
   service_contracts: { bot: ['2.0.0'] },
 });
 
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -136,9 +138,84 @@ export function deriveMinVersionsForPolicy(requirements, hostReleases, channel =
   };
 }
 
+export function validatePolicyPackageOverrides(policy) {
+  const blockers = [];
+  const overrides = isPlainObject(policy?.package_overrides) ? policy.package_overrides : {};
+  const knownBaselineIds = new Set(
+    (Array.isArray(policy?.host_releases) ? policy.host_releases : [])
+      .map((r) => (typeof r?.id === 'string' ? r.id.trim() : ''))
+      .filter(Boolean),
+  );
+
+  for (const [key, ov] of Object.entries(overrides)) {
+    const at = key.indexOf('@');
+    const pluginId = at > 0 ? key.slice(0, at).trim() : '';
+    const ver = at > 0 ? key.slice(at + 1).trim() : '';
+    if (!pluginId || !ver || !isPlainObject(ov)) {
+      blockers.push({
+        code: 'BLOCK_INVALID_POLICY_OVERRIDE',
+        plugin_id: pluginId || '*',
+        message: `Invalid compatibility policy override '${key}' (expected '<plugin_id>@<version>' or '<plugin_id>@*')`,
+      });
+      continue;
+    }
+    const isWildcard = ver === '*';
+    const rawVerified = Array.isArray(ov.verified_baselines) ? ov.verified_baselines : [];
+    const verifiedList = rawVerified.filter((b) => typeof b === 'string' && b.trim());
+    const hasExpectedShaField = ov.expected_sha256 !== undefined && ov.expected_sha256 !== null;
+    const expectedSha = typeof ov.expected_sha256 === 'string' ? ov.expected_sha256.trim() : '';
+
+    if (isWildcard && rawVerified.length > 0) {
+      blockers.push({
+        code: 'BLOCK_WILDCARD_VERIFIED_BASELINES',
+        plugin_id: pluginId,
+        message: `Wildcard policy override '${key}' must not declare verified_baselines (verification receipts must bind an exact version and expected_sha256)`,
+      });
+    }
+    if (isWildcard && hasExpectedShaField) {
+      blockers.push({
+        code: 'BLOCK_WILDCARD_EXPECTED_SHA256',
+        plugin_id: pluginId,
+        message: `Wildcard policy override '${key}' must not declare expected_sha256`,
+      });
+    }
+    if (hasExpectedShaField && (!expectedSha || !SHA256_HEX_RE.test(expectedSha))) {
+      blockers.push({
+        code: 'BLOCK_INVALID_EXPECTED_SHA256',
+        plugin_id: pluginId,
+        message: `Policy override '${key}' has invalid expected_sha256 '${String(ov.expected_sha256)}' (expected 64 hex chars)`,
+      });
+    }
+    if (!isWildcard && rawVerified.length > 0 && (!expectedSha || !SHA256_HEX_RE.test(expectedSha))) {
+      blockers.push({
+        code: 'BLOCK_UNPINNED_VERIFIED_BASELINES',
+        plugin_id: pluginId,
+        message: `Policy override '${key}' declares verified_baselines without pinning immutable expected_sha256`,
+      });
+    }
+    for (const rawId of rawVerified) {
+      const baselineId = typeof rawId === 'string' ? rawId.trim() : '';
+      if (!baselineId || (knownBaselineIds.size > 0 && !knownBaselineIds.has(baselineId))) {
+        blockers.push({
+          code: 'BLOCK_UNKNOWN_VERIFIED_BASELINE',
+          plugin_id: pluginId,
+          message: `Policy override '${key}' references unknown verified_baselines entry '${String(rawId)}' not in host_releases`,
+        });
+      }
+    }
+    if (verifiedList.length !== rawVerified.length) {
+      // Already recorded as BLOCK_UNKNOWN_VERIFIED_BASELINE above.
+    }
+  }
+  return blockers;
+}
+
 /**
  * Mirror crates/plugins/src/market_index/v2.rs::HostCompatibilityPolicy::apply_to_contracts:
- * apply wildcard `<id>@*` first, then exact `<id>@<version>`.
+ * - Precedence: manifest > exact `<id>@<version>` > wildcard `<id>@*`.
+ * - Fail closed on manifest vs exact override `service_contracts` conflict.
+ * - Wildcards may never declare `verified_baselines` or `expected_sha256`.
+ * - `verified_baselines` requires a valid 64-hex `expected_sha256`.
  */
 export function resolvePolicyPackageOverrides({
   pluginId,
@@ -148,33 +225,106 @@ export function resolvePolicyPackageOverrides({
   baseCapabilities = [],
   knownBaselineIds = null,
 } = {}) {
-  const serviceContracts = { ...normalizeContractMap(baseServiceContracts) };
+  const manifestContracts = normalizeContractMap(baseServiceContracts);
+  const serviceContracts = { ...manifestContracts };
   const capSet = new Set(Array.isArray(baseCapabilities) ? baseCapabilities : []);
   const verifiedBaselines = new Set();
   let minHostVersion = null;
   let minClientVersion = null;
+  let expectedSha256 = null;
   const overrides = isPlainObject(policy?.package_overrides) ? policy.package_overrides : {};
 
-  const keys = version ? [`${pluginId}@*`, `${pluginId}@${version}`] : [`${pluginId}@*`];
-  for (const key of keys) {
-    const ov = overrides[key];
-    if (!isPlainObject(ov)) continue;
-    for (const [svc, range] of Object.entries(ov.service_contracts ?? {})) {
+  const wildcardKey = `${pluginId}@*`;
+  const exactKey = version ? `${pluginId}@${version}` : null;
+  const wildcardOv = isPlainObject(overrides[wildcardKey]) ? overrides[wildcardKey] : null;
+  const exactOv = exactKey && isPlainObject(overrides[exactKey]) ? overrides[exactKey] : null;
+
+  // Reject wildcard receipts or digest pins fail-closed.
+  if (wildcardOv) {
+    if (Array.isArray(wildcardOv.verified_baselines) && wildcardOv.verified_baselines.some((b) => typeof b === 'string' && b.trim())) {
+      return {
+        error: {
+          code: 'BLOCK_WILDCARD_VERIFIED_BASELINES',
+          message: `Wildcard policy override '${wildcardKey}' must not declare verified_baselines (receipts must bind an exact version and expected_sha256)`,
+        },
+      };
+    }
+    if (typeof wildcardOv.expected_sha256 === 'string' && wildcardOv.expected_sha256.trim()) {
+      return {
+        error: {
+          code: 'BLOCK_WILDCARD_EXPECTED_SHA256',
+          message: `Wildcard policy override '${wildcardKey}' must not declare expected_sha256`,
+        },
+      };
+    }
+  }
+
+  // Exact <id>@<version> service_contracts: fail-closed on conflict with manifest; otherwise override wildcard.
+  if (exactOv) {
+    if (typeof exactOv.expected_sha256 === 'string' && exactOv.expected_sha256.trim()) {
+      const sha = exactOv.expected_sha256.trim();
+      if (!SHA256_HEX_RE.test(sha)) {
+        return {
+          error: {
+            code: 'BLOCK_INVALID_EXPECTED_SHA256',
+            message: `Policy override '${exactKey}' has invalid expected_sha256 '${sha}' (expected 64 hex chars)`,
+          },
+        };
+      }
+      expectedSha256 = sha.toLowerCase();
+    }
+    for (const [svc, range] of Object.entries(exactOv.service_contracts ?? {})) {
       if (typeof range !== 'string' || !range.trim()) continue;
+      const cleanRange = range.trim();
       try {
-        validateSemverRange(range);
+        validateSemverRange(cleanRange);
       } catch (err) {
         return {
           error: {
             code: 'BLOCK_INVALID_SEMVER_RANGE',
-            message: `Policy override '${key}' declares invalid service_contracts.${svc} range '${range}': ${err instanceof Error ? err.message : String(err)}`,
+            message: `Policy override '${exactKey}' declares invalid service_contracts.${svc} range '${range}': ${err instanceof Error ? err.message : String(err)}`,
+          },
+        };
+      }
+      if (Object.prototype.hasOwnProperty.call(manifestContracts, svc)) {
+        if (manifestContracts[svc] !== cleanRange) {
+          return {
+            error: {
+              code: 'BLOCK_CONTRACT_OVERRIDE_CONFLICT',
+              message: `Compatibility policy override conflict for '${exactKey}' service_contracts.${svc}: manifest declares '${manifestContracts[svc]}', exact policy override declares '${cleanRange}'`,
+            },
+          };
+        }
+      } else {
+        serviceContracts[svc] = cleanRange;
+      }
+    }
+  }
+
+  // Wildcard <id>@* service_contracts: apply ONLY when neither manifest nor exact <id>@<version> set it.
+  if (wildcardOv) {
+    for (const [svc, range] of Object.entries(wildcardOv.service_contracts ?? {})) {
+      if (typeof range !== 'string' || !range.trim()) continue;
+      const cleanRange = range.trim();
+      try {
+        validateSemverRange(cleanRange);
+      } catch (err) {
+        return {
+          error: {
+            code: 'BLOCK_INVALID_SEMVER_RANGE',
+            message: `Policy override '${wildcardKey}' declares invalid service_contracts.${svc} range '${range}': ${err instanceof Error ? err.message : String(err)}`,
           },
         };
       }
       if (!Object.prototype.hasOwnProperty.call(serviceContracts, svc)) {
-        serviceContracts[svc] = range.trim();
+        serviceContracts[svc] = cleanRange;
       }
     }
+  }
+
+  // Additive capabilities and exact-over-wildcard min versions.
+  for (const [key, ov] of [[wildcardKey, wildcardOv], [exactKey, exactOv]]) {
+    if (!ov) continue;
     for (const cap of Array.isArray(ov.required_capabilities) ? ov.required_capabilities : []) {
       if (typeof cap === 'string' && cap.trim()) capSet.add(cap.trim());
     }
@@ -204,14 +354,28 @@ export function resolvePolicyPackageOverrides({
       }
       minClientVersion = ov.min_client_version.trim();
     }
-    for (const rawId of Array.isArray(ov.verified_baselines) ? ov.verified_baselines : []) {
-      if (typeof rawId !== 'string' || !rawId.trim()) continue;
+  }
+
+  // Exact-only digest-pinned verified_baselines.
+  if (exactOv) {
+    const rawVerified = Array.isArray(exactOv.verified_baselines)
+      ? exactOv.verified_baselines.filter((b) => typeof b === 'string' && b.trim())
+      : [];
+    if (rawVerified.length > 0 && !expectedSha256) {
+      return {
+        error: {
+          code: 'BLOCK_UNPINNED_VERIFIED_BASELINES',
+          message: `Policy override '${exactKey}' declares verified_baselines without pinning immutable expected_sha256`,
+        },
+      };
+    }
+    for (const rawId of rawVerified) {
       const baselineId = rawId.trim();
       if (knownBaselineIds && !knownBaselineIds.has(baselineId)) {
         return {
           error: {
             code: 'BLOCK_UNKNOWN_VERIFIED_BASELINE',
-            message: `Policy override '${key}' references unknown verified_baselines entry '${baselineId}' not in host_releases`,
+            message: `Policy override '${exactKey}' references unknown verified_baselines entry '${baselineId}' not in host_releases`,
           },
         };
       }
@@ -225,6 +389,7 @@ export function resolvePolicyPackageOverrides({
     requiredCapabilities: [...capSet].sort(cmpCodepoint),
     minHostVersion,
     minClientVersion,
+    expectedSha256,
     verifiedBaselines: [...verifiedBaselines].sort(cmpCodepoint),
   };
 }
@@ -386,7 +551,7 @@ export function evaluateContractContinuity({
   // 4) Effective min_host_version & min_client_version continuity.
   const hasVerifiedLowerBaseline = (field, targetVer, prevVer) => {
     if (summary.serviceNames.length > 0 && prevFingerprint && !fingerprintChanged) return false;
-    return verifiedBaselines.some((baselineId) => {
+    return [...verifiedSet].some((baselineId) => {
       const rel = knownBaselineById.get(baselineId);
       if (!rel || typeof rel[field] !== 'string') return false;
       try {

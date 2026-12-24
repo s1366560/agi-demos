@@ -9,6 +9,7 @@ import {
   DEFAULT_DESKTOP_020_BASELINE,
   deriveMinVersionsForPolicy,
   resolvePolicyPackageOverrides,
+  validatePolicyPackageOverrides,
 } from './contract-continuity.mjs';
 import { resolvePluginGraph } from './dependency-graph.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
@@ -103,6 +104,9 @@ export function verifyReleasePlan({
     ? policy.host_releases
     : [DEFAULT_DESKTOP_020_BASELINE];
   const knownBaselineIds = new Set(knownBaselines.filter((r) => r?.id).map((r) => r.id));
+  if (policy) {
+    issues.push(...validatePolicyPackageOverrides(policy));
+  }
 
   if (!existsSync(absPlanPath)) {
     return {

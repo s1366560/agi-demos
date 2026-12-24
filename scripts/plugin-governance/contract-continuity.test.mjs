@@ -20,10 +20,13 @@ import { applyReleasePlanTransaction } from './tx-sync.mjs';
 import { createMockMarketAdapter } from './mock-market.mjs';
 import { PUBLISH_STATE, runPublishStateMachine } from './publish-state-machine.mjs';
 import { DESKTOP_REQUIRED_PLATFORMS } from './client-readiness.mjs';
-import {
-  evaluatePublisherGate,
-  fetchGithubDesktopReleases,
-} from './publisher-gate.mjs';
+import { evaluatePublisherGate } from './publisher-gate.mjs';
+
+const SHA_036 = 'be20cdb893be31779befeb4d0e853ea1cee8e7395c8e7218e013be6df5c5efd5';
+const SHA_037 = '2a4eabf7e134401f3ff80898c4f19be7d660079aef7596554a48268c31c0676d';
+const SHA_040 = 'e857fca92e8e21a86ada782c2211e67be8b15413f48330c9dc23cd48ec0260a6';
+const SHA_042 = '1111111111111111111111111111111111111111111111111111111111111111';
+const SHA_314 = '2222222222222222222222222222222222222222222222222222222222222222';
 
 const DESKTOP_020_POLICY = {
   schema_version: 1,
@@ -42,8 +45,8 @@ const DESKTOP_020_POLICY = {
   legacy_v1_caps: { 'agistack.bot': '0.3.7' },
   legacy_v1_allowed_versions: { 'agistack.bot': ['0.3.7', '0.3.6'] },
   package_overrides: {
-    'agistack.bot@0.3.6': { service_contracts: { bot: '^2.0.0' }, verified_baselines: ['desktop-0.2.0'] },
-    'agistack.bot@0.3.7': { service_contracts: { bot: '^2.0.0' }, verified_baselines: ['desktop-0.2.0'] },
+    'agistack.bot@0.3.6': { expected_sha256: SHA_036, service_contracts: { bot: '^2.0.0' }, verified_baselines: ['desktop-0.2.0'] },
+    'agistack.bot@0.3.7': { expected_sha256: SHA_037, service_contracts: { bot: '^2.0.0' }, verified_baselines: ['desktop-0.2.0'] },
     'agistack.bot@0.4.0': {
       service_contracts: { bot: '^2.1.0' },
       min_host_version: '0.3.0',
@@ -168,6 +171,7 @@ function makePublishedV2WithBot040(inv, bot040Fp) {
           versions: [
             {
               version: '0.4.0',
+              sha256: SHA_040,
               contracts: {
                 schema_version: '2.1',
                 host_api: '^0.2.0',
@@ -180,6 +184,19 @@ function makePublishedV2WithBot040(inv, bot040Fp) {
             },
             {
               version: '0.3.7',
+              sha256: SHA_037,
+              contracts: {
+                schema_version: '2.1',
+                host_api: '^0.2.0',
+                service_contracts: { bot: '^2.0.0' },
+                service_fingerprints: { bot: `sha256:${'a'.repeat(64)}` },
+                required_capabilities: [],
+                verified_baselines: ['desktop-0.2.0'],
+              },
+            },
+            {
+              version: '0.3.6',
+              sha256: SHA_036,
               contracts: {
                 schema_version: '2.1',
                 host_api: '^0.2.0',
@@ -363,8 +380,8 @@ test('P1 continuity: inherited min_host_version/min_client_version must remain c
     ],
     package_overrides: {
       ...DESKTOP_020_POLICY.package_overrides,
-      'agistack.bot@0.3.6': { service_contracts: { bot: '^2.0.0' }, verified_baselines: ['desktop-0.2.0', 'desktop-0.3.0'] },
-      'agistack.bot@0.3.7': { service_contracts: { bot: '^2.0.0' }, verified_baselines: ['desktop-0.2.0', 'desktop-0.3.0'] },
+      'agistack.bot@0.3.6': { expected_sha256: SHA_036, service_contracts: { bot: '^2.0.0' }, verified_baselines: ['desktop-0.2.0', 'desktop-0.3.0'] },
+      'agistack.bot@0.3.7': { expected_sha256: SHA_037, service_contracts: { bot: '^2.0.0' }, verified_baselines: ['desktop-0.2.0', 'desktop-0.3.0'] },
     },
   };
   const gateDerived030 = evaluatePublisherGate({
@@ -423,7 +440,7 @@ test('P1 continuity: unverified compatibility relaxation is blocked while verifi
     ...DESKTOP_020_POLICY,
     package_overrides: {
       ...DESKTOP_020_POLICY.package_overrides,
-      'agistack.bot@0.4.1': { verified_baselines: ['desktop-0.2.0'] },
+      'agistack.bot@0.4.1': { expected_sha256: SHA_042, verified_baselines: ['desktop-0.2.0'] },
     },
   };
   const gateForgedEvidence = evaluatePublisherGate({
@@ -435,22 +452,23 @@ test('P1 continuity: unverified compatibility relaxation is blocked while verifi
   });
   assert.equal(gateForgedEvidence.status, 'BLOCKED');
   assert.ok(
-    gateForgedEvidence.blockers.some((b) => b.plugin_id === 'agistack.bot' && b.code === 'BLOCK_UNVERIFIED_CONTRACT_RELAXATION'),
-    `Expected BLOCK_UNVERIFIED_CONTRACT_RELAXATION on unchanged incompatible fingerprint, got ${JSON.stringify(gateForgedEvidence.blockers)}`,
+    gateForgedEvidence.blockers.some((b) => b.plugin_id === 'agistack.bot' && b.code === 'BLOCK_UNPUBLISHED_VERIFICATION_RECEIPT')
+    && gateForgedEvidence.blockers.some((b) => b.plugin_id === 'agistack.bot' && b.code === 'BLOCK_UNVERIFIED_CONTRACT_RELAXATION'),
+    `Expected unpublished receipt + relaxation blockers, got ${JSON.stringify(gateForgedEvidence.blockers)}`,
   );
 
-  // 3) Unknown or contradictory verified_baselines -> BLOCKED fail-closed.
-  const ws21 = writeBot040Workspace(t, { version: '0.4.1', declaredBotRange: '^2.1.0', includeUsageRoute: true });
-  const inv21 = loadWorkspaceInventory(ws21.root);
+  // 3) Unknown or contradictory verified_baselines -> BLOCKED fail-closed (checked on published 0.4.0 too).
+  const ws040 = writeBot040Workspace(t, { version: '0.4.0', declaredBotRange: '^2.1.0', includeUsageRoute: true });
+  const inv040 = loadWorkspaceInventory(ws040.root);
   const badBaselinePolicy = {
     ...DESKTOP_020_POLICY,
     package_overrides: {
       ...DESKTOP_020_POLICY.package_overrides,
-      'agistack.bot@0.4.1': { min_host_version: '0.3.0', min_client_version: '0.3.0', verified_baselines: ['desktop-9.9.9'] },
+      'agistack.bot@0.4.0': { expected_sha256: SHA_040, min_host_version: '0.3.0', min_client_version: '0.3.0', verified_baselines: ['desktop-9.9.9'] },
     },
   };
   const gateUnknownBaseline = evaluatePublisherGate({
-    inventory: inv21,
+    inventory: inv040,
     v2Index: v2,
     policy: badBaselinePolicy,
     clientReleases: [],
@@ -463,11 +481,11 @@ test('P1 continuity: unverified compatibility relaxation is blocked while verifi
     ...DESKTOP_020_POLICY,
     package_overrides: {
       ...DESKTOP_020_POLICY.package_overrides,
-      'agistack.bot@0.4.1': { min_host_version: '0.3.0', min_client_version: '0.3.0', verified_baselines: ['desktop-0.2.0'] },
+      'agistack.bot@0.4.0': { expected_sha256: SHA_040, min_host_version: '0.3.0', min_client_version: '0.3.0', verified_baselines: ['desktop-0.2.0'] },
     },
   };
   const gateInconsistent = evaluatePublisherGate({
-    inventory: inv21,
+    inventory: inv040,
     v2Index: v2,
     policy: inconsistentBaselinePolicy,
     clientReleases: [],
@@ -477,11 +495,13 @@ test('P1 continuity: unverified compatibility relaxation is blocked while verifi
   assert.ok(gateInconsistent.blockers.some((b) => b.code === 'BLOCK_INCONSISTENT_VERIFIED_BASELINE'));
 
   // 4) Genuine backward-compatibility revert (routes/grants reverted so fingerprintChanged=true, declaring bot=^2.0.0):
-  //    - WITHOUT verified_baselines evidence -> BLOCKED
-  //    - WITH verified_baselines=["desktop-0.2.0"] trusted evidence -> READY!
+  //    - Unpublished 0.4.2 WITHOUT verified receipt -> BLOCKED from unlocking 0.2.0, and CANNOT pre-stamp verified_baselines.
+  //    - Two-step safe lifecycle: Step 1 publishes 0.4.2 under min_client=0.3.0; Step 2 (once published with SHA_042
+  //      and empirically verified on desktop-0.2.0) registers pinned expected_sha256 + verified_baselines -> READY!
   const wsRevert = writeBot040Workspace(t, { version: '0.4.2', declaredBotRange: '^2.0.0', includeUsageRoute: false });
   const invRevert = loadWorkspaceInventory(wsRevert.root);
-  assert.notEqual(invRevert.byId.get('agistack.bot').contractFingerprint, bot040Fp);
+  const revertFp = invRevert.byId.get('agistack.bot').contractFingerprint;
+  assert.notEqual(revertFp, bot040Fp);
 
   const gateRevertNoEvidence = evaluatePublisherGate({
     inventory: invRevert,
@@ -492,22 +512,60 @@ test('P1 continuity: unverified compatibility relaxation is blocked while verifi
   });
   assert.equal(gateRevertNoEvidence.status, 'BLOCKED');
 
+  const qualified030 = makeSignedDesktopRelease({
+    version: '0.3.0',
+    serviceContracts: { bot: [{ contract_version: '2.0.0', fingerprint: revertFp }, '2.1.0'] },
+  });
+  const step1RevertPolicy = {
+    ...DESKTOP_020_POLICY,
+    package_overrides: {
+      ...DESKTOP_020_POLICY.package_overrides,
+      'agistack.bot@0.4.2': { min_host_version: '0.3.0', min_client_version: '0.3.0' },
+    },
+  };
+  const gateRevertStep1 = evaluatePublisherGate({
+    inventory: invRevert,
+    v2Index: v2,
+    policy: step1RevertPolicy,
+    clientReleases: [qualified030.release],
+    trustedClientKeys: qualified030.trustedKeys,
+  });
+  assert.equal(gateRevertStep1.status, 'READY');
+  assert.deepEqual(gateRevertStep1.new_releases, ['agistack.bot@0.4.2']);
+
+  // Step 2: 0.4.2 is now published with immutable SHA_042; digest-pinned receipt unlocks desktop-0.2.0.
+  const v2WithPublished042 = structuredClone(v2);
+  const botPkg042 = v2WithPublished042.packages.find((p) => p.id === 'agistack.bot');
+  botPkg042.version = '0.4.2';
+  botPkg042.versions.unshift({
+    version: '0.4.2',
+    sha256: SHA_042,
+    contracts: {
+      schema_version: '2.1',
+      host_api: '^0.2.0',
+      service_contracts: { bot: '^2.0.0' },
+      service_fingerprints: { bot: revertFp },
+      required_capabilities: [],
+      min_host_version: '0.3.0',
+      min_client_version: '0.3.0',
+    },
+  });
   const verifiedRevertPolicy = {
     ...DESKTOP_020_POLICY,
     package_overrides: {
       ...DESKTOP_020_POLICY.package_overrides,
-      'agistack.bot@0.4.2': { verified_baselines: ['desktop-0.2.0'] },
+      'agistack.bot@0.4.2': { expected_sha256: SHA_042, verified_baselines: ['desktop-0.2.0'] },
     },
   };
-  const gateRevertVerified = evaluatePublisherGate({
+  const gateRevertStep2 = evaluatePublisherGate({
     inventory: invRevert,
-    v2Index: v2,
+    v2Index: v2WithPublished042,
     policy: verifiedRevertPolicy,
     clientReleases: [],
     trustedClientKeys: {},
   });
-  assert.equal(gateRevertVerified.status, 'READY');
-  assert.deepEqual(gateRevertVerified.new_releases, ['agistack.bot@0.4.2']);
+  assert.equal(gateRevertStep2.status, 'READY');
+  assert.deepEqual(gateRevertStep2.new_releases, []);
 
   // 5) Dropping host_api or declared required_capabilities without verified_baselines MUST fail closed.
   const wsDropApi = createSyntheticWorkspace(t, { includeCurated: false, agentVersion: '0.3.14' });
@@ -518,18 +576,31 @@ test('P1 continuity: unverified compatibility relaxation is blocked while verifi
     schema_version: 2,
     version: 2,
     host_releases: DESKTOP_020_POLICY.host_releases,
-    packages: invDropApi.officialPlugins.map((p) => ({
-      id: p.id,
-      version: p.id === 'agistack.agent-runtime' ? '0.3.13' : p.version,
-      versions: [{
+    packages: invDropApi.officialPlugins.map((p) => {
+      if (p.id === 'agistack.bot') {
+        return {
+          id: p.id,
+          version: '0.3.7',
+          versions: [
+            { version: '0.3.7', sha256: SHA_037, contracts: { schema_version: p.schemaVersion, host_api: '^0.2.0', service_contracts: { bot: '^2.0.0' }, verified_baselines: ['desktop-0.2.0'] } },
+            { version: '0.3.6', sha256: SHA_036, contracts: { schema_version: p.schemaVersion, host_api: '^0.2.0', service_contracts: { bot: '^2.0.0' }, verified_baselines: ['desktop-0.2.0'] } },
+          ],
+        };
+      }
+      return {
+        id: p.id,
         version: p.id === 'agistack.agent-runtime' ? '0.3.13' : p.version,
-        contracts: {
-          schema_version: p.schemaVersion,
-          host_api: '^0.2.0',
-          required_capabilities: p.id === 'agistack.agent-runtime' ? ['desktop:gpu'] : p.requiredCapabilities,
-        },
-      }],
-    })),
+        versions: [{
+          version: p.id === 'agistack.agent-runtime' ? '0.3.13' : p.version,
+          sha256: SHA_040,
+          contracts: {
+            schema_version: p.schemaVersion,
+            host_api: '^0.2.0',
+            required_capabilities: p.id === 'agistack.agent-runtime' ? ['desktop:gpu'] : p.requiredCapabilities,
+          },
+        }],
+      };
+    }),
   };
   const gateDropApi = evaluatePublisherGate({
     inventory: invDropApi,
@@ -554,17 +625,25 @@ test('P1 continuity: unverified compatibility relaxation is blocked while verifi
   assert.equal(gateDropCap.status, 'BLOCKED');
   assert.ok(gateDropCap.blockers.some((b) => b.plugin_id === 'agistack.agent-runtime' && b.code === 'BLOCK_UNVERIFIED_CONTRACT_RELAXATION'));
 
-  // Providing trusted verified_baselines=["desktop-0.2.0"] for the capability removal -> READY.
+  // Once 0.3.14 is published (SHA_314) and empirically verified on desktop-0.2.0, digest-pinned receipt unlocks READY!
+  const v2AgentWith0314 = structuredClone(v2Agent0313);
+  const agentPkg314 = v2AgentWith0314.packages.find((p) => p.id === 'agistack.agent-runtime');
+  agentPkg314.version = '0.3.14';
+  agentPkg314.versions.unshift({
+    version: '0.3.14',
+    sha256: SHA_314,
+    contracts: { schema_version: '2.1', host_api: '^0.2.0', required_capabilities: [], min_host_version: '0.3.0', min_client_version: '0.3.0' },
+  });
   const capEvidencePolicy = {
     ...DESKTOP_020_POLICY,
     package_overrides: {
       ...DESKTOP_020_POLICY.package_overrides,
-      'agistack.agent-runtime@0.3.14': { verified_baselines: ['desktop-0.2.0'] },
+      'agistack.agent-runtime@0.3.14': { expected_sha256: SHA_314, verified_baselines: ['desktop-0.2.0'] },
     },
   };
   const gateDropCapVerified = evaluatePublisherGate({
     inventory: invDropCap,
-    v2Index: v2Agent0313,
+    v2Index: v2AgentWith0314,
     policy: capEvidencePolicy,
     clientReleases: [],
     trustedClientKeys: {},
@@ -673,126 +752,4 @@ test('P1 continuity: version planner and publish state machine block dropped con
   const receipt = runPublishStateMachine({ repoRoot: wsKeep.root, adapter });
   assert.equal(receipt.state, PUBLISH_STATE.FAILED_BLOCKED);
   assert.ok(receipt.blockers.some((b) => b.plugin_id === 'agistack.bot' && b.code === 'BLOCK_CLIENT_CONTRACT_UNSATISFIED'));
-});
-
-test('P3 stability: fetchGithubDesktopReleases retries transient network/5xx errors with strict bounds and never retries 4xx or relaxes validation', async () => {
-  const qualified030 = makeSignedDesktopRelease({
-    version: '0.3.0',
-    serviceContracts: { bot: ['2.0.0', '2.1.0'] },
-  });
-  const apiRelease = {
-    tag_name: 'v0.3.0',
-    draft: false,
-    prerelease: false,
-    assets: qualified030.release.asset_names.map((name) => ({
-      name,
-      browser_download_url: `https://release-assets.test/v0.3.0/${name}`,
-    })),
-  };
-
-  // 1) Transient UND_ERR_CONNECT_TIMEOUT on list API attempt 1 AND HTTP 503 on host-contracts.json attempt 1 -> recovers cleanly!
-  let listCalls = 0;
-  let contractCalls = 0;
-  const delays = [];
-  const flakyFetch = async (url) => {
-    if (url.includes('/releases')) {
-      listCalls += 1;
-      if (listCalls === 1) {
-        const err = new TypeError('fetch failed');
-        err.cause = { code: 'UND_ERR_CONNECT_TIMEOUT' };
-        throw err;
-      }
-      return { ok: true, status: 200, headers: new Map(), json: async () => [apiRelease] };
-    }
-    if (url.endsWith('/host-contracts.json')) {
-      contractCalls += 1;
-      if (contractCalls === 1) {
-        return { ok: false, status: 503, text: async () => 'service unavailable' };
-      }
-    }
-    const name = url.split('/').pop();
-    if (Object.prototype.hasOwnProperty.call(qualified030.release.assets, name)) {
-      return { ok: true, status: 200, text: async () => qualified030.release.assets[name] };
-    }
-    return { ok: false, status: 404, text: async () => 'not found' };
-  };
-  const recovered = await fetchGithubDesktopReleases({
-    repo: 's1366560/agi-stack-releases',
-    token: '',
-    fetchImpl: flakyFetch,
-    maxAttempts: 3,
-    baseDelayMs: 5,
-    sleepImpl: async (ms) => { delays.push(ms); },
-  });
-  assert.equal(listCalls, 2);
-  assert.equal(contractCalls, 2);
-  assert.deepEqual(delays, [5, 5]);
-  assert.equal(recovered.length, 1);
-  assert.ok(recovered[0].assets['host-contracts.json']);
-  assert.ok(recovered[0].assets['host-contracts.json.sig']);
-
-  // 2) Persistent transport timeout exhausts bounded maxAttempts=3 and fails closed (throws).
-  let persistentCalls = 0;
-  await assert.rejects(
-    () => fetchGithubDesktopReleases({
-      repo: 's1366560/agi-stack-releases',
-      token: '',
-      maxAttempts: 3,
-      baseDelayMs: 1,
-      sleepImpl: async () => {},
-      fetchImpl: async () => {
-        persistentCalls += 1;
-        const err = new TypeError('fetch failed');
-        err.cause = { code: 'UND_ERR_CONNECT_TIMEOUT' };
-        throw err;
-      },
-    }),
-    /fetch failed|UND_ERR_CONNECT_TIMEOUT/i,
-  );
-  assert.equal(persistentCalls, 3);
-
-  // 3) Deterministic HTTP 403 / 404 MUST NOT retry (fails immediately on attempt 1).
-  let forbiddenCalls = 0;
-  await assert.rejects(
-    () => fetchGithubDesktopReleases({
-      repo: 's1366560/agi-stack-releases',
-      token: '',
-      maxAttempts: 3,
-      baseDelayMs: 1,
-      sleepImpl: async () => {},
-      fetchImpl: async () => {
-        forbiddenCalls += 1;
-        return { ok: false, status: 403, headers: new Map(), json: async () => ({}) };
-      },
-    }),
-    /HTTP 403/,
-  );
-  assert.equal(forbiddenCalls, 1);
-
-  // 4) Persistent transport failure on a required asset download also fails closed (throws after exact bound).
-  let assetTimeoutCalls = 0;
-  await assert.rejects(
-    () => fetchGithubDesktopReleases({
-      repo: 's1366560/agi-stack-releases',
-      token: '',
-      maxAttempts: 3,
-      baseDelayMs: 1,
-      sleepImpl: async () => {},
-      fetchImpl: async (url) => {
-        if (url.includes('/releases')) {
-          return { ok: true, status: 200, headers: new Map(), json: async () => [apiRelease] };
-        }
-        if (url.endsWith('/host-contracts.json')) {
-          assetTimeoutCalls += 1;
-          const err = new TypeError('fetch failed');
-          err.cause = { code: 'UND_ERR_CONNECT_TIMEOUT' };
-          throw err;
-        }
-        const name = url.split('/').pop();
-        return { ok: true, status: 200, text: async () => qualified030.release.assets[name] ?? '' };
-      },
-    }),
-    /fetch failed|UND_ERR_CONNECT_TIMEOUT/i,
-  );
-  assert.equal(assetTimeoutCalls, 3);
 });

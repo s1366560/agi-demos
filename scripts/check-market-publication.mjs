@@ -224,11 +224,71 @@ function checkPolicyCappedPackage(id, cap, v1Rec, v2Rec, policy, stableClientVer
 
 function checkV2ContractOverrides(v2ById, policy) {
   const knownHostReleaseIds = new Set(policy.host_releases.map(r => r.id));
+  for (const [key, ov] of Object.entries(policy.package_overrides)) {
+    const at = key.indexOf('@');
+    if (at <= 0 || !isPlainObject(ov)) {
+      throw new Error(`Invalid compatibility policy override '${key}'`);
+    }
+    const ver = key.slice(at + 1);
+    const verifiedList = Array.isArray(ov.verified_baselines)
+      ? ov.verified_baselines.filter(b => typeof b === 'string' && b.trim())
+      : [];
+    const expectedSha = typeof ov.expected_sha256 === 'string' && ov.expected_sha256.trim()
+      ? ov.expected_sha256.trim()
+      : null;
+    if (ver === '*') {
+      if (verifiedList.length > 0) {
+        throw new Error(`Wildcard policy override '${key}' must not declare verified_baselines`);
+      }
+      if (expectedSha !== null) {
+        throw new Error(`Wildcard policy override '${key}' must not declare expected_sha256`);
+      }
+      continue;
+    }
+    if (expectedSha !== null && !SHA256_RE.test(expectedSha.toLowerCase())) {
+      throw new Error(`Policy override '${key}' has invalid expected_sha256 '${expectedSha}'`);
+    }
+    if (verifiedList.length > 0 && expectedSha === null) {
+      throw new Error(`Policy override '${key}' declares verified_baselines without pinning immutable expected_sha256`);
+    }
+    for (const baselineId of verifiedList) {
+      if (!knownHostReleaseIds.has(baselineId.trim())) {
+        throw new Error(`Policy override '${key}' references unknown baseline '${baselineId}' not in host_releases`);
+      }
+    }
+  }
+
   for (const [id, v2Rec] of v2ById) {
     for (const [ver, asset] of v2Rec.verMap) {
-      for (const baselineId of asset.contracts?.verified_baselines ?? []) {
+      const emittedVerified = Array.isArray(asset.contracts?.verified_baselines)
+        ? asset.contracts.verified_baselines
+        : [];
+      for (const baselineId of emittedVerified) {
         if (!knownHostReleaseIds.has(baselineId)) {
           throw new Error(`v2 package ${id}@${ver} references unknown baseline '${baselineId}' not in host_releases`);
+        }
+      }
+      if (emittedVerified.length > 0) {
+        const exactOv = policy.package_overrides[`${id}@${ver}`];
+        const expectedSha = typeof exactOv?.expected_sha256 === 'string'
+          ? exactOv.expected_sha256.trim().toLowerCase()
+          : '';
+        if (!exactOv || !expectedSha || asset.sha256.toLowerCase() !== expectedSha) {
+          throw new Error(
+            `v2 package ${id}@${ver} emits verified_baselines without a digest-pinned exact policy override matching sha256 ${asset.sha256}`,
+          );
+        }
+        const approvedSet = new Set(
+          Array.isArray(exactOv.verified_baselines)
+            ? exactOv.verified_baselines.map(b => String(b).trim()).filter(Boolean)
+            : [],
+        );
+        for (const baselineId of emittedVerified) {
+          if (!approvedSet.has(baselineId)) {
+            throw new Error(
+              `v2 package ${id}@${ver} emits unapproved verified_baselines entry '${baselineId}' not pinned in exact policy override`,
+            );
+          }
         }
       }
     }
@@ -244,6 +304,12 @@ function checkV2ContractOverrides(v2ById, policy) {
     const asset = v2Rec.verMap.get(ver);
     if (!isPlainObject(asset.contracts)) {
       throw new Error(`v2 package ${id}@${ver} is missing required contracts metadata`);
+    }
+    if (typeof ov.expected_sha256 === 'string' && ov.expected_sha256.trim()) {
+      const expected = ov.expected_sha256.trim().toLowerCase();
+      if (asset.sha256.toLowerCase() !== expected) {
+        throw new Error(`v2 package ${id}@${ver} sha256 mismatch (expected ${expected}, got ${asset.sha256})`);
+      }
     }
     for (const [svc, range] of Object.entries(ov.service_contracts ?? {})) {
       if (asset.contracts.service_contracts?.[svc] !== range) {
