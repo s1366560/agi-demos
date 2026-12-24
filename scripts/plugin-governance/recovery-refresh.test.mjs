@@ -425,3 +425,60 @@ test('idempotent reuse and lost-receipt read-back preserve actual remote publish
   assert.equal(readbackRun.updated_release_state.packages['agistack.bot'].signer_key_id, TRUSTED_KEY_ID);
   assert.equal(readbackRun.updated_release_state.packages['agistack.agent-runtime'].signer_key_id, ROTATED_TRUSTED_KEY_ID);
 });
+
+test('S4c: two-package publish writes ZERO releases for package #1 when package #2 collides with immutable release', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.13', botVersion: '0.3.6', lspVersion: '0.3.6' });
+  const base = fx.buildBaseline();
+  initRepo(t, fx.root);
+  const market = createMockMarketAdapter({ initialBaseline: base });
+
+  // Prepare a 2-package release plan (package #1: agistack.agent-runtime@0.3.14, package #2: agistack.bot@0.3.7).
+  fx.write('plugins/agistack.agent-runtime/backend/src/lib.rs', '// pkg1 valid change\n');
+  fx.write('plugins/agistack.bot/backend/src/lib.rs', '// pkg2 change\n');
+  fx.writeChangeset('two-pkg.json', {
+    schema_version: 1,
+    id: 'two-pkg',
+    summary: 'Two-package batch where second package hits immutable collision',
+    changes: [
+      { plugin_id: 'agistack.agent-runtime', bump: 'patch' },
+      { plugin_id: 'agistack.bot', bump: 'patch' },
+    ],
+  });
+  git(fx.root, ['add', '.']);
+  git(fx.root, ['commit', '-m', 'feat: edit agent-runtime and bot']);
+
+  const pr = orchestrateReleasePr({
+    repoRoot: fx.root,
+    remote: 'origin',
+    liveBaseline: market.fetchLiveBaseline(),
+    prClient: createInMemoryPrClient(),
+  });
+  assert.equal(pr.action, 'CREATED_PR');
+  git(fx.root, ['checkout', 'main']);
+  git(fx.root, ['merge', '--no-ff', pr.pr.branch, '-m', 'chore(release): merge 2-pkg plan']);
+
+  // Seed a conflicting immutable remote release for package #2 (agistack.bot@0.3.7) with different payload.
+  const botTag = formatReleaseTag('agistack.bot', '0.3.7');
+  market.releases.set(botTag, {
+    tag: botTag,
+    plugin_id: 'agistack.bot',
+    version: '0.3.7',
+    draft: false,
+    archive_sha256: 'd'.repeat(64),
+    checksums_sha256: 'e'.repeat(64),
+    signer_key_id: TRUSTED_KEY_ID,
+    variants: {},
+    assets: ['agistack.bot-0.3.7.agipkg'],
+  });
+
+  const receipt = runPublishStateMachine({ repoRoot: fx.root, adapter: market });
+  assert.equal(receipt.state, PUBLISH_STATE.FAILED_BLOCKED);
+  assert.ok(
+    receipt.blockers.some((b) => b.plugin_id === 'agistack.bot' && /IMMUTABILITY|immutability|differs|PAYLOAD/i.test(`${b.code} ${b.message}`)),
+    `Expected immutability blocker for agistack.bot, got ${JSON.stringify(receipt.blockers)}`,
+  );
+  assert.equal(market.stats.publishes.length, 0);
+  assert.equal(market.getExistingRelease(formatReleaseTag('agistack.agent-runtime', '0.3.14')), null);
+  assert.equal(market.stats.indexGenerations, 0);
+  assert.equal(market.stats.pagesDeploys, 0);
+});

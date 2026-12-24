@@ -6,6 +6,7 @@ on:
     paths:
       - market/sources.yaml
       - market/trusted-publishers.json
+      - market/host-compatibility.json
       - crates/plugins/src/builtin_catalog.rs
       - crates/plugins/examples/export_curated.rs
       - apps/*-mcp/**
@@ -31,6 +32,7 @@ on:
       - packages/**
       - scripts/check-market-publication.mjs
       - scripts/lib/check-market-publication.test.mjs
+      - scripts/plugin-governance/semver.mjs
       - .github/workflows/plugin-market-index.yml
   pull_request:
     paths:
@@ -50,8 +52,10 @@ on:
       - .github/workflows/plugin-release.yml
       - market/sources.yaml
       - market/trusted-publishers.json
+      - market/host-compatibility.json
       - scripts/check-market-publication.mjs
       - scripts/lib/check-market-publication.test.mjs
+      - scripts/plugin-governance/semver.mjs
       - .github/workflows/plugin-market-index.yml
   schedule:
     - cron: "15 * * * *"
@@ -186,32 +190,59 @@ jobs:
           unset PLUGIN_SIGNING_KEY_B64
           chmod 600 "$KEY"
 
-          publish_release() {
+          PENDING_TAGS=()
+          PENDING_FILES=()
+          PENDING_VERS=()
+          PENDING_ACTIONS=()
+
+          # Phase 1: verify every package against trusted keys and immutable published releases
+          # before creating or uploading any GitHub Release (zero partial writes on collision).
+          stage_release() {
             local tag="$1"
             local pkg_file="$2"
             local pkg_ver="$3"
-
-            local PRE_FLAG=""
-            if [[ "$pkg_ver" == *-* ]]; then
-              PRE_FLAG="--prerelease"
-            fi
 
             if gh release view "$tag" >/dev/null 2>&1; then
               local previous="$RUNNER_TEMP/published"
               mkdir -p "$previous"
               if gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fxq "$pkg_file"; then
-                gh release download "$tag" --pattern "$pkg_file" --dir "$previous"
+                gh release download "$tag" --pattern "$pkg_file" --dir "$previous" --clobber
                 "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json \
                   --same-payload-as "$previous/$pkg_file"
                 return
               fi
-              gh release upload "$tag" "$DIST/$pkg_file"
+              PENDING_TAGS+=("$tag")
+              PENDING_FILES+=("$pkg_file")
+              PENDING_VERS+=("$pkg_ver")
+              PENDING_ACTIONS+=("upload")
             else
-              gh release create "$tag" "$DIST/$pkg_file" \
-                --title "$tag" \
-                --notes "Official signed AGI Stack plugin package ($tag)." \
-                $PRE_FLAG
+              PENDING_TAGS+=("$tag")
+              PENDING_FILES+=("$pkg_file")
+              PENDING_VERS+=("$pkg_ver")
+              PENDING_ACTIONS+=("create")
             fi
+          }
+
+          flush_staged_releases() {
+            local idx
+            for idx in "${!PENDING_TAGS[@]}"; do
+              local tag="${PENDING_TAGS[$idx]}"
+              local pkg_file="${PENDING_FILES[$idx]}"
+              local pkg_ver="${PENDING_VERS[$idx]}"
+              local action="${PENDING_ACTIONS[$idx]}"
+              if [ "$action" = "upload" ]; then
+                gh release upload "$tag" "$DIST/$pkg_file"
+              else
+                local PRE_FLAG=""
+                if [[ "$pkg_ver" == *-* ]]; then
+                  PRE_FLAG="--prerelease"
+                fi
+                gh release create "$tag" "$DIST/$pkg_file" \
+                  --title "$tag" \
+                  --notes "Official signed AGI Stack plugin package ($tag)." \
+                  $PRE_FLAG
+              fi
+            done
           }
 
           ./target/debug/examples/export_curated "$SRC"
@@ -225,7 +256,7 @@ jobs:
             "$HOST" plugin pack "$dir" --prebuilt --out-dir "$DIST"
             "$HOST" plugin sign "$DIST/$pkg_file" --key "$KEY"
             "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
-            publish_release "$tag" "$pkg_file" "$pkg_ver"
+            stage_release "$tag" "$pkg_file" "$pkg_ver"
           done
 
           for manifest in plugins/agistack.*/agistack-plugin.toml; do
@@ -237,7 +268,7 @@ jobs:
 
             if [[ "$pkg_id" =~ ^agistack\.(browser|lsp)$ ]]; then
               if [[ "$PROGRAM_SOURCE" == published ]]; then
-                gh release download "$tag" --pattern "$pkg_file" --dir "$DIST"
+                gh release download "$tag" --pattern "$pkg_file" --dir "$DIST" --clobber
                 "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
                 continue
               fi
@@ -248,10 +279,13 @@ jobs:
 
             "$HOST" plugin sign "$DIST/$pkg_file" --key "$KEY"
             "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
-            publish_release "$tag" "$pkg_file" "$pkg_ver"
+            stage_release "$tag" "$pkg_file" "$pkg_ver"
           done
 
           rm -f "$KEY"
+
+          # Phase 2: publish only after all curated and official packages passed Phase 1 checks.
+          flush_staged_releases
 
       - name: Generate and verify static market index
         env:
@@ -279,6 +313,8 @@ jobs:
           "$HOST" plugin index-gen \
             --input market/sources.yaml \
             --output site/index.json \
+            --v2-output site/v2/index.json \
+            --compat-policy market/host-compatibility.json \
             --title "AGI Stack Official Market" \
             "${SIGN_ARGS[@]}" \
             "${PRE_ARGS[@]}"
@@ -287,7 +323,7 @@ jobs:
             rm -f "$RUNNER_TEMP/market.key"
             node scripts/check-market-publication.mjs verify
           else
-            "$HOST" plugin index-verify site/index.json
+            node scripts/check-market-publication.mjs verify-preview
           fi
 
       - name: Upload GitHub Pages artifact
