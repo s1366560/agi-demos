@@ -2,6 +2,7 @@ use super::*;
 
 impl Runtime {
     async fn authorized_claim(&self, c: &Caller, j: &Job) -> Result<Account> {
+        let _lease = j.lock_lease().await;
         let a = self.store.read(&c.owner).await?;
         if !self.ports.authorized(c, j.provider())
             || !a.valid(j)
@@ -187,6 +188,7 @@ impl Runtime {
             let offered_revisions: BTreeMap<String, i64> = active
                 .filter_map(|v| Some((v["task_id"].as_str()?.to_owned(), v["revision"].as_i64()?)))
                 .collect();
+            let _lease = j.lock_lease().await;
             self.store
                 .update_guarded(&c.owner, None, None, Some(j.expires()), |a| {
                     if !self.ports.authorized(c, topic)
@@ -221,6 +223,7 @@ impl Runtime {
                     Ok(())
                 })
                 .await?;
+            drop(_lease);
         }
         let materials = (topic == "llm.bot.generate").then(|| library::offered(&payload));
         let history = (topic == "llm.bot.generate").then(|| history::offered(&payload));

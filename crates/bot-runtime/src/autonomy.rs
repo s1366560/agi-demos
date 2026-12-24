@@ -153,6 +153,7 @@ impl Runtime {
                 effective.config.targets.push(CLIENT.into());
             }
         }
+        let _lease = j.lock_lease().await;
         self.store
             .update_guarded(&c.owner, None, None, Some(j.expires()), |a| {
                 if !a.valid(j) || !self.ports.authorized(c, j.provider()) {
@@ -176,6 +177,7 @@ impl Runtime {
                 Ok(())
             })
             .await?;
+        drop(_lease);
         Ok(effective)
     }
 
