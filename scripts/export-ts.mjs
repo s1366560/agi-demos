@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractRustTsExportNames, rustTsProjects } from '../tests/e2e/lib/static_audit.mjs';
+import { tsOutputDirsForCrate } from './lib/ci-graph.mjs';
 
 const PLATFORM = 'packages/plugin-contracts/src/generated';
 const ADMIN_CONTRACTS = 'packages/admin-contracts/src/generated';
@@ -99,6 +100,89 @@ export function reconcile(root, expected, check) {
   }
 }
 
+export function parseExportArgs(argv) {
+  let check = false;
+  let packages = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--check') {
+      check = true;
+    } else if (arg === '--packages' || arg.startsWith('--packages=')) {
+      const raw = arg === '--packages' ? argv[++i] : arg.slice('--packages='.length);
+      if (!raw) throw new Error('Expected non-empty comma-separated package list after --packages');
+      packages = raw.split(',').map((s) => s.trim()).filter(Boolean);
+      if (packages.length === 0) throw new Error('Expected at least one package name for --packages');
+    } else {
+      throw new Error('Usage: export-ts.mjs [--check] [--packages pkg1,pkg2]');
+    }
+  }
+  if (packages && !check) {
+    throw new Error('--packages requires --check');
+  }
+  return { check, packages };
+}
+
+export function expandExportScope(projects, requestedPackages, root = null) {
+  const byName = new Map(projects.map((p) => [p.name, p]));
+  const dirsByName = new Map(projects.map((p) => [p.name, tsOutputDirsForCrate(root, p.dir)]));
+  const dirs = new Set();
+  const selectedNames = new Set();
+
+  for (const name of requestedPackages) {
+    if (!byName.has(name)) throw new Error(`Unknown ts-rs package: ${name}`);
+    selectedNames.add(name);
+    for (const dir of dirsByName.get(name)) dirs.add(dir);
+  }
+
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const project of projects) {
+      if (selectedNames.has(project.name)) continue;
+      const pDirs = dirsByName.get(project.name);
+      if (pDirs.some((d) => dirs.has(d))) {
+        selectedNames.add(project.name);
+        for (const d of pDirs) dirs.add(d);
+        grew = true;
+      }
+    }
+  }
+
+  const selected = projects.filter((p) => selectedNames.has(p.name));
+  return { projects: selected, dirs };
+}
+
+export function reconcileScoped(root, expected, selectedDirs) {
+  for (const file of expected.keys()) {
+    const dir = path.posix.dirname(file);
+    if (!selectedDirs.has(dir)) {
+      throw new Error(`Scoped export wrote outside selected directories: ${file}`);
+    }
+  }
+  const actualAll = outputs(root);
+  const actualSelected = new Map();
+  const otherOwners = new Map();
+  for (const [file, contents] of actualAll) {
+    const dir = path.posix.dirname(file);
+    if (dir === WEB) {
+      throw new Error(`Export ${path.posix.basename(file, '.ts')} to its public contract package (found ${file})`);
+    }
+    if (selectedDirs.has(dir)) {
+      actualSelected.set(file, contents);
+    } else {
+      otherOwners.set(path.posix.basename(file, '.ts'), file);
+    }
+  }
+  for (const file of expected.keys()) {
+    const name = path.posix.basename(file, '.ts');
+    if (otherOwners.has(name)) {
+      throw new Error(`Duplicate DTO ${name}: ${otherOwners.get(name)}, ${file}`);
+    }
+  }
+  const errors = differences(actualSelected, expected);
+  if (errors.length) throw new Error(`Run make export-ts:\n${errors.join('\n')}`);
+}
+
 function generate(root, projects, names) {
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'agistack-ts-'));
   try {
@@ -123,16 +207,25 @@ function generate(root, projects, names) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const check = process.argv[2] === '--check';
-  if (process.argv.length > (check ? 3 : 2)) throw new Error('Usage: export-ts.mjs [--check]');
+  const { check, packages } = parseExportArgs(process.argv.slice(2));
   const root = process.cwd();
-  const projects = rustTsProjects(root);
-  const names = extractRustTsExportNames(root, projects);
-  const files = generate(root, projects, names);
-  if (check) {
+  const allProjects = rustTsProjects(root);
+  if (packages) {
+    const { projects, dirs } = expandExportScope(allProjects, packages, root);
+    const names = extractRustTsExportNames(root, projects);
+    const files = generate(root, projects, names);
     const errors = differences(files, generate(root, projects, names));
     if (errors.length) throw new Error(`Non-repeatable export:\n${errors.join('\n')}`);
+    reconcileScoped(root, files, dirs);
+    console.log(`Verified ${names.length} DTOs from ${projects.length} crates (scoped)`);
+  } else {
+    const names = extractRustTsExportNames(root, allProjects);
+    const files = generate(root, allProjects, names);
+    if (check) {
+      const errors = differences(files, generate(root, allProjects, names));
+      if (errors.length) throw new Error(`Non-repeatable export:\n${errors.join('\n')}`);
+    }
+    reconcile(root, files, check);
+    console.log(`${check ? 'Verified' : 'Exported'} ${names.length} DTOs from ${allProjects.length} crates`);
   }
-  reconcile(root, files, check);
-  console.log(`${check ? 'Verified' : 'Exported'} ${names.length} DTOs from ${projects.length} crates`);
 }

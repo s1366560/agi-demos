@@ -6,7 +6,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { auditGeneratedDtos, rustTsProjects } from '../tests/e2e/lib/static_audit.mjs';
 import { extractRustTsExportsFromSource } from '../tests/e2e/lib/source_parsers.mjs';
-import { reconcile, snapshot } from './export-ts.mjs';
+import { loadCargoWorkspaceGraph } from './lib/ci-graph.mjs';
+import { expandExportScope, parseExportArgs, reconcile, reconcileScoped, snapshot } from './export-ts.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const web = 'apps/web/src/generated';
@@ -113,3 +114,73 @@ test('rejects a second owner and refuses to erase or overwrite handwritten files
   assert.equal(fs.readFileSync(path.join(project, web, 'Note.ts'), 'utf8'), 'manual edit');
   assert.equal(fs.readFileSync(path.join(project, web, 'Helper.ts'), 'utf8'), 'manual helper');
 });
+
+test('ci-graph pure-Node ts-rs discovery matches cargo metadata rustTsProjects exactly', () => {
+  const graph = loadCargoWorkspaceGraph(root);
+  const cargoDirs = rustTsProjects(root).map((p) => p.dir).sort();
+  assert.deepEqual([...graph.tsRsCrates].sort(), cargoDirs);
+});
+
+test('scoped export-ts expands shared output directories, checks only selected dirs, and catches cross-owner duplicates', (t) => {
+  assert.throws(() => parseExportArgs(['--packages', 'agistack-api']), /--check/);
+  assert.deepEqual(parseExportArgs(['--check', '--packages', 'agistack-api,agistack-cua-contracts']), {
+    check: true,
+    packages: ['agistack-api', 'agistack-cua-contracts'],
+  });
+
+  const projects = [
+    { name: 'agistack-plugin-abi', dir: 'crates/plugin-abi' },
+    { name: 'agistack-api', dir: 'crates/api' },
+    { name: 'agistack-admin-contracts', dir: 'crates/admin-contracts' },
+    { name: 'agistack-cua-contracts', dir: 'plugins/agistack.cua/contracts' },
+  ];
+  const singlePlugin = expandExportScope(projects, ['agistack-cua-contracts']);
+  assert.deepEqual(singlePlugin.projects.map((p) => p.name), ['agistack-cua-contracts']);
+  assert.deepEqual([...singlePlugin.dirs], ['plugins/agistack.cua/contracts/src/generated']);
+
+  const sharedPlatform = expandExportScope(projects, ['agistack-api']);
+  assert.deepEqual(sharedPlatform.projects.map((p) => p.name).sort(), ['agistack-api', 'agistack-plugin-abi']);
+  assert.deepEqual([...sharedPlatform.dirs], ['packages/plugin-contracts/src/generated']);
+
+  assert.throws(() => expandExportScope(projects, ['nonexistent-crate']), /Unknown ts-rs package/);
+
+  const project = temp(t);
+  const generated = temp(t);
+  write(project, `${shared}/Common.ts`, binding('Common'));
+  write(project, `${plugin}/Note.ts`, binding('Note'));
+  write(generated, `${plugin}/Note.ts`, binding('Note'));
+
+  // Checking only plugin dir succeeds without complaining that shared/Common.ts is absent from staging.
+  reconcileScoped(project, snapshot(generated), new Set([plugin]));
+
+  // Stale file inside the checked dir IS caught.
+  write(project, `${plugin}/Stale.ts`, binding('Stale'));
+  assert.throws(() => reconcileScoped(project, snapshot(generated), new Set([plugin])), /stale.*Stale/);
+  fs.unlinkSync(path.join(project, plugin, 'Stale.ts'));
+
+  // Rogue file under apps/web/src/generated is rejected even during scoped check.
+  write(project, `${web}/Rogue.ts`, binding('Rogue'));
+  assert.throws(() => reconcileScoped(project, snapshot(generated), new Set([plugin])), /apps\/web\/src\/generated|public contract package/i);
+  fs.unlinkSync(path.join(project, web, 'Rogue.ts'));
+
+  // Cross-owner duplicate against untouched checked-in directory IS caught.
+  write(generated, `${plugin}/Common.ts`, binding('Common'));
+  write(project, `${plugin}/Common.ts`, binding('Common'));
+  assert.throws(() => reconcileScoped(project, snapshot(generated), new Set([plugin])), /Duplicate DTO Common/);
+
+  // Real repository: crates/bot-protocol exports into plugins/agistack.bot/contracts/src/generated, not plugin-contracts.
+  const realProjects = rustTsProjects(root);
+  const botScope = expandExportScope(realProjects, ['agistack-bot-protocol'], root);
+  assert.deepEqual(botScope.projects.map((p) => p.name), ['agistack-bot-protocol']);
+  assert.deepEqual([...botScope.dirs], ['plugins/agistack.bot/contracts/src/generated']);
+
+  const apiScope = expandExportScope(realProjects, ['agistack-api'], root);
+  assert.deepEqual(apiScope.projects.map((p) => p.name).sort(), [
+    'agistack-api',
+    'agistack-contracts',
+    'agistack-plugin-abi',
+    'agistack-plugins',
+  ]);
+  assert.deepEqual([...apiScope.dirs], ['packages/plugin-contracts/src/generated']);
+});
+

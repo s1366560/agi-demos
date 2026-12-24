@@ -92,6 +92,7 @@ jobs:
       contents: read
     with:
       reuse_published: ${{ github.event_name == 'schedule' || github.event_name == 'repository_dispatch' }}
+      changed_only: ${{ github.event_name == 'pull_request' }}
 
   build-and-verify:
     needs: programs
