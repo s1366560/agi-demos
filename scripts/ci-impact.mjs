@@ -283,6 +283,9 @@ export function planCiImpact({
       if (pkgDir === 'plugin-sdk') {
         runQuickjs = true;
         runAllSigned = true;
+        if (file === 'packages/plugin-sdk/package.json') {
+          runScriptTests = true;
+        }
       } else if (pkgDir === 'plugin-contracts') {
         runQuickjs = true;
         runAllSigned = true;
@@ -313,7 +316,13 @@ export function planCiImpact({
     if (/^scripts\//.test(file)) {
       runScriptTests = true;
       classified = true;
-      if (file.startsWith('scripts/desktop-') || file.startsWith('scripts/lib/css-hygiene')) {
+      if (
+        file.startsWith('scripts/desktop-')
+        || file.startsWith('scripts/lib/css-hygiene')
+        || file === 'scripts/lib/rfc2253-dn.mjs'
+        || file === 'scripts/plugin-governance/client-readiness.mjs'
+        || file === 'scripts/plugin-governance/semver.mjs'
+      ) {
         runFrontend = true;
       }
       if (file.startsWith('scripts/check-k8s-chart') || file === 'scripts/lib/dockerfile-workspace.mjs') {
@@ -330,6 +339,9 @@ export function planCiImpact({
       }
       if (file === 'scripts/plugin-programs.mjs' || file === 'scripts/lib/plugin-programs.test.mjs') {
         runMarketPrograms = true;
+      }
+      if (file === 'scripts/plugin-workspace.mjs') {
+        runExportTsFull = true;
       }
       if (RUST_METADATA_SCRIPT_PATTERNS.some((re) => re.test(file))) {
         runScriptRustTests = true;
@@ -352,7 +364,9 @@ export function planCiImpact({
     if (SHARED_E2E_INFRA_PATTERNS.some((re) => re.test(file))) {
       runAllSigned = true;
       classified = true;
-      if (file.startsWith('profiles/')) {
+      if (file.startsWith('tests/e2e/lib/')) {
+        runScriptTests = true;
+      } else if (file.startsWith('profiles/')) {
         if (graph.byDir.has('crates/harness')) directCrates.add('crates/harness');
         if (graph.byDir.has('apps/host')) directCrates.add('apps/host');
       } else if (file.startsWith('schemas/')) {
@@ -366,7 +380,7 @@ export function planCiImpact({
       }
     }
 
-    if (file === 'tests/e2e/cua/window_filter.test.mjs') {
+    if (file === 'tests/e2e/cua/window_filter.test.mjs' || file === 'tests/e2e/cua/window_filter.mjs') {
       runScriptTests = true;
       classified = true;
     } else if (/^tests\/e2e\//.test(file) && !classified) {

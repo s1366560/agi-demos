@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -542,16 +542,24 @@ test('ci-impact CLI handles dash-prefixed commit messages and labels without par
 function collectLocalScriptClosure(startFiles) {
   const visited = new Set();
   const queue = [...startFiles];
+  const importRes = [
+    /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.[^'"]+)['"]/g,
+    /\b(?:import|require)\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g,
+    /new\s+URL\(\s*['"](\.[^'"]+)['"]\s*,\s*import\.meta\.url\s*\)/g,
+  ];
   while (queue.length > 0) {
     const rel = queue.shift();
     if (visited.has(rel)) continue;
     const abs = path.join(REPO_ROOT, rel);
-    if (!existsSync(abs)) continue;
+    if (!existsSync(abs) || !statSync(abs).isFile()) continue;
     visited.add(rel);
     const src = readFileSync(abs, 'utf8');
-    for (const match of src.matchAll(/(?:import|from)\s+['"](\.[^'"]+)['"]/g)) {
-      const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), match[1]));
-      if (!visited.has(target)) queue.push(target);
+    for (const re of importRes) {
+      for (const match of src.matchAll(re)) {
+        const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), match[1]));
+        const targetAbs = path.join(REPO_ROOT, target);
+        if (!visited.has(target) && existsSync(targetAbs) && statSync(targetAbs).isFile()) queue.push(target);
+      }
     }
   }
   return [...visited].sort();
@@ -662,4 +670,71 @@ test('P2-3 & P3: lockfiles, pnpm-workspace symmetry, plugin manifests/UI package
   assert.equal(marketPubTest.run_signed_catalog, false);
   assert.equal(marketPubTest.run_plugin_host, false);
   assert.equal(marketPubTest.run_market_programs, false);
+});
+
+test('all CI test suites cover 100% of their transitive local script/helper imports (Codex P1 + universal closure guard)', () => {
+  const makefile = readFileSync(path.join(REPO_ROOT, 'Makefile'), 'utf8');
+  const pureLine = makefile.match(/^PURE_NODE_SCRIPT_TESTS\s*:=\s*(.+)$/m)?.[1] ?? '';
+  assert.ok(pureLine.length > 0, 'Missing PURE_NODE_SCRIPT_TESTS in Makefile');
+  const expandPureNodeTests = () => {
+    const out = new Set();
+    const listTests = (dir) => readdirSync(path.join(REPO_ROOT, dir))
+      .filter((f) => f.endsWith('.test.mjs'))
+      .map((f) => `${dir}/${f}`);
+    const expanded = pureLine.replace(/\$\(filter-out\s+([^,]+),\$\(wildcard\s+([^)]+)\)\)/g, (_, excl, glob) => {
+      const drop = new Set(excl.trim().split(/\s+/));
+      const dir = path.posix.dirname(glob.trim());
+      return listTests(dir).filter((f) => !drop.has(f)).join(' ');
+    });
+    for (const token of expanded.trim().split(/\s+/)) if (token) out.add(token);
+    return [...out].sort();
+  };
+  const desktopLine = makefile.match(/^test-desktop:\n\t(.+)$/m)?.[1] ?? '';
+  const desktopSeeds = [...desktopLine.matchAll(/scripts\/[^\s]+\.mjs/g)].map((m) => m[0]);
+  assert.ok(desktopSeeds.length >= 6);
+
+  const suiteGuards = [
+    ['PURE_NODE_SCRIPT_TESTS', [...expandPureNodeTests(), 'scripts/plugin-governance/cli.mjs'], (p) => p.run_script_tests],
+    ['RUN_SCRIPT_RUST_TESTS', ['scripts/plugin-workspace.test.mjs', 'scripts/export-ts.test.mjs', 'scripts/plugin-governance.test.mjs', 'scripts/plugin-governance/cli.mjs'], (p) => p.run_rust && p.run_script_rust_tests],
+    ['K8S_SCRIPTS', ['scripts/check-k8s-chart.mjs', 'scripts/check-k8s-chart.test.mjs'], (p) => p.run_rust && p.run_k8s],
+    ['DESKTOP_RELEASE_SCRIPTS', desktopSeeds, (p) => p.run_frontend],
+    ['SIGNED_CATALOG', [...SIGNED_SUITE_FILES.catalog, 'scripts/plugin-governance/policy-parity.test.mjs'], (p) => p.run_signed_catalog && p.run_plugin_host],
+    ['SIGNED_TOOLS_E2E', [...SIGNED_SUITE_FILES['tools-e2e']], (p) => p.run_tools_e2e && p.run_plugin_host],
+    ['SIGNED_SESSIONS', [...SIGNED_SUITE_FILES.sessions], (p) => p.run_signed_sessions && p.run_plugin_host],
+    ['SIGNED_AUTOMATION', [...SIGNED_SUITE_FILES.automation], (p) => p.run_signed_automation && p.run_plugin_host],
+    ['MARKET_PROGRAMS', ['scripts/plugin-programs.mjs', 'scripts/lib/plugin-programs.test.mjs'], (p) => p.run_market_programs],
+    ['PLANNER_SELF', ['scripts/ci-impact.mjs', 'scripts/lib/ci-graph.mjs', 'scripts/ci-run-wasm.mjs'], (p) => p.mode === 'full'],
+    ['EXPORT_TS_SELF', ['scripts/export-ts.mjs'], (p) => p.run_rust && p.run_export_ts && p.export_ts_scope === 'full'],
+    ['WASM_OBS_JS', ['plugins/agistack.observability/tests/guest.mjs'], (p) => p.run_rust && p.wasm_plan.observability_js],
+  ];
+  for (const [name, seeds, check] of suiteGuards) {
+    const closure = collectLocalScriptClosure(seeds);
+    assert.ok(closure.length > 0, `Empty closure for ${name}`);
+    for (const file of closure) {
+      const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [file] });
+      assert.equal(Boolean(check(plan)), true, `[${name}] uncovered transitive dependency: ${file}`);
+    }
+  }
+
+  // Explicit positive checks (Codex P1 + adjacent CUA/desktop/export-ts helpers) and negative non-overtrigger checks.
+  for (const helper of [
+    'tests/e2e/lib/public_upgrade_host.mjs',
+    'tests/e2e/lib/public_upgrade_catalog.mjs',
+    'tests/e2e/lib/public_upgrade_probes.mjs',
+    'tests/e2e/lib/signed_packages.mjs',
+  ]) {
+    const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [helper] });
+    assert.equal(plan.run_script_tests, true, `Expected run_script_tests=true for ${helper}`);
+    assert.equal(plan.run_signed_catalog, true, `Expected signed suites for ${helper}`);
+    assert.equal(plan.run_rust, false, `Expected run_rust=false for ${helper}`);
+  }
+  const cuaFilter = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['tests/e2e/cua/window_filter.mjs'] });
+  assert.equal(cuaFilter.run_script_tests, true);
+  assert.equal(cuaFilter.run_plugin_host, false);
+  assert.equal(cuaFilter.run_rust, false);
+
+  const botE2eOnly = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['tests/e2e/plugin_bot_upgrade.mjs'] });
+  assert.equal(botE2eOnly.run_signed_automation, true);
+  assert.equal(botE2eOnly.run_script_tests, false);
+  assert.equal(botE2eOnly.run_rust, false);
 });
