@@ -4,7 +4,13 @@
 import { UNIFIED_MANIFEST_NAMES } from '../desktop-update-manifest.mjs';
 import { findReadyClientRelease, parseDesktopReleaseTag } from './client-readiness.mjs';
 import { auditPluginContractChange } from './contract-audit.mjs';
-import { isPrerelease, trySatisfiesRange } from './semver.mjs';
+import {
+  compareSemver,
+  isPrerelease,
+  parseSemver,
+  trySatisfiesRange,
+  validateSemverRange,
+} from './semver.mjs';
 
 export const DEFAULT_DESKTOP_RELEASE_REPO = 's1366560/agi-stack-releases';
 const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -28,8 +34,24 @@ export function baselineSupportsRequirements(baseline, {
   schemaVersion = null,
   requiredCapabilities = [],
   serviceContracts = {},
+  minHostVersion = null,
+  minClientVersion = null,
 }) {
   if (!baseline || typeof baseline !== 'object') return false;
+  if (minHostVersion && baseline.host_version) {
+    try {
+      if (compareSemver(baseline.host_version, minHostVersion) < 0) return false;
+    } catch {
+      return false;
+    }
+  }
+  if (minClientVersion && baseline.client_version) {
+    try {
+      if (compareSemver(baseline.client_version, minClientVersion) < 0) return false;
+    } catch {
+      return false;
+    }
+  }
   if (schemaVersion && baseline.max_schema_version
     && compareSchemaVersions(schemaVersion, baseline.max_schema_version) > 0) {
     return false;
@@ -129,6 +151,88 @@ function buildBaselineFromV2Package(v2Pkg) {
   };
 }
 
+function mergePolicyPackageOverrides({ pluginId, version, policy, audit, baselinePackage }) {
+  const serviceContracts = { ...(audit.requiredContracts ?? {}) };
+  const requiredCapSet = new Set(audit.requiredCapabilities ?? []);
+  let minHostVersion = null;
+  let minClientVersion = null;
+  const overrides = policy?.package_overrides && typeof policy.package_overrides === 'object'
+    ? policy.package_overrides
+    : {};
+
+  // Mirror crates/plugins/src/market_index/v2.rs::HostCompatibilityPolicy::apply_to_contracts:
+  // apply wildcard `<id>@*` first, then exact `<id>@<version>`.
+  for (const key of [`${pluginId}@*`, `${pluginId}@${version}`]) {
+    const ov = overrides[key];
+    if (!ov || typeof ov !== 'object') continue;
+    for (const [svc, range] of Object.entries(ov.service_contracts ?? {})) {
+      if (typeof range !== 'string' || !range.trim()) continue;
+      try {
+        validateSemverRange(range);
+      } catch (err) {
+        return {
+          error: {
+            code: 'BLOCK_INVALID_SEMVER_RANGE',
+            message: `Policy override '${key}' declares invalid service_contracts.${svc} range '${range}': ${err instanceof Error ? err.message : String(err)}`,
+          },
+        };
+      }
+      if (!Object.prototype.hasOwnProperty.call(serviceContracts, svc)) {
+        serviceContracts[svc] = range.trim();
+      }
+    }
+    for (const cap of Array.isArray(ov.required_capabilities) ? ov.required_capabilities : []) {
+      if (typeof cap === 'string' && cap.trim()) requiredCapSet.add(cap.trim());
+    }
+    if (typeof ov.min_host_version === 'string' && ov.min_host_version.trim()) {
+      try {
+        parseSemver(ov.min_host_version.trim());
+      } catch (err) {
+        return {
+          error: {
+            code: 'BLOCK_INVALID_SEMVER_RANGE',
+            message: `Policy override '${key}' declares invalid min_host_version '${ov.min_host_version}': ${err instanceof Error ? err.message : String(err)}`,
+          },
+        };
+      }
+      minHostVersion = ov.min_host_version.trim();
+    }
+    if (typeof ov.min_client_version === 'string' && ov.min_client_version.trim()) {
+      try {
+        parseSemver(ov.min_client_version.trim());
+      } catch (err) {
+        return {
+          error: {
+            code: 'BLOCK_INVALID_SEMVER_RANGE',
+            message: `Policy override '${key}' declares invalid min_client_version '${ov.min_client_version}': ${err instanceof Error ? err.message : String(err)}`,
+          },
+        };
+      }
+      minClientVersion = ov.min_client_version.trim();
+    }
+  }
+
+  const requiredCapabilities = [...requiredCapSet].sort();
+  const prevContracts = baselinePackage?.service_contracts ?? {};
+  const prevCaps = new Set(baselinePackage?.required_capabilities ?? []);
+  const overrideBumpedService = Object.entries(serviceContracts).some(([svc, range]) => prevContracts[svc] !== range);
+  const overrideAddedCap = requiredCapabilities.some((cap) => !prevCaps.has(cap));
+  const requiresClientFirst = audit.requiresClientFirst
+    || overrideBumpedService
+    || overrideAddedCap
+    || Boolean(minHostVersion)
+    || Boolean(minClientVersion);
+
+  return {
+    error: null,
+    serviceContracts,
+    requiredCapabilities,
+    minHostVersion,
+    minClientVersion,
+    requiresClientFirst,
+  };
+}
+
 /**
  * Evaluate all official workspace plugins against live verified v2 index,
  * market/host-compatibility.json, and real signed 6-platform Desktop Releases.
@@ -166,19 +270,30 @@ export function evaluatePublisherGate({
       baselinePackage,
       hostCompatibilityPolicy: policy,
     });
+    const effective = mergePolicyPackageOverrides({
+      pluginId: plugin.id,
+      version: plugin.version,
+      policy,
+      audit,
+      baselinePackage,
+    });
 
     checkedPlugins.push({
       plugin_id: plugin.id,
       version: plugin.version,
       already_published: alreadyPublished,
-      requires_client_first: audit.requiresClientFirst,
-      blocked: audit.blocked,
+      requires_client_first: effective.error ? true : effective.requiresClientFirst,
+      blocked: audit.blocked || Boolean(effective.error),
     });
 
     // Always block invalid SemVer ranges, undeclared contract mutations, or undeclared
     // runtime features (e.g. activation=on_tool under ^0.2.0) even before version bump.
     if (audit.blocked) {
       blockers.push({ code: audit.code, plugin_id: plugin.id, message: audit.message });
+      continue;
+    }
+    if (effective.error) {
+      blockers.push({ code: effective.error.code, plugin_id: plugin.id, message: effective.error.message });
       continue;
     }
 
@@ -189,8 +304,10 @@ export function evaluatePublisherGate({
       ? baselineSupportsRequirements(legacyBaseline, {
         hostApi: audit.hostApi,
         schemaVersion: audit.schemaVersion,
-        requiredCapabilities: audit.requiredCapabilities,
-        serviceContracts: audit.requiredContracts,
+        requiredCapabilities: effective.requiredCapabilities,
+        serviceContracts: effective.serviceContracts,
+        minHostVersion: effective.minHostVersion,
+        minClientVersion: effective.minClientVersion,
       })
       : true;
 
@@ -198,19 +315,21 @@ export function evaluatePublisherGate({
       blockers.push({
         code: 'BLOCK_LEGACY_V1_UNPROTECTED',
         plugin_id: plugin.id,
-        message: `${plugin.id}@${plugin.version} is incompatible with ${legacyBaseline.id} (schema=${audit.schemaVersion}, host_api=${String(audit.hostApi)}, capabilities=[${audit.requiredCapabilities.join(',')}], contracts=${JSON.stringify(audit.requiredContracts)}) but has no legacy_v1_caps protection in market/host-compatibility.json`,
+        message: `${plugin.id}@${plugin.version} is incompatible with ${legacyBaseline.id} (schema=${audit.schemaVersion}, host_api=${String(audit.hostApi)}, capabilities=[${effective.requiredCapabilities.join(',')}], contracts=${JSON.stringify(effective.serviceContracts)}, min_client=${String(effective.minClientVersion)}) but has no legacy_v1_caps protection in market/host-compatibility.json`,
       });
     }
 
-    if (audit.requiresClientFirst || !legacySupported) {
+    if (effective.requiresClientFirst || !legacySupported) {
       const check = findReadyClientRelease({
         clientReleases,
         trustedKeys: trustedClientKeys,
         requiredChannel: isPrerelease(plugin.version) ? 'beta' : 'stable',
-        requiredContracts: audit.requiredContracts,
+        requiredContracts: effective.serviceContracts,
         requiredHostApi: audit.hostApi,
         requiredSchemaVersion: audit.schemaVersion,
-        requiredCapabilities: audit.requiredCapabilities,
+        requiredCapabilities: effective.requiredCapabilities,
+        minHostVersion: effective.minHostVersion,
+        minClientVersion: effective.minClientVersion,
       });
       if (!check.ready) {
         blockers.push({

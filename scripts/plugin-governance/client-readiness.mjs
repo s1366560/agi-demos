@@ -122,6 +122,8 @@ export function verifyClientReleaseReadiness({
   requiredHostApi = null,
   requiredSchemaVersion = null,
   requiredCapabilities = [],
+  minHostVersion = null,
+  minClientVersion = null,
 } = {}) {
   // 1) Reject PR CI or non-release sources fail-closed.
   if (!release || typeof release !== 'object' || release.source === 'pr_ci' || (release.source && release.source !== 'github_release')) {
@@ -331,6 +333,44 @@ export function verifyClientReleaseReadiness({
     };
   }
 
+  if (minHostVersion) {
+    try {
+      parseSemver(minHostVersion);
+    } catch (err) {
+      return {
+        ready: false,
+        code: 'BLOCK_INVALID_SEMVER_RANGE',
+        message: `Invalid min_host_version '${String(minHostVersion)}': ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (compareSemver(hostContracts.host_version, minHostVersion) < 0) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+        message: `Client host_version '${hostContracts.host_version}' is below required min_host_version '${minHostVersion}'`,
+      };
+    }
+  }
+
+  if (minClientVersion) {
+    try {
+      parseSemver(minClientVersion);
+    } catch (err) {
+      return {
+        ready: false,
+        code: 'BLOCK_INVALID_SEMVER_RANGE',
+        message: `Invalid min_client_version '${String(minClientVersion)}': ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (compareSemver(verifiedVersion, minClientVersion) < 0) {
+      return {
+        ready: false,
+        code: 'BLOCK_CLIENT_CONTRACT_UNSATISFIED',
+        message: `Client version '${verifiedVersion}' is below required min_client_version '${minClientVersion}'`,
+      };
+    }
+  }
+
   if (requiredHostApi) {
     try {
       validateSemverRange(requiredHostApi);
@@ -419,6 +459,8 @@ export function findReadyClientRelease({
   requiredHostApi = null,
   requiredSchemaVersion = null,
   requiredCapabilities = [],
+  minHostVersion = null,
+  minClientVersion = null,
 } = {}) {
   const readyMatches = [];
   const failures = [];
@@ -431,6 +473,8 @@ export function findReadyClientRelease({
       requiredHostApi,
       requiredSchemaVersion,
       requiredCapabilities,
+      minHostVersion,
+      minClientVersion,
     });
     if (check.ready) {
       readyMatches.push(check);
