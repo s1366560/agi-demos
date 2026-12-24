@@ -1,8 +1,9 @@
-.PHONY: help init build build-operator generate-crds dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-k8s test-web test-desktop test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-desktop-dual test-plugin-desktop-public test-plugin-cloud-public test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci clean disk-usage
+.PHONY: help init build build-operator generate-crds dev dev-web dev-desktop headless plugin-seeds plugin-local test test-rust test-scripts-node test-k8s test-web test-desktop test-quickjs test-plugin-cli test-plugin-process-native test-plugin-packages test-plugin-clients test-plugin-desktop-dual test-plugin-desktop-public test-plugin-cloud-public test-plugin-standalone test-plugin-history test-plugin-soak test-plugin-delivery lint fmt wasm export-ts check-export-ts check-workspace check-plugins check-arch bench ci ci-plan clean disk-usage
 
 # The Host resolves the worker alongside its own executable, including CLI checks.
 HOST_PACKAGES := -p agistack-host -p agistack-plugin-host
 MCP_PACKAGES := -p agistack-browser-mcp -p agistack-cua-mcp -p agistack-lsp-mcp
+PURE_NODE_SCRIPT_TESTS := $(filter-out scripts/plugin-workspace.test.mjs scripts/export-ts.test.mjs scripts/plugin-governance.test.mjs,$(wildcard scripts/*.test.mjs)) scripts/lib/css-hygiene.test.mjs $(filter-out scripts/plugin-governance/inventory-deps.test.mjs scripts/plugin-governance/policy-parity.test.mjs,$(wildcard scripts/plugin-governance/*.test.mjs)) tests/e2e/cua/window_filter.test.mjs
 
 help:
 	@echo "AGI Stack Unified Rust Workspace"
@@ -23,6 +24,7 @@ help:
 	@echo "  make plugin-seeds - Build signed default packages in isolated development profiles"
 	@echo "  make headless     - Run a quick headless smoke turn"
 	@echo "  make test         - Run all Rust tests (including ts-rs export) + Web tests"
+	@echo "  make test-scripts-node - Run pure-Node script and governance unit tests without Cargo"
 	@echo "  make test-k8s     - Validate operator CRD parity, Helm chart, examples, and helm lint/template matrix"
 	@echo "  make test-desktop - Run Electron desktop shell and release script tests"
 	@echo "  make test-plugin-cli - Build, sign and install external projects with the CLI"
@@ -44,6 +46,7 @@ help:
 	@echo "  make check-arch   - Check workspace architectural invariants (LoC, purity, CSS tokens, zero-emoji)"
 	@echo "  make bench        - Run real compiled latency and RSS benchmarks"
 	@echo "  make ci           - Run full local CI gate"
+	@echo "  make ci-plan      - Preview incremental CI impact plan against main"
 	@echo "  make disk-usage   - Inspect workspace and target disk usage"
 
 init:
@@ -119,6 +122,12 @@ check-plugins: check-workspace
 check-arch:
 	node scripts/check-arch-constraints.mjs
 
+ci-plan:
+	node scripts/ci-impact.mjs --base main
+
+test-scripts-node:
+	node --test $(PURE_NODE_SCRIPT_TESTS)
+
 test-rust: check-workspace check-export-ts
 	node --test scripts/*.test.mjs tests/e2e/cua/window_filter.test.mjs
 	cargo test --workspace --quiet
@@ -156,6 +165,7 @@ test-plugin-packages: test-plugin-catalog test-plugin-tools test-plugin-sessions
 test-plugin-catalog: plugin-test-host
 	node --test --test-concurrency=2 tests/e2e/plugin_market.mjs tests/e2e/plugin_local_market.mjs tests/e2e/plugin_first_boot.mjs tests/e2e/plugin_profiles.mjs
 	node --test --test-name-pattern=T2-CORE-07 tests/e2e/tiers/tier2_core_store.test.mjs
+	node --test scripts/plugin-governance/policy-parity.test.mjs
 
 test-plugin-tools: test-plugin-tools-rust test-plugin-tools-e2e
 

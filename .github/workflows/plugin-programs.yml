@@ -9,6 +9,9 @@ on:
       reuse_published:
         type: boolean
         default: false
+      changed_only:
+        type: boolean
+        default: false
     outputs:
       source:
         description: Build from native artifacts, use existing signed assets, or skip unrelated plugins
@@ -26,11 +29,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.changed_only && 2 || 1 }}
+      - uses: actions/setup-node@v7
+        if: ${{ inputs.changed_only }}
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
       - id: choose
         env:
           GH_TOKEN: ${{ github.token }}
           PLUGIN_DIR: ${{ inputs.plugin_dir }}
           REUSE: ${{ inputs.reuse_published }}
+          CHANGED_ONLY: ${{ inputs.changed_only }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
           set -euo pipefail
           programs=(plugins/agistack.browser plugins/agistack.lsp)
@@ -42,6 +53,13 @@ jobs:
                 source=build
               fi
             done
+          elif [[ "$CHANGED_ONLY" == true ]]; then
+            COMMIT_MSG="$(git log -1 --pretty=%B HEAD^2 2>/dev/null || git log -1 --pretty=%B HEAD 2>/dev/null || true)"
+            if [[ "$(node scripts/ci-impact.mjs --event="$GITHUB_EVENT_NAME" --pr-merge --labels="$PR_LABELS" --commit-message="$COMMIT_MSG" --market-programs)" == "skip" ]]; then
+              source=skip
+            else
+              source=build
+            fi
           elif [[ "$REUSE" == true ]]; then
             # Hourly refreshes still repair missing releases. Rebuild the full
             # matrix if even one of the current signed assets is unavailable.
