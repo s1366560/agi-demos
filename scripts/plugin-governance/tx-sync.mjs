@@ -150,7 +150,10 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
   };
 
   for (const item of plan.items) {
-    if (item.action !== 'publish' && item.action !== 'reuse') continue;
+    const isReconcilableDeferred = item.action === 'deferred_waiting_for_client'
+      && item.from_version !== null
+      && item.to_version !== null;
+    if (item.action !== 'publish' && item.action !== 'reuse' && !isReconcilableDeferred) continue;
     const plugin = activeInventory.byId.get(item.plugin_id);
     if (!plugin) throw new Error(`Plan references unknown workspace plugin '${item.plugin_id}'`);
 
@@ -202,7 +205,11 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
   }
 
   // Re-verify every cross-plugin dependency range against planned target versions before writing
+  const deferredIds = new Set(
+    plan.items.filter((item) => item.action === 'deferred_waiting_for_client').map((item) => item.plugin_id),
+  );
   for (const plugin of activeInventory.officialPlugins) {
+    if (deferredIds.has(plugin.id)) continue;
     for (const dep of plugin.dependencies) {
       const range = dep.version_range;
       if (!range) continue;
@@ -246,13 +253,35 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
     deletes.add(cs.file);
   }
 
+  const deferredChangesetFiles = new Set();
+  for (const cs of plan.deferred_changesets ?? []) {
+    if (typeof cs?.file !== 'string' || typeof cs?.sha256 !== 'string') {
+      throw new Error('Stale or malformed plan: deferred_changesets entry missing file or sha256');
+    }
+    const abs = path.resolve(repoRoot, cs.file);
+    const csRoot = path.resolve(repoRoot, changesetsDir);
+    if (!abs.startsWith(`${csRoot}${path.sep}`)) {
+      throw new Error(`Invalid deferred changeset path outside ${changesetsDir}: '${cs.file}'`);
+    }
+    if (!existsSync(abs)) {
+      throw new Error(`Stale plan: deferred changeset '${cs.file}' is missing from workspace`);
+    }
+    const actualSha = createHash('sha256').update(readFileSync(abs, 'utf8')).digest('hex');
+    if (actualSha !== cs.sha256) {
+      throw new Error(
+        `Stale plan: deferred changeset '${cs.file}' was modified since plan generation (sha256 mismatch)`,
+      );
+    }
+    deferredChangesetFiles.add(cs.file);
+  }
+
   const csDirAbs = path.join(repoRoot, changesetsDir);
   if (existsSync(csDirAbs)) {
     const onDisk = readdirSync(csDirAbs, { withFileTypes: true })
       .filter((d) => d.isFile() && d.name.endsWith('.json'))
       .map((d) => `${changesetsDir}/${d.name}`)
       .sort();
-    const unconsumed = onDisk.filter((rel) => !expectedChangesetFiles.has(rel));
+    const unconsumed = onDisk.filter((rel) => !expectedChangesetFiles.has(rel) && !deferredChangesetFiles.has(rel));
     if (unconsumed.length > 0) {
       throw new Error(`Stale plan: unconsumed changeset(s) present on disk: ${unconsumed.join(', ')}`);
     }
@@ -266,6 +295,9 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
     plan_sha256: plan.plan_sha256,
     base_source_sha: plan.base_source_sha ?? null,
     consumed_changesets: plan.consumed_changesets ?? [],
+    ...(Array.isArray(plan.deferred_changesets) && plan.deferred_changesets.length > 0
+      ? { deferred_changesets: plan.deferred_changesets }
+      : {}),
     summary: plan.summary,
     items: plan.items,
     blockers: [],
@@ -380,12 +412,14 @@ export function buildUpdatedReleaseState({
 }) {
   const packages = {};
   const prevPackages = prevState?.packages ?? {};
+  const planItemsById = new Map((plan?.items ?? []).map((item) => [item.plugin_id, item]));
   const trustedSigner = inventory.trustedPublisherKeyIds[0] ?? prevState?.trusted_publisher_key_id ?? null;
 
   for (const plugin of inventory.allPlugins) {
     const node = graph.nodes.get(plugin.id);
     const prev = prevPackages[plugin.id] ?? null;
     const pub = publishedMap.get(plugin.id) ?? null;
+    const planItem = planItemsById.get(plugin.id) ?? null;
 
     if (pub) {
       const pre = isPrerelease(pub.version);
@@ -404,7 +438,19 @@ export function buildUpdatedReleaseState({
         signer_key_id: pub.signer_key_id ?? trustedSigner,
         trusted: true,
         corrupted: false,
+        ...(plugin.contractFingerprint ? { contract_fingerprint: plugin.contractFingerprint } : {}),
+        ...(plugin.serviceContracts && Object.keys(plugin.serviceContracts).length > 0
+          ? { service_contracts: { ...plugin.serviceContracts } }
+          : {}),
+        ...(plugin.hostApiRange ? { host_api: plugin.hostApiRange } : {}),
+        ...(Array.isArray(plugin.requiredCapabilities) && plugin.requiredCapabilities.length > 0
+          ? { required_capabilities: [...plugin.requiredCapabilities] }
+          : {}),
       };
+    } else if (prev && planItem?.action === 'deferred_waiting_for_client') {
+      // Preserve the previously published baseline verbatim for deferred plugins so
+      // their unpublished workspace changes are never recorded as published.
+      packages[plugin.id] = structuredClone(prev);
     } else if (prev) {
       packages[plugin.id] = {
         ...prev,

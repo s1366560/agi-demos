@@ -2,6 +2,7 @@
 // Distinct from version allocation: validates an already-applied Release PR tree
 // against market/release-plan.json and live trusted published baselines without
 // proposing or allocating another version bump.
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { resolvePluginGraph } from './dependency-graph.mjs';
@@ -142,14 +143,36 @@ export function verifyReleasePlan({
     return { valid: false, status: 'PLAN_TAMPERED', plan_id: plan.plan_id, plan_sha256: plan.plan_sha256, issues };
   }
 
-  // 2) Zero unconsumed changesets remaining in merged tree
+  // 2) Zero unexpected unconsumed changesets remaining in merged tree
+  // Explicitly deferred changesets (waiting for Client release) MUST remain intact on disk.
   const remainingChangesets = listRemainingChangesetFiles(root, changesetsDir);
-  if (remainingChangesets.length > 0) {
+  const deferredByFile = new Map((plan.deferred_changesets ?? []).map((c) => [c.file, c]));
+  const unexpectedRemaining = remainingChangesets.filter((rel) => !deferredByFile.has(rel));
+  if (unexpectedRemaining.length > 0) {
     issues.push({
       code: 'STALE_UNCONSUMED_CHANGESETS',
       plugin_id: '*',
-      message: `Unconsumed changeset(s) present in merged tree: ${remainingChangesets.join(', ')}`,
+      message: `Unconsumed changeset(s) present in merged tree: ${unexpectedRemaining.join(', ')}`,
     });
+  }
+  for (const [rel, cs] of deferredByFile.entries()) {
+    const abs = path.resolve(root, rel);
+    if (!existsSync(abs)) {
+      issues.push({
+        code: 'STALE_DEFERRED_CHANGESETS',
+        plugin_id: '*',
+        message: `Expected deferred changeset '${rel}' is missing from merged tree`,
+      });
+      continue;
+    }
+    const actualSha = createHash('sha256').update(readFileSync(abs, 'utf8')).digest('hex');
+    if (actualSha !== cs.sha256) {
+      issues.push({
+        code: 'STALE_DEFERRED_CHANGESETS',
+        plugin_id: '*',
+        message: `Deferred changeset '${rel}' was modified since plan generation`,
+      });
+    }
   }
 
   // 3) Recompute inventory, graph, Cargo.lock versions, and check plugin set parity
@@ -202,30 +225,33 @@ export function verifyReleasePlan({
     targetVersions.set(plugin.id, item.to_version);
 
     // 4) Version parity across agistack-plugin.toml, backend/Cargo.toml, ui/package.json, Cargo.lock
+    const isDeferredUnpublishedInitial = item.action === 'deferred_waiting_for_client' && item.from_version === null;
     for (const err of plugin.versionParityErrors) {
       issues.push({ code: 'BLOCK_VERSION_PARITY_SKEW', plugin_id: plugin.id, message: err });
     }
-    const versionMatches = plugin.origin === 'curated'
-      ? (plugin.exportedVersions ?? [plugin.version]).includes(item.to_version)
-      : plugin.version === item.to_version;
-    if (!versionMatches) {
-      issues.push({
-        code: 'BLOCK_VERSION_PARITY_SKEW',
-        plugin_id: plugin.id,
-        message: `Manifest version '${plugin.version}' does not match planned to_version '${item.to_version}'`,
-      });
-    }
-    if (
-      plugin.origin === 'official'
-      && plugin.backendPackageName
-      && cargoLockVersions?.has(plugin.backendPackageName)
-      && cargoLockVersions.get(plugin.backendPackageName) !== item.to_version
-    ) {
-      issues.push({
-        code: 'BLOCK_VERSION_PARITY_SKEW',
-        plugin_id: plugin.id,
-        message: `Cargo.lock version '${cargoLockVersions.get(plugin.backendPackageName)}' for ${plugin.backendPackageName} does not match '${item.to_version}'`,
-      });
+    if (!isDeferredUnpublishedInitial) {
+      const versionMatches = plugin.origin === 'curated'
+        ? (plugin.exportedVersions ?? [plugin.version]).includes(item.to_version)
+        : plugin.version === item.to_version;
+      if (!versionMatches) {
+        issues.push({
+          code: 'BLOCK_VERSION_PARITY_SKEW',
+          plugin_id: plugin.id,
+          message: `Manifest version '${plugin.version}' does not match planned to_version '${item.to_version}'`,
+        });
+      }
+      if (
+        plugin.origin === 'official'
+        && plugin.backendPackageName
+        && cargoLockVersions?.has(plugin.backendPackageName)
+        && cargoLockVersions.get(plugin.backendPackageName) !== item.to_version
+      ) {
+        issues.push({
+          code: 'BLOCK_VERSION_PARITY_SKEW',
+          plugin_id: plugin.id,
+          message: `Cargo.lock version '${cargoLockVersions.get(plugin.backendPackageName)}' for ${plugin.backendPackageName} does not match '${item.to_version}'`,
+        });
+      }
     }
 
     // 5) Version-stripped content_digest must match the merged tree
@@ -236,6 +262,30 @@ export function verifyReleasePlan({
         plugin_id: plugin.id,
         message: `Merged tree content_digest for ${plugin.id} drifted from release plan (replan required)`,
       });
+    }
+
+    // 5.5) Client-First contract requirements in plan must match live workspace manifest
+    if (item.requires_client_first === true && plugin.origin === 'official') {
+      const planContracts = JSON.stringify(
+        Object.fromEntries(Object.entries(item.required_service_contracts ?? {}).sort(([a], [b]) => a.localeCompare(b))),
+      );
+      const manifestContracts = JSON.stringify(
+        Object.fromEntries(Object.entries(plugin.serviceContracts ?? {}).sort(([a], [b]) => a.localeCompare(b))),
+      );
+      const planCaps = JSON.stringify([...(item.required_capabilities ?? [])].sort());
+      const manifestCaps = JSON.stringify([...(plugin.requiredCapabilities ?? [])].sort());
+      if (
+        planContracts !== manifestContracts
+        || planCaps !== manifestCaps
+        || (item.host_api_range ?? null) !== (plugin.hostApiRange ?? null)
+        || (item.schema_version ?? null) !== (plugin.schemaVersion ?? null)
+      ) {
+        issues.push({
+          code: 'PLAN_TAMPERED',
+          plugin_id: plugin.id,
+          message: `Client-First contract requirements for ${plugin.id} in release plan do not match current workspace manifest`,
+        });
+      }
     }
 
     // 6) Host API compatibility
@@ -251,7 +301,17 @@ export function verifyReleasePlan({
 
     // 7) Live published baseline verification (drift, trust, corruption)
     const livePkg = livePackages[plugin.id] ?? null;
-    if (item.action === 'reuse') {
+    if (isDeferredUnpublishedInitial) {
+      if (livePkg) {
+        issues.push({
+          code: 'PUBLISHED_VERSION_DRIFT_REPLAN_REQUIRED',
+          plugin_id: plugin.id,
+          message: `Deferred initial plugin ${plugin.id} now exists in live published baseline (replan required)`,
+        });
+      }
+      continue;
+    }
+    if (item.action === 'reuse' || item.action === 'deferred_waiting_for_client') {
       if (!livePkg) {
         issues.push({
           code: 'PUBLISHED_VERSION_DRIFT_REPLAN_REQUIRED',
@@ -347,7 +407,11 @@ export function verifyReleasePlan({
   }
 
   // 8) Cross-plugin dependencies[*].version_range validation
+  const deferredIds = new Set(
+    plan.items.filter((item) => item.action === 'deferred_waiting_for_client').map((item) => item.plugin_id),
+  );
   for (const plugin of inventory.officialPlugins) {
+    if (deferredIds.has(plugin.id)) continue;
     for (const dep of plugin.dependencies) {
       if (!dep.version_range) continue;
       const depVer = targetVersions.get(dep.target);

@@ -59,6 +59,8 @@ export function createMockMarketAdapter({
   initialBaseline,
   hasCredentials = true,
   trustedKeyId = initialBaseline?.trusted_publisher_key_id ?? null,
+  clientReleases = null,
+  trustedClientKeys = null,
   overrideBuildSignerKeyId = null,
   corruptBuiltPluginId = null,
   failPublishAfterN = null,
@@ -199,6 +201,16 @@ export function createMockMarketAdapter({
     fetchLiveBaseline() {
       return structuredClone(liveBaseline);
     },
+    ...(clientReleases !== null
+      ? {
+        fetchClientReleases() {
+          return {
+            releases: structuredClone(clientReleases),
+            trustedKeys: structuredClone(trustedClientKeys ?? {}),
+          };
+        },
+      }
+      : {}),
     buildAndSign(item, targetVariants) {
       const variantDigests = {};
       for (const target of targetVariants) {
@@ -337,9 +349,12 @@ export function createMockMarketAdapter({
     },
     generateAndVerifyIndex({ plan, trustedKeyIds }) {
       if (faults.failIndexReason) {
-        const err = new Error(faults.failIndexReason.message);
-        err.retryable = faults.failIndexReason.retryable === true;
-        err.code = faults.failIndexReason.code ?? 'BLOCK_INDEX_VERIFY_FAILED';
+        const msg = typeof faults.failIndexReason === 'string'
+          ? faults.failIndexReason
+          : faults.failIndexReason.message;
+        const err = new Error(msg);
+        err.retryable = typeof faults.failIndexReason === 'object' && faults.failIndexReason.retryable === true;
+        err.code = (typeof faults.failIndexReason === 'object' && faults.failIndexReason.code) || 'BLOCK_INDEX_VERIFY_FAILED';
         throw err;
       }
       if (!trustedKeyId || !trustedKeyIds.has(trustedKeyId)) {

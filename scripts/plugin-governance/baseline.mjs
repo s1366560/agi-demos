@@ -55,6 +55,38 @@ function normalizeDshV1Index(doc, trustedKeyIds) {
     const sha = activeEntry?.sha256 ?? null;
     const corrupted = anyCorrupted;
     const trusted = !anyUntrusted;
+    const entryContracts = activeEntry?.contracts && typeof activeEntry.contracts === 'object'
+      ? activeEntry.contracts
+      : null;
+    const entryCompat = activeEntry?.compatibility && typeof activeEntry.compatibility === 'object'
+      ? activeEntry.compatibility
+      : null;
+    const hostApi = [
+      entryContracts?.host_api,
+      entryCompat?.host_api,
+      activeEntry?.host_api,
+      pkg.engine_range,
+    ].find((v) => typeof v === 'string' && v.trim().length > 0) ?? null;
+    const schemaVersion = [
+      entryContracts?.schema_version,
+      activeEntry?.schema_version,
+    ].find((v) => typeof v === 'string' && v.trim().length > 0) ?? null;
+    const serviceContracts = [
+      entryContracts?.service_contracts,
+      entryCompat?.service_contracts,
+      activeEntry?.service_contracts,
+    ].find((v) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0) ?? null;
+    const requiredCapabilities = [
+      entryContracts?.required_capabilities,
+      entryCompat?.required_capabilities,
+      activeEntry?.required_capabilities,
+    ].find((v) => Array.isArray(v) && v.length > 0) ?? null;
+    const serviceFingerprints = entryContracts?.service_fingerprints;
+    const contractFingerprint = typeof activeEntry?.contract_fingerprint === 'string'
+      ? activeEntry.contract_fingerprint
+      : (serviceFingerprints && typeof serviceFingerprints === 'object'
+        ? Object.values(serviceFingerprints).find((v) => typeof v === 'string' && v.startsWith('sha256:')) ?? null
+        : null);
 
     packages[pkg.id] = {
       kind: pkg.id.startsWith('agistack.') ? 'official' : 'curated',
@@ -69,12 +101,17 @@ function normalizeDshV1Index(doc, trustedKeyIds) {
       signer_key_id: signer,
       trusted,
       corrupted,
+      ...(schemaVersion ? { schema_version: schemaVersion } : {}),
+      ...(contractFingerprint ? { contract_fingerprint: contractFingerprint } : {}),
+      ...(serviceContracts ? { service_contracts: serviceContracts } : {}),
+      ...(hostApi ? { host_api: hostApi } : {}),
+      ...(requiredCapabilities ? { required_capabilities: requiredCapabilities } : {}),
     };
   }
 
   return {
     schema_version: 1,
-    source_format: 'dsh_v1_index',
+    source_format: doc.version === 2 ? 'dsh_v2_index' : 'dsh_v1_index',
     trusted_publisher_key_id: trustedKeyIds?.[0] ?? null,
     packages,
   };
@@ -85,7 +122,7 @@ export function loadBaseline(filePath, { trustedKeyIds = [] } = {}) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
     throw new Error(`Invalid baseline JSON at ${filePath}`);
   }
-  if (doc.version === 1 && Array.isArray(doc.packages)) {
+  if ((doc.version === 1 || doc.version === 2) && Array.isArray(doc.packages)) {
     return normalizeDshV1Index(doc, trustedKeyIds);
   }
   if (doc.schema_version === 1 && doc.packages && typeof doc.packages === 'object' && !Array.isArray(doc.packages)) {
@@ -162,6 +199,14 @@ export function buildSnapshotBaseline(inventory, graph) {
       signer_key_id: signer,
       trusted: signer !== null,
       corrupted: false,
+      ...(plugin.contractFingerprint ? { contract_fingerprint: plugin.contractFingerprint } : {}),
+      ...(plugin.serviceContracts && Object.keys(plugin.serviceContracts).length > 0
+        ? { service_contracts: plugin.serviceContracts }
+        : {}),
+      ...(plugin.hostApiRange ? { host_api: plugin.hostApiRange } : {}),
+      ...(Array.isArray(plugin.requiredCapabilities) && plugin.requiredCapabilities.length > 0
+        ? { required_capabilities: [...plugin.requiredCapabilities] }
+        : {}),
     };
   }
   return {

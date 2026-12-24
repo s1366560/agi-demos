@@ -6,6 +6,7 @@
 // weakens signature or trust-policy verification.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { findReadyClientRelease } from './client-readiness.mjs';
 import { resolvePluginGraph } from './dependency-graph.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
 import { verifyReleasePlan } from './plan-validator.mjs';
@@ -14,6 +15,7 @@ import { buildUpdatedReleaseState } from './tx-sync.mjs';
 export const PUBLISH_STATE = Object.freeze({
   IDLE: 'IDLE',
   PREFLIGHT: 'PREFLIGHT',
+  CHECK_CLIENT_READINESS: 'CHECK_CLIENT_READINESS',
   BUILD_PLANNED: 'BUILD_PLANNED',
   VERIFY_ALL: 'VERIFY_ALL',
   PUBLISH_RELEASES: 'PUBLISH_RELEASES',
@@ -161,14 +163,62 @@ export function runPublishStateMachine({
   const graph = resolvePluginGraph(root, inventory);
   const trustedKeyIds = new Set(inventory.trustedPublisherKeyIds ?? []);
 
-  // 2) BUILD_PLANNED — strictly build only `action === 'publish'` items
-  transition(PUBLISH_STATE.BUILD_PLANNED);
   const publishItems = plan.items
     .filter((item) => item.action === 'publish')
     .sort((a, b) => a.plugin_id.localeCompare(b.plugin_id));
   const reuseItems = plan.items
-    .filter((item) => item.action === 'reuse')
+    .filter((item) => item.action === 'reuse' || (item.action === 'deferred_waiting_for_client' && item.from_version !== null))
     .sort((a, b) => a.plugin_id.localeCompare(b.plugin_id));
+
+  // 1.5) CHECK_CLIENT_READINESS — fail-closed gate before any build or publish
+  const clientFirstItems = publishItems.filter((item) => item.requires_client_first === true);
+  if (clientFirstItems.length > 0) {
+    transition(PUBLISH_STATE.CHECK_CLIENT_READINESS);
+    if (typeof adapter.fetchClientReleases !== 'function') {
+      blockers.push({
+        code: 'BLOCK_CLIENT_NOT_RELEASED',
+        plugin_id: '*',
+        message: 'Plan requires Client-First readiness verification, but adapter provides no live client release feed',
+      });
+      transition(PUBLISH_STATE.FAILED_BLOCKED);
+      return makeReceipt();
+    }
+    let clientFeed;
+    try {
+      clientFeed = adapter.fetchClientReleases();
+    } catch (err) {
+      return handleAdapterError(err, '*', 'BLOCK_CLIENT_NOT_RELEASED');
+    }
+    const releases = Array.isArray(clientFeed?.releases) ? clientFeed.releases : [];
+    const trustedClientKeys = clientFeed?.trustedKeys ?? {};
+    for (const item of clientFirstItems) {
+      const plugin = inventory.byId.get(item.plugin_id);
+      // Derive authoritative readiness requirements directly from verified workspace inventory.
+      const check = findReadyClientRelease({
+        clientReleases: releases,
+        trustedKeys: trustedClientKeys,
+        requiredChannel: item.prerelease ? 'beta' : 'stable',
+        requiredContracts: plugin?.serviceContracts ?? item.required_service_contracts ?? {},
+        requiredHostApi: plugin?.hostApiRange ?? item.host_api_range ?? null,
+        requiredSchemaVersion: plugin?.schemaVersion ?? item.schema_version ?? null,
+        requiredCapabilities: plugin?.requiredCapabilities ?? item.required_capabilities ?? [],
+      });
+      if (!check.ready) {
+        blockers.push({
+          code: check.failures[0].code,
+          plugin_id: item.plugin_id,
+          message: check.failures[0].message,
+        });
+      }
+    }
+    if (blockers.length > 0) {
+      transition(PUBLISH_STATE.FAILED_BLOCKED);
+      return makeReceipt();
+    }
+  }
+
+  // 2) BUILD_PLANNED — strictly build only `action === 'publish'` items
+  transition(PUBLISH_STATE.BUILD_PLANNED);
 
   const builtEntries = [];
   for (const item of publishItems) {
