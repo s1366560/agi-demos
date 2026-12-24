@@ -8,7 +8,7 @@ fn official_market_follows_github_rename_without_resetting_user_choices() {
     let official = default_github_index();
     assert_eq!(
         official.url,
-        "https://s1366560.github.io/agi-stack/index.json"
+        "https://s1366560.github.io/agi-stack/v2/index.json"
     );
     let legacy = MarketIndexConfig {
         url: "https://s1366560.github.io/agi-demos/index.json".into(),

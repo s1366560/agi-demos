@@ -311,6 +311,13 @@ pub fn parse_market_index_v2(
             "$.schema_version: unsupported v2 index format {schema_ver}, expected 2"
         ));
     }
+    if let Some(raw_ver) = obj.get("version") {
+        if raw_ver.as_u64() != Some(2) {
+            return Err(format!(
+                "$.version: unsupported v2 index version {raw_ver}, expected 2"
+            ));
+        }
+    }
     let host_releases: Vec<HostReleaseBaseline> = match obj.get("host_releases") {
         Some(raw) => serde_json::from_value(raw.clone())
             .map_err(|e| format!("$.host_releases: invalid host baseline array: {e}"))?,
@@ -325,17 +332,39 @@ pub fn parse_market_index_v2(
 }
 
 /// Parse either a Legacy v1 DSH index (`version == 1`) or a Contract-Aware v2
-/// index (`schema_version == 2` / `version == 2`).
+/// index (`schema_version == 2` / `version == 2`). Rejects any unknown or
+/// non-integer `schema_version` fail-closed.
 pub fn parse_market_index_any(
     payload: &Value,
     index_id: &str,
     base_url: &str,
 ) -> Result<(Vec<MarketPluginSummary>, Vec<HostReleaseBaseline>), String> {
-    let schema_ver = payload
-        .get("schema_version")
-        .or_else(|| payload.get("version"))
-        .and_then(Value::as_u64);
-    if schema_ver == Some(2) {
+    if let Some(raw_schema) = payload.get("schema_version") {
+        let Some(schema_ver) = raw_schema.as_u64() else {
+            return Err(format!(
+                "$.schema_version: unsupported index schema_version {raw_schema}, expected integer 1 or 2"
+            ));
+        };
+        return match schema_ver {
+            2 => parse_market_index_v2(payload, index_id, base_url),
+            1 => {
+                let host_releases = match payload.get("host_releases") {
+                    Some(raw) => serde_json::from_value::<Vec<HostReleaseBaseline>>(raw.clone())
+                        .map_err(|e| {
+                            format!("$.host_releases: invalid host baseline array: {e}")
+                        })?,
+                    None => Vec::new(),
+                };
+                let items = parse_dsh_v1_index(payload, index_id, base_url)?;
+                Ok((items, host_releases))
+            }
+            other => Err(format!(
+                "$.schema_version: unsupported index schema_version {other}, expected 1 or 2"
+            )),
+        };
+    }
+
+    if payload.get("version").and_then(Value::as_u64) == Some(2) {
         parse_market_index_v2(payload, index_id, base_url)
     } else {
         let host_releases = match payload.get("host_releases") {

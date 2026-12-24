@@ -11,8 +11,12 @@
 mod cache;
 pub(crate) mod errors;
 mod local;
+mod remote;
 mod types;
 pub use local::{LOCAL_INDEX_ID, LOCAL_SPEC_PREFIX};
+#[cfg(test)]
+use remote::official_v1_fallback_url;
+use remote::LEGACY_GITHUB_MARKET_INDEX_URLS;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
@@ -537,91 +541,6 @@ impl PluginMarketService {
 
         self.cached_index(idx, force_refresh).await
     }
-
-    async fn fetch_remote_index(
-        &self,
-        idx: &MarketIndexConfig,
-    ) -> Result<
-        (
-            Vec<MarketPluginSummary>,
-            Vec<crate::compat_resolver::HostReleaseBaseline>,
-        ),
-        String,
-    > {
-        self.fetch_remote_index_with_baselines(idx, market_net_guard_policy())
-            .await
-    }
-
-    async fn fetch_remote_index_with_baselines(
-        &self,
-        idx: &MarketIndexConfig,
-        policy: NetGuardPolicy,
-    ) -> Result<
-        (
-            Vec<MarketPluginSummary>,
-            Vec<crate::compat_resolver::HostReleaseBaseline>,
-        ),
-        String,
-    > {
-        let guard = ValidatedHttpClient::new(policy);
-        let raw_bytes = fetch_index_bytes(&guard, &idx.url, MARKET_MAX_INDEX_BYTES).await?;
-
-        if let Some(expected_pk) = idx.public_key.as_deref() {
-            let sig_url = format!("{}.sig", idx.url);
-            let sig_bytes = fetch_index_bytes(&guard, &sig_url, 4096)
-                .await
-                .map_err(|e| format!("index signature unavailable: {e}"))?;
-            let (_, trusted) = crate::market_index::output::verify_index_bytes(
-                &raw_bytes,
-                &sig_bytes,
-                None,
-                Some(expected_pk),
-            )
-            .map_err(|e| format!("index signature verification failed: {e}"))?;
-            if !trusted {
-                return Err("index signature key does not match configured public_key".into());
-            }
-        }
-
-        let payload: Value = serde_json::from_slice(&raw_bytes)
-            .map_err(|e| format!("decode JSON from {}: {e}", errors::host(&idx.url)))?;
-
-        match idx.kind {
-            MarketIndexKind::DshV1 => {
-                crate::market_index::v2::parse_market_index_any(&payload, &idx.id, &idx.url)
-            }
-            MarketIndexKind::DshHubApi => {
-                Ok((parse_dsh_hub_catalog(&payload, &idx.id)?, Vec::new()))
-            }
-            MarketIndexKind::Builtin | MarketIndexKind::LocalDir => Ok((Vec::new(), Vec::new())),
-        }
-    }
-}
-
-async fn fetch_index_bytes(
-    guard: &ValidatedHttpClient,
-    raw: &str,
-    budget: usize,
-) -> Result<Vec<u8>, String> {
-    let (client, url) = guard
-        .prepare_url(raw)
-        .await
-        .map_err(|e| errors::guard(raw, e))?;
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| errors::unavailable(raw))?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "{} HTTP {}",
-            errors::unavailable(raw),
-            resp.status().as_u16()
-        ));
-    }
-    read_response_bytes_strict(resp, budget)
-        .await
-        .map_err(|e| errors::guard(raw, e))
 }
 
 /// Merge a plugin summary from a lower-priority index into the accumulated map:
@@ -687,7 +606,8 @@ pub use crate::market_parsers::{
     parse_dsh_hub_catalog, parse_dsh_v1_index, read_package_readme, score_plugin_match,
 };
 
-pub const DEFAULT_GITHUB_MARKET_INDEX_URL: &str = "https://s1366560.github.io/agi-stack/index.json";
+pub const DEFAULT_GITHUB_MARKET_INDEX_URL: &str =
+    "https://s1366560.github.io/agi-stack/v2/index.json";
 
 fn default_github_index() -> MarketIndexConfig {
     let pubkey = option_env!("AGISTACK_OFFICIAL_PUBLISHER_KEY")
@@ -719,13 +639,14 @@ fn load_or_default_indexes(path: &Path) -> Vec<MarketIndexConfig> {
     if let Ok(raw) = std::fs::read_to_string(path) {
         if let Ok(mut parsed) = serde_json::from_str::<Vec<MarketIndexConfig>>(&raw) {
             parsed.retain(|idx| !local::reserved(idx));
-            // GitHub Pages does not redirect the old repository path. Only move
-            // the signed default, keeping the user's label, priority and opt-out.
+            // Upgrade legacy official default URLs (old repo path or v1 default)
+            // to the Contract-Aware v2 index only when ID, kind and pinned official
+            // public key match. Preserve user label, priority, opt-out and custom markets.
             let official = default_github_index();
             for idx in &mut parsed {
                 if idx.id == official.id
                     && idx.kind == official.kind
-                    && idx.url == "https://s1366560.github.io/agi-demos/index.json"
+                    && LEGACY_GITHUB_MARKET_INDEX_URLS.contains(&idx.url.as_str())
                     && idx.public_key.is_some()
                     && idx.public_key == official.public_key
                 {
@@ -770,3 +691,6 @@ mod tests;
 
 #[cfg(test)]
 mod local_tests;
+
+#[cfg(test)]
+mod remote_tests;
