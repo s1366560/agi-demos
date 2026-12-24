@@ -40,6 +40,14 @@ impl Requests {
     }
 }
 
+pub(super) fn allows_stale_fallback(err: &str) -> bool {
+    !err.contains("signature")
+        && !err.contains("$.schema_version")
+        && !err.contains("$.version")
+        && !err.contains("unsupported index")
+        && !err.contains("unsupported v2 index")
+}
+
 impl PluginMarketService {
     pub(crate) fn cache_path(&self, idx: &MarketIndexConfig) -> PathBuf {
         let identity = serde_json::to_vec(&(&idx.id, idx.kind, &idx.url, &idx.public_key))
@@ -52,6 +60,23 @@ impl PluginMarketService {
         &self,
         idx: &MarketIndexConfig,
         refresh: bool,
+    ) -> Result<
+        (
+            Vec<MarketPluginSummary>,
+            Vec<crate::compat_resolver::HostReleaseBaseline>,
+            Vec<String>,
+        ),
+        String,
+    > {
+        self.cached_index_with_policy(idx, refresh, market_net_guard_policy())
+            .await
+    }
+
+    pub(super) async fn cached_index_with_policy(
+        &self,
+        idx: &MarketIndexConfig,
+        refresh: bool,
+        policy: NetGuardPolicy,
     ) -> Result<
         (
             Vec<MarketPluginSummary>,
@@ -84,7 +109,8 @@ impl PluginMarketService {
         let flight = self.requests.flight(generation, &path)?;
         let result = flight
             .get_or_init(|| async {
-                let (items, host_releases) = self.fetch_remote_index(idx).await?;
+                let (items, host_releases) =
+                    self.fetch_remote_index_with_baselines(idx, policy).await?;
                 let _guard = self.current(idx, generation)?;
                 let record = CachedIndexFile {
                     fetched_at_secs: now_epoch_secs(),
@@ -102,7 +128,7 @@ impl PluginMarketService {
         let _guard = self.current(idx, generation)?;
         match result {
             Ok((items, host_releases)) => Ok((items, host_releases, Vec::new())),
-            Err(err) if !refresh && !err.contains("signature") => {
+            Err(err) if !refresh && allows_stale_fallback(&err) => {
                 // Stale hits remain usable, but misses cannot establish absence.
                 let Some(cached) = cached else {
                     return Err(err);
