@@ -68,6 +68,7 @@ pub struct PluginManager {
     pub(crate) external_disabled: std::sync::atomic::AtomicBool,
     pub(crate) strict_packages: std::sync::atomic::AtomicBool,
     pub(crate) profile_name: String,
+    host_version: String,
     pub(crate) profile_dir: PathBuf,
     pub(crate) installed_dir: PathBuf,
     pub(crate) patch_path: PathBuf,
@@ -106,11 +107,68 @@ impl PluginManager {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Validate strict SemVer 2.0.0 (`MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]`)
+    /// with no leading `v` prefix and no invalid leading zeros.
+    pub fn is_valid_strict_semver(raw: &str) -> bool {
+        semver::Version::parse(raw).is_ok()
+    }
+
+    /// Resolve an optional build-time release version (such as
+    /// `option_env!("AGISTACK_RELEASE_VERSION")`) into the canonical immutable
+    /// Host product version. Non-release builds and missing/blank values fall
+    /// back to `CARGO_PKG_VERSION` (`0.2.0`); malformed non-empty strings fail
+    /// closed.
+    pub fn resolve_host_product_version(raw: Option<&str>) -> Result<String, String> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(ver) if Self::is_valid_strict_semver(ver) => Ok(ver.to_owned()),
+            Some(bad) => Err(format!(
+                "invalid host product version '{bad}': expected strict SemVer (e.g. 0.3.0-beta.1 or 0.3.0)"
+            )),
+            None => Ok(env!("CARGO_PKG_VERSION").to_owned()),
+        }
+    }
+
     pub fn new(
         profile_name: impl Into<String>,
         data_dir: &Path,
         kernel: HostKernel,
         ptc: Arc<dyn WasmJsExecutorPort>,
+    ) -> Arc<Self> {
+        Self::construct(
+            profile_name,
+            data_dir,
+            kernel,
+            ptc,
+            env!("CARGO_PKG_VERSION").to_owned(),
+        )
+    }
+
+    /// Construct a [`PluginManager`] stamped with an immutable Host product
+    /// version derived from the build's release version (`None` / blank falls
+    /// back to `CARGO_PKG_VERSION`; malformed SemVer fails closed).
+    pub fn new_with_host_version(
+        profile_name: impl Into<String>,
+        data_dir: &Path,
+        kernel: HostKernel,
+        ptc: Arc<dyn WasmJsExecutorPort>,
+        host_version: Option<&str>,
+    ) -> Result<Arc<Self>, String> {
+        let resolved = Self::resolve_host_product_version(host_version)?;
+        Ok(Self::construct(
+            profile_name,
+            data_dir,
+            kernel,
+            ptc,
+            resolved,
+        ))
+    }
+
+    fn construct(
+        profile_name: impl Into<String>,
+        data_dir: &Path,
+        kernel: HostKernel,
+        ptc: Arc<dyn WasmJsExecutorPort>,
+        host_version: String,
     ) -> Arc<Self> {
         let profile_name = profile_name.into();
         let profile_dir = data_dir.join("profiles").join(&profile_name);
@@ -142,6 +200,7 @@ impl PluginManager {
             external_disabled: std::sync::atomic::AtomicBool::new(false),
             strict_packages: std::sync::atomic::AtomicBool::new(false),
             profile_name,
+            host_version,
             profile_dir,
             installed_dir,
             patch_path,
@@ -219,6 +278,13 @@ impl PluginManager {
 
     pub fn kernel(&self) -> &HostKernel {
         &self.kernel
+    }
+
+    /// Immutable Host product version stamped at initialization (never mutable
+    /// by HTTP requests or plugins). Distinct from `AGISTACK_PLUGIN_API_VERSION`
+    /// (`host_api`, which remains anchored at `0.2.0`).
+    pub fn host_version(&self) -> &str {
+        &self.host_version
     }
 
     pub fn runtime(&self) -> &Context {
@@ -627,5 +693,108 @@ impl PluginManager {
                 recorded_at_ms: Utc::now().timestamp_millis(),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod host_version_tests {
+    use super::*;
+    use crate::manifest::AGISTACK_PLUGIN_API_VERSION;
+
+    #[test]
+    fn resolve_host_product_version_handles_fallback_beta_stable_and_invalid() {
+        assert_eq!(
+            PluginManager::resolve_host_product_version(None).unwrap(),
+            "0.2.0"
+        );
+        assert_eq!(
+            PluginManager::resolve_host_product_version(Some("")).unwrap(),
+            "0.2.0"
+        );
+        assert_eq!(
+            PluginManager::resolve_host_product_version(Some("   ")).unwrap(),
+            "0.2.0"
+        );
+        assert_eq!(
+            PluginManager::resolve_host_product_version(Some("0.3.0-beta.1")).unwrap(),
+            "0.3.0-beta.1"
+        );
+        assert_eq!(
+            PluginManager::resolve_host_product_version(Some(" 0.3.0 ")).unwrap(),
+            "0.3.0"
+        );
+        assert_eq!(
+            PluginManager::resolve_host_product_version(Some("0.3.0+build.42")).unwrap(),
+            "0.3.0+build.42"
+        );
+        for bad in [
+            "v0.3.0",
+            "0.3",
+            "01.2.3",
+            "0.3.0-beta.01",
+            "0.3.0-",
+            "0.3.0+",
+        ] {
+            assert!(
+                PluginManager::resolve_host_product_version(Some(bad)).is_err(),
+                "expected invalid semver '{bad}' to fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn host_capabilities_snapshot_tracks_immutable_product_version_and_keeps_host_api_0_2_0() {
+        let dir = tempfile::tempdir().unwrap();
+        let ptc: Arc<dyn WasmJsExecutorPort> =
+            Arc::new(agistack_ptc_wasm::WasmtimePtcRuntime::new());
+
+        let default_pm = PluginManager::new(
+            "desktop",
+            dir.path(),
+            HostKernel::new("desktop"),
+            Arc::clone(&ptc),
+        );
+        assert_eq!(default_pm.host_version(), "0.2.0");
+        let default_snap = default_pm.host_capabilities_snapshot();
+        assert_eq!(default_snap.host_version, "0.2.0");
+        assert_eq!(default_snap.host_api, AGISTACK_PLUGIN_API_VERSION);
+        assert_eq!(default_snap.host_api, "0.2.0");
+        assert_eq!(default_snap.max_schema_version, "2.2");
+
+        let blank_pm = PluginManager::new_with_host_version(
+            "desktop",
+            dir.path(),
+            HostKernel::new("desktop"),
+            Arc::clone(&ptc),
+            Some("  "),
+        )
+        .unwrap();
+        assert_eq!(blank_pm.host_version(), "0.2.0");
+        assert_eq!(blank_pm.host_capabilities_snapshot().host_version, "0.2.0");
+
+        for version in ["0.3.0-beta.1", "0.3.0"] {
+            let pm = PluginManager::new_with_host_version(
+                "desktop",
+                dir.path(),
+                HostKernel::new("desktop"),
+                Arc::clone(&ptc),
+                Some(version),
+            )
+            .unwrap();
+            assert_eq!(pm.host_version(), version);
+            let snap = pm.host_capabilities_snapshot();
+            assert_eq!(snap.host_version, version);
+            assert_eq!(snap.host_api, "0.2.0");
+            assert_eq!(snap.max_schema_version, "2.2");
+        }
+
+        assert!(PluginManager::new_with_host_version(
+            "desktop",
+            dir.path(),
+            HostKernel::new("desktop"),
+            ptc,
+            Some("v0.3.0-beta.1"),
+        )
+        .is_err());
     }
 }

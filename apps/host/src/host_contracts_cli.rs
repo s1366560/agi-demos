@@ -18,7 +18,9 @@ use agistack_core::ports::{GraphStore, MemoryRepository};
 use agistack_core::SandboxMode;
 use agistack_harness::{HarnessConfig, HarnessRuntime};
 use agistack_llm::ModelsDevRegistry;
-use agistack_plugins::{current_host_os_arch, plugin_host_executable, AGISTACK_PLUGIN_API_VERSION};
+use agistack_plugins::{
+    current_host_os_arch, plugin_host_executable, PluginManager, AGISTACK_PLUGIN_API_VERSION,
+};
 use agistack_ptc_wasm::WasmtimePtcRuntime;
 use agistack_runtime::{HostKernel, ServiceContractSummary};
 use agistack_sandbox_docker::DockerHardeningPolicy;
@@ -32,18 +34,18 @@ use crate::wiring::{SqliteScheduleAdapter, SqliteStateAdapter};
 pub const HOST_CONTRACTS_EXPORT_SCHEMA_VERSION: &str = "1.0";
 const CAP_EXECUTION_PROCESS: &str = "execution:process";
 
-/// Effective Host release version stamped at compile time via
-/// `AGISTACK_RELEASE_VERSION`, falling back to Cargo workspace `CARGO_PKG_VERSION`.
+/// Single compile-time Host product version source stamped by `desktop-release.yml`
+/// via `AGISTACK_RELEASE_VERSION` (tracked by `apps/host/build.rs`).
 ///
-/// `host_api` intentionally stays anchored to `AGISTACK_PLUGIN_API_VERSION`
-/// (`0.2.0`) so existing `host_api = "^0.2.0"` plugins remain compatible across
-/// `0.3.0-beta.1` -> `0.3.0` Desktop/Host releases without mutating `Cargo.toml`
-/// or `Cargo.lock`.
-pub(crate) fn host_release_version() -> &'static str {
-    match option_env!("AGISTACK_RELEASE_VERSION") {
-        Some(raw) if !raw.trim().is_empty() => raw.trim(),
-        _ => env!("CARGO_PKG_VERSION"),
-    }
+/// Consumed identically by `PluginManager::new_with_host_version` (`/health`,
+/// `/api/v1/profile`, `PluginManager::host_capabilities_snapshot`) and
+/// `agistack-host export-contracts`. `host_api` intentionally stays anchored to
+/// `AGISTACK_PLUGIN_API_VERSION` (`0.2.0`) so existing `host_api = "^0.2.0"`
+/// plugins remain compatible without mutating `Cargo.toml` or `Cargo.lock`.
+pub(crate) const COMPILED_RELEASE_VERSION: Option<&str> = option_env!("AGISTACK_RELEASE_VERSION");
+
+pub(crate) fn host_release_version() -> Result<String, String> {
+    PluginManager::resolve_host_product_version(COMPILED_RELEASE_VERSION)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,50 +141,6 @@ impl ExportContractsArgs {
         }
         Ok(parsed)
     }
-}
-
-fn is_numeric_ident(part: &str) -> bool {
-    !part.is_empty()
-        && part.bytes().all(|b| b.is_ascii_digit())
-        && (part.len() == 1 || !part.starts_with('0'))
-}
-
-fn is_valid_strict_semver(raw: &str) -> bool {
-    let (without_build, build) = match raw.split_once('+') {
-        Some((head, meta)) => (head, Some(meta)),
-        None => (raw, None),
-    };
-    if let Some(meta) = build {
-        if meta.is_empty()
-            || meta.split('.').any(|seg| {
-                seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-        {
-            return false;
-        }
-    }
-    let (core, pre) = match without_build.split_once('-') {
-        Some((head, suffix)) => (head, Some(suffix)),
-        None => (without_build, None),
-    };
-    let core_parts: Vec<&str> = core.split('.').collect();
-    if core_parts.len() != 3 || !core_parts.iter().all(|part| is_numeric_ident(part)) {
-        return false;
-    }
-    if let Some(suffix) = pre {
-        if suffix.is_empty() {
-            return false;
-        }
-        for seg in suffix.split('.') {
-            if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-                return false;
-            }
-            if seg.bytes().all(|b| b.is_ascii_digit()) && !is_numeric_ident(seg) {
-                return false;
-            }
-        }
-    }
-    true
 }
 
 fn hash_regular_file_sha256(path: &Path, label: &str) -> Result<(String, u64), String> {
@@ -289,14 +247,14 @@ struct ExportPayloadRequest<'a> {
 }
 
 fn build_export_payload(req: ExportPayloadRequest<'_>) -> Result<HostContractsExport, String> {
-    if !is_valid_strict_semver(req.host_version) {
+    if !PluginManager::is_valid_strict_semver(req.host_version) {
         return Err(format!(
             "compiled host_version '{}' is not valid strict SemVer",
             req.host_version
         ));
     }
     if let Some(expected) = req.expected_version {
-        if !is_valid_strict_semver(expected) {
+        if !PluginManager::is_valid_strict_semver(expected) {
             return Err(format!(
                 "invalid --expected-version '{expected}': expected strict SemVer"
             ));
@@ -383,10 +341,11 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let host_exe = std::env::current_exe()
         .map_err(|err| format!("failed to resolve current agistack-host executable: {err}"))?;
     let plugin_host_candidate = plugin_host_executable().ok();
+    let host_version = host_release_version()?;
     let os_arch = current_host_os_arch();
     let payload = build_export_payload(ExportPayloadRequest {
         profile: parsed.profile,
-        host_version: host_release_version(),
+        host_version: &host_version,
         os_arch: &os_arch,
         host_binary_path: &host_exe,
         plugin_host_path: plugin_host_candidate.as_deref(),
@@ -428,16 +387,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_release_version_is_valid_strict_semver() {
-        assert!(is_valid_strict_semver(host_release_version()));
-        assert!(is_valid_strict_semver("0.2.0"));
-        assert!(is_valid_strict_semver("0.3.0-beta.1"));
-        assert!(is_valid_strict_semver("0.3.0"));
-        assert!(!is_valid_strict_semver("v0.3.0"));
-        assert!(!is_valid_strict_semver("0.3"));
-        assert!(!is_valid_strict_semver("01.2.3"));
-        assert!(!is_valid_strict_semver("0.3.0-beta.01"));
-        assert!(!is_valid_strict_semver("0.3.0-"));
+    fn host_release_version_is_valid_strict_semver_and_matches_plugin_manager_snapshot() {
+        let compiled = host_release_version().expect("compiled host release version");
+        assert!(PluginManager::is_valid_strict_semver(&compiled));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let host_bin = dir.path().join("agistack-host");
+        let plugin_bin = dir.path().join("agistack-plugin-host");
+        fs::write(&host_bin, b"host-bytes").expect("write host");
+        fs::write(&plugin_bin, b"plugin-host-bytes").expect("write plugin host");
+
+        let kernel = HostKernel::new("desktop");
+        let pm = PluginManager::new_with_host_version(
+            "desktop",
+            dir.path(),
+            kernel,
+            Arc::new(WasmtimePtcRuntime::new()),
+            COMPILED_RELEASE_VERSION,
+        )
+        .expect("construct PluginManager with compiled release version");
+        let runtime_snapshot = pm.host_capabilities_snapshot();
+        let exported = build_export_payload(ExportPayloadRequest {
+            profile: HostProfile::Desktop,
+            host_version: &compiled,
+            os_arch: &current_host_os_arch(),
+            host_binary_path: &host_bin,
+            plugin_host_path: Some(&plugin_bin),
+            require_plugin_host: true,
+            expected_version: Some(&compiled),
+            expected_os_arch: None,
+        })
+        .expect("export payload");
+
+        assert_eq!(pm.host_version(), compiled);
+        assert_eq!(runtime_snapshot.host_version, exported.host_version);
+        assert_eq!(runtime_snapshot.host_api, exported.host_api);
+        assert_eq!(runtime_snapshot.host_api, "0.2.0");
+        assert_eq!(
+            runtime_snapshot.max_schema_version,
+            exported.max_schema_version
+        );
     }
 
     #[test]
