@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+pub mod defensive_server;
 pub mod reconcile_server;
 
 use std::collections::{BTreeMap, HashMap};

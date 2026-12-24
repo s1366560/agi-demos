@@ -533,17 +533,13 @@ impl SessionSandboxManager {
         if lease.provider_id != provider.provider_id() {
             return Ok(None);
         }
-        let live_opt = if require_durable {
-            match provider.get_sandbox(&lease.sandbox_id).await {
-                Ok(v) => v,
-                Err(err) => {
-                    self.sync_lease_state(key, &lease.sandbox_id, SandboxState::Unknown);
-                    self.rollback_writable_volume_reservations(key, newly_reserved);
-                    return Err(err);
-                }
+        let live_opt = match provider.get_sandbox(&lease.sandbox_id).await {
+            Ok(v) => v,
+            Err(err) => {
+                self.sync_lease_state(key, &lease.sandbox_id, SandboxState::Unknown);
+                self.rollback_writable_volume_reservations(key, newly_reserved);
+                return Err(err);
             }
-        } else {
-            provider.get_sandbox(&lease.sandbox_id).await.ok().flatten()
         };
         match live_opt {
             Some(ref live) => {
