@@ -271,11 +271,18 @@ function runVerifyPlan(root, opts) {
   const inv = loadWorkspaceInventory(root);
   const baseline = loadRequiredBaseline(root, opts, inv, 'verify-plan');
   const planPath = typeof opts.plan === 'string' ? opts.plan : 'market/release-plan.json';
+  const policyPath = typeof opts.policy === 'string'
+    ? path.resolve(root, opts.policy)
+    : path.join(root, 'market/host-compatibility.json');
+  const hostCompatibilityPolicy = existsSync(policyPath)
+    ? JSON.parse(readFileSync(policyPath, 'utf8'))
+    : null;
   const result = verifyReleasePlan({
     repoRoot: root,
     planPath,
     liveBaseline: baseline,
     allowAlreadyPublishedSameVersion: opts['allow-resume'] === true,
+    hostCompatibilityPolicy,
   });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   return result.valid ? 0 : 1;

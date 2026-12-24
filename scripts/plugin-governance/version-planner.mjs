@@ -72,6 +72,8 @@ export function computePlanSha256({
             required_capabilities: [...(item.required_capabilities ?? [])].sort(),
             host_api_range: item.host_api_range ?? null,
             schema_version: item.schema_version ?? null,
+            min_host_version: item.min_host_version ?? null,
+            min_client_version: item.min_client_version ?? null,
           }
           : {}),
       })),
@@ -318,6 +320,8 @@ export function buildReleasePlan({
           required_capabilities: audit.requiredCapabilities,
           host_api_range: audit.hostApi,
           schema_version: audit.schemaVersion,
+          ...(audit.minHostVersion ? { min_host_version: audit.minHostVersion } : {}),
+          ...(audit.minClientVersion ? { min_client_version: audit.minClientVersion } : {}),
         };
       }
       items.push({

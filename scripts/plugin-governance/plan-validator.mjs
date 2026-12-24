@@ -5,6 +5,11 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import {
+  DEFAULT_DESKTOP_020_BASELINE,
+  deriveMinVersionsForPolicy,
+  resolvePolicyPackageOverrides,
+} from './contract-continuity.mjs';
 import { resolvePluginGraph } from './dependency-graph.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
 import { compareSemver, isPrerelease, maxSemver, trySatisfiesRange } from './semver.mjs';
@@ -85,10 +90,19 @@ export function verifyReleasePlan({
   liveBaseline,
   allowAlreadyPublishedSameVersion = false,
   changesetsDir = '.changesets',
+  hostCompatibilityPolicy = undefined,
 }) {
   const root = path.resolve(repoRoot);
   const absPlanPath = path.resolve(root, planPath);
   const issues = [];
+  const defaultPolicyPath = path.join(root, 'market/host-compatibility.json');
+  const policy = hostCompatibilityPolicy !== undefined
+    ? hostCompatibilityPolicy
+    : (existsSync(defaultPolicyPath) ? JSON.parse(readFileSync(defaultPolicyPath, 'utf8')) : null);
+  const knownBaselines = Array.isArray(policy?.host_releases) && policy.host_releases.length > 0
+    ? policy.host_releases
+    : [DEFAULT_DESKTOP_020_BASELINE];
+  const knownBaselineIds = new Set(knownBaselines.filter((r) => r?.id).map((r) => r.id));
 
   if (!existsSync(absPlanPath)) {
     return {
@@ -264,27 +278,59 @@ export function verifyReleasePlan({
       });
     }
 
-    // 5.5) Client-First contract requirements in plan must match live workspace manifest
+    // 5.5) Client-First contract requirements in plan must match effective workspace + policy requirements
     if (item.requires_client_first === true && plugin.origin === 'official') {
-      const planContracts = JSON.stringify(
-        Object.fromEntries(Object.entries(item.required_service_contracts ?? {}).sort(([a], [b]) => a.localeCompare(b))),
-      );
-      const manifestContracts = JSON.stringify(
-        Object.fromEntries(Object.entries(plugin.serviceContracts ?? {}).sort(([a], [b]) => a.localeCompare(b))),
-      );
-      const planCaps = JSON.stringify([...(item.required_capabilities ?? [])].sort());
-      const manifestCaps = JSON.stringify([...(plugin.requiredCapabilities ?? [])].sort());
-      if (
-        planContracts !== manifestContracts
-        || planCaps !== manifestCaps
-        || (item.host_api_range ?? null) !== (plugin.hostApiRange ?? null)
-        || (item.schema_version ?? null) !== (plugin.schemaVersion ?? null)
-      ) {
+      const targetVersion = item.deferred_target_version ?? item.to_version ?? plugin.version;
+      const effective = resolvePolicyPackageOverrides({
+        pluginId: plugin.id,
+        version: targetVersion,
+        policy,
+        baseServiceContracts: plugin.serviceContracts ?? {},
+        baseCapabilities: plugin.requiredCapabilities ?? [],
+        knownBaselineIds,
+      });
+      if (effective.error) {
         issues.push({
-          code: 'PLAN_TAMPERED',
+          code: effective.error.code,
           plugin_id: plugin.id,
-          message: `Client-First contract requirements for ${plugin.id} in release plan do not match current workspace manifest`,
+          message: effective.error.message,
         });
+      } else {
+        const channel = targetVersion && isPrerelease(targetVersion) ? 'beta' : 'stable';
+        const derivedMin = deriveMinVersionsForPolicy({
+          hostApi: plugin.hostApiRange ?? null,
+          schemaVersion: plugin.schemaVersion ?? null,
+          requiredCapabilities: effective.requiredCapabilities,
+          serviceContracts: effective.serviceContracts,
+          minHostVersion: effective.minHostVersion,
+          minClientVersion: effective.minClientVersion,
+          serviceNames: plugin.serviceNames ?? [],
+          verifiedBaselines: new Set(effective.verifiedBaselines),
+        }, knownBaselines, channel);
+        const expectedMinHost = effective.minHostVersion ?? derivedMin.minHostVersion ?? null;
+        const expectedMinClient = effective.minClientVersion ?? derivedMin.minClientVersion ?? null;
+        const planContracts = JSON.stringify(
+          Object.fromEntries(Object.entries(item.required_service_contracts ?? {}).sort(([a], [b]) => a.localeCompare(b))),
+        );
+        const expectedContracts = JSON.stringify(
+          Object.fromEntries(Object.entries(effective.serviceContracts ?? {}).sort(([a], [b]) => a.localeCompare(b))),
+        );
+        const planCaps = JSON.stringify([...(item.required_capabilities ?? [])].sort());
+        const expectedCaps = JSON.stringify([...(effective.requiredCapabilities ?? [])].sort());
+        if (
+          planContracts !== expectedContracts
+          || planCaps !== expectedCaps
+          || (item.host_api_range ?? null) !== (plugin.hostApiRange ?? null)
+          || (item.schema_version ?? null) !== (plugin.schemaVersion ?? null)
+          || (item.min_host_version ?? null) !== expectedMinHost
+          || (item.min_client_version ?? null) !== expectedMinClient
+        ) {
+          issues.push({
+            code: 'PLAN_TAMPERED',
+            plugin_id: plugin.id,
+            message: `Client-First contract requirements for ${plugin.id} in release plan do not match current workspace manifest and compatibility policy`,
+          });
+        }
       }
     }
 

@@ -466,3 +466,79 @@ test('applyReleasePlanTransaction reconciles version-only drifted reused curated
   assert.equal(verified.valid, true, `Expected VALID after reconciling reused curated plugin, got: ${JSON.stringify(verified.issues)}`);
   assert.equal(verified.status, 'VALID');
 });
+
+test('P2 regression: verifyReleasePlan validates Client-First plan fields against effective policy overrides and catches min_version tampering', (t) => {
+  const fx = createSyntheticWorkspace(t, { includeCurated: false, botVersion: '0.3.6' });
+  const botTomlPath = path.join(fx.root, 'plugins/agistack.bot/agistack-plugin.toml');
+  fx.write(
+    'plugins/agistack.bot/agistack-plugin.toml',
+    `${readFileSync(botTomlPath, 'utf8')}\n[permissions]\nrequired = ["event:request:host.service.bot"]\n`,
+  );
+  const baseline = fx.buildBaseline();
+  const policy = {
+    schema_version: 1,
+    host_releases: [
+      {
+        id: 'desktop-0.2.0',
+        host_version: '0.2.0',
+        client_version: '0.2.0',
+        host_api: '0.2.0',
+        max_schema_version: '2.2',
+        channel: 'stable',
+        capabilities: ['execution:process'],
+        service_contracts: { bot: ['2.0.0'] },
+      },
+    ],
+    package_overrides: {
+      'agistack.bot@0.3.7': {
+        service_contracts: { bot: '^2.0.0' },
+        required_capabilities: ['execution:process'],
+        min_host_version: '0.2.0',
+        min_client_version: '0.2.0',
+      },
+    },
+  };
+  fx.write('market/host-compatibility.json', JSON.stringify(policy, null, 2));
+  fx.write('plugins/agistack.bot/backend/src/lib.rs', 'pub fn run_bot() -> u32 { 99 }\n');
+  fx.writeChangeset('bot-policy-override.json', {
+    schema_version: 1,
+    id: 'bot-policy-override',
+    summary: 'Bot patch whose contract requirement comes from exact-version policy override',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'patch' }],
+  });
+
+  const inventory = loadWorkspaceInventory(fx.root);
+  const graph = resolvePluginGraph(fx.root, inventory);
+  const changesets = loadChangesets(fx.root);
+  const detections = detectChanges({ inventory, graph, baseline, changesets });
+  const plan = buildReleasePlan({
+    inventory,
+    graph,
+    baseline,
+    changesets,
+    detections,
+    enforceContractAudit: true,
+    hostCompatibilityPolicy: policy,
+  });
+  assert.equal(plan.status, 'READY');
+  const botItem = plan.items.find((i) => i.plugin_id === 'agistack.bot');
+  assert.equal(botItem.to_version, '0.3.7');
+  assert.equal(botItem.requires_client_first, true);
+  assert.deepEqual(botItem.required_service_contracts, { bot: '^2.0.0' });
+  assert.deepEqual(botItem.required_capabilities, ['execution:process']);
+
+  applyReleasePlanTransaction({ repoRoot: fx.root, plan, inventory });
+
+  const verified = verifyReleasePlan({ repoRoot: fx.root, liveBaseline: baseline });
+  assert.equal(verified.valid, true, `Expected VALID with policy overrides, got: ${JSON.stringify(verified.issues)}`);
+  assert.equal(verified.status, 'VALID');
+
+  // Tampering min_client_version in release-plan.json MUST fail as PLAN_TAMPERED.
+  const planFile = path.join(fx.root, 'market/release-plan.json');
+  const tampered = JSON.parse(readFileSync(planFile, 'utf8'));
+  tampered.items.find((i) => i.plugin_id === 'agistack.bot').min_client_version = '0.1.0';
+  writeFileSync(planFile, JSON.stringify(tampered, null, 2));
+  const tamperedRes = verifyReleasePlan({ repoRoot: fx.root, liveBaseline: baseline });
+  assert.equal(tamperedRes.valid, false);
+  assert.equal(tamperedRes.status, 'PLAN_TAMPERED');
+});
