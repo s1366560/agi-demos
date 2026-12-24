@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Activity, CheckCircle2, Plus, Trash2 } from 'lucide-react';
 
 import { auditLine, exemptionReason } from './pluginAudit';
+import { PluginProcessDiagnostics } from './PluginProcessDiagnostics';
 import { marketIssueText, safeMarketText } from './marketIssues';
 import { healthMessage, marketIndexName, type PluginTranslate } from './pluginLabels';
 import { useI18n } from '@/i18n/localeRuntime';
@@ -9,6 +10,7 @@ import type { TrustedPublisherDto } from '@/generated/TrustedPublisherDto';
 import type { CompatibilityExemptionDto } from '@/generated/CompatibilityExemptionDto';
 import type { MarketIndexConfigDto } from '@/generated/MarketIndexConfigDto';
 import type { PluginDiagnosticsDto } from '@/generated/PluginDiagnosticsDto';
+import type { InstalledPluginDto } from '@/generated/InstalledPluginDto';
 import type { PluginLogEntryDto } from '@/generated/PluginLogEntryDto';
 
 function profileLabel(t: PluginTranslate, profile: string) {
@@ -32,6 +34,7 @@ function indexKind(t: PluginTranslate, kind: string) {
 
 export function PluginDiagnosticsTab({
   indexes,
+  plugins = [],
   publishers = [],
   exemptions,
   logs,
@@ -44,6 +47,7 @@ export function PluginDiagnosticsTab({
   onClearLogs,
 }: {
   indexes: MarketIndexConfigDto[];
+  plugins?: InstalledPluginDto[];
   publishers?: TrustedPublisherDto[];
   exemptions: CompatibilityExemptionDto[];
   logs: PluginLogEntryDto[];
@@ -145,6 +149,7 @@ export function PluginDiagnosticsTab({
         </div>
       )}
 
+      <PluginProcessDiagnostics plugins={plugins} />
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div className="card-title">
           <span>{t('plugin.marketIndexes')}</span>
