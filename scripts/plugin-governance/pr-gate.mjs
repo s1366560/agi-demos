@@ -337,7 +337,7 @@ function formatLegacyMigrationHint(pluginId, baseVersion) {
 
 export function evaluatePrGovernanceGate({
   repoRoot,
-  baseRef = 'HEAD^1',
+  baseRef = undefined,
   changedFiles = null,
   prMerge = false,
   mode = 'strict',
@@ -349,9 +349,11 @@ export function evaluatePrGovernanceGate({
   baseVersionsOverride = null,
 }) {
   const root = path.resolve(repoRoot);
+  const effectiveBaseRef = baseRef ?? 'HEAD^1';
+  const diffBaseRef = (changedFiles === null || baseRef !== undefined) ? effectiveBaseRef : null;
   const files = Array.isArray(changedFiles)
     ? [...new Set(changedFiles)].sort()
-    : resolvePrChangedFiles(root, { baseRef, prMerge });
+    : resolvePrChangedFiles(root, { baseRef: effectiveBaseRef, prMerge });
   const strict = mode !== 'warn';
 
   const inventory = loadWorkspaceInventory(root);
@@ -366,13 +368,13 @@ export function evaluatePrGovernanceGate({
   const baseStateRaw = baseReleaseState !== undefined
     ? baseReleaseState
     : (() => {
-      const txt = readGitFileAtRef(root, baseRef, releaseStatePath);
+      const txt = readGitFileAtRef(root, effectiveBaseRef, releaseStatePath);
       return txt ? JSON.parse(txt) : null;
     })();
   const basePlanRaw = baseReleasePlan !== undefined
     ? baseReleasePlan
     : (() => {
-      const txt = readGitFileAtRef(root, baseRef, planPath);
+      const txt = readGitFileAtRef(root, effectiveBaseRef, planPath);
       return txt ? JSON.parse(txt) : null;
     })();
 
@@ -382,7 +384,7 @@ export function evaluatePrGovernanceGate({
     const liveBaseline = baseStateRaw
       ? normalizeBaselineDocument(baseStateRaw, {
         trustedKeyIds: inventory.trustedPublisherKeyIds,
-        sourceLabel: `${baseRef}:${releaseStatePath}`,
+        sourceLabel: `${effectiveBaseRef}:${releaseStatePath}`,
       })
       : (existsSync(absStatePath)
         ? loadBaseline(absStatePath, { trustedKeyIds: inventory.trustedPublisherKeyIds })
@@ -510,14 +512,14 @@ export function evaluatePrGovernanceGate({
   }
 
   // 2c) Check impact and decide fast-path vs full precheck
-  const impact = affectedPluginsForFiles(graph, files);
+  const impact = affectedPluginsForFiles(graph, files, { baseRef: diffBaseRef });
   const touchedChangesets = files.filter((f) => f.startsWith('.changesets/'));
   const touchedPluginFiles = files.filter((f) => f.startsWith('plugins/agistack.'));
 
   const effectiveState = baseStateRaw
     ?? (existsSync(absStatePath) ? loadReleaseState(absStatePath) : null);
   const baseVersions = baseVersionsOverride
-    ?? readBaseManifestVersions(root, baseRef, inventory.officialPlugins);
+    ?? readBaseManifestVersions(root, effectiveBaseRef, inventory.officialPlugins);
 
   // 2d) Block manual version edits on already-published plugins (allow brand-new initial plugins)
   for (const plugin of inventory.officialPlugins) {
@@ -532,7 +534,7 @@ export function evaluatePrGovernanceGate({
       ?? null;
     const surfaces = baseVersionsOverride
       ? { manifest: baseVer, backend: baseVer, ui: baseVer }
-      : readBasePluginVersionSurfaces(root, baseRef, plugin);
+      : readBasePluginVersionSurfaces(root, effectiveBaseRef, plugin);
     const changedSurface = (surfaces.manifest && surfaces.manifest !== plugin.version)
       || (surfaces.backend && plugin.backendVersion && surfaces.backend !== plugin.backendVersion)
       || (surfaces.ui && plugin.uiVersion && surfaces.ui !== plugin.uiVersion);

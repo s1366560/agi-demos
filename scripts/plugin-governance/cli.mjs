@@ -29,7 +29,7 @@ import { buildReleasePlan, formatPlanMarkdown } from './version-planner.mjs';
 
 const USAGE = `Usage: node scripts/plugin-governance/cli.mjs <command> [options]
   inventory          [--root <dir>] [--json]
-  deps               [--root <dir>] [--plugin <id>] [--changed-files <a,b>] [--json]
+  deps               [--root <dir>] [--plugin <id>] [--base-ref <ref>] [--changed-files <a,b>] [--json]
   contract-audit     [--root <dir>] [--baseline <file>] [--policy <file>] [--json]
   publisher-gate     [--root <dir>] --v2-index <file> [--policy <file>] [--client-releases <file>] [--trusted-client-keys <file>] [--desktop-release-repo <owner/repo>] [--json]
   init-release-state [--root <dir>] --v2-index <file> [--v2-sig <file>] [--prev-state <file>] [--plan <file>] [--bootstrap] [--record-workspace-digests --source-sha <sha>] [--out <file>] [--skip-sig-verify]
@@ -104,7 +104,8 @@ function runDeps(root, opts) {
   const graph = resolvePluginGraph(root, inv);
   if (opts['changed-files']) {
     const files = String(opts['changed-files']).split(',').map((s) => s.trim()).filter(Boolean);
-    const impacts = affectedPluginsForFiles(graph, files);
+    const baseRef = typeof opts['base-ref'] === 'string' ? opts['base-ref'] : null;
+    const impacts = affectedPluginsForFiles(graph, files, { baseRef });
     const affected = Object.fromEntries([...impacts.entries()].sort(([a], [b]) => a.localeCompare(b)));
     const payload = { changed_files: files, affected_count: impacts.size, affected };
     process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
@@ -201,8 +202,9 @@ function runPlanMode(root, opts, mode) {
   }
 
   const changesets = loadChangesets(root, { knownPluginIds: new Set(inv.byId.keys()) });
+  const diffBaseRef = typeof opts['base-ref'] === 'string' ? opts['base-ref'] : null;
   const changedFilesImpact = changedFilesList !== null
-    ? affectedPluginsForFiles(graph, changedFilesList)
+    ? affectedPluginsForFiles(graph, changedFilesList, { baseRef: diffBaseRef })
     : null;
   const detections = detectChanges({
     inventory: inv,
@@ -374,7 +376,7 @@ function runPrGate(root, opts) {
   const mode = opts.mode === 'warn' ? 'warn' : 'strict';
   const result = evaluatePrGovernanceGate({
     repoRoot: root,
-    baseRef: typeof opts['base-ref'] === 'string' ? opts['base-ref'] : 'HEAD^1',
+    baseRef: typeof opts['base-ref'] === 'string' ? opts['base-ref'] : undefined,
     changedFiles,
     prMerge: opts['pr-merge'] === true,
     mode,
