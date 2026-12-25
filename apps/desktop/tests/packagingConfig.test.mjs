@@ -172,22 +172,57 @@ test('apps/desktop/update-trusted-keys.json contains valid bootstrapped Ed25519 
   }
 });
 
-test('apps/desktop/build/entitlements.mac.plist includes required macOS hardened runtime entitlements', () => {
+test('apps/desktop/build/entitlements.mac.plist and docs/desktop-signing.md accurately reflect current macOS packaging permissions', () => {
   const plistPath = path.join(desktopDir, 'build/entitlements.mac.plist');
   assert.ok(fs.existsSync(plistPath), 'apps/desktop/build/entitlements.mac.plist must exist');
   const content = fs.readFileSync(plistPath, 'utf8');
 
-  const requiredKeys = [
+  // Hardened Runtime code-signing entitlements currently declared (any tightening requires human security review).
+  const hardenedRuntimeKeys = [
     'com.apple.security.cs.allow-jit',
     'com.apple.security.cs.allow-unsigned-executable-memory',
     'com.apple.security.cs.disable-library-validation',
+  ];
+  // App Sandbox network entitlements retained as non-sandbox no-op declarations pending human review.
+  const appSandboxNetworkKeys = [
     'com.apple.security.network.client',
     'com.apple.security.network.server',
   ];
-  for (const key of requiredKeys) {
+  for (const key of [...hardenedRuntimeKeys, ...appSandboxNetworkKeys]) {
     const pattern = new RegExp(`<key>${key.replaceAll('.', '\\.')}</key>\\s*<true\\s*/>`);
-    assert.match(content, pattern, `entitlements.mac.plist must enable ${key}`);
+    assert.match(content, pattern, `entitlements.mac.plist must keep declared baseline key ${key}`);
   }
+  assert.doesNotMatch(
+    content,
+    /<key>com\.apple\.security\.app-sandbox<\/key>/,
+    'Developer ID build must not claim App Sandbox unless explicitly enabled and reviewed',
+  );
+
+  // Confirm packaged electron-builder.yml does not declare undocumented macOS TCC usage descriptions.
+  const { yaml } = loadBuilderTools();
+  const builderConfig = yaml.load(fs.readFileSync(path.join(desktopDir, 'electron-builder.yml'), 'utf8'));
+  const extendInfo = builderConfig?.mac?.extendInfo ?? {};
+  for (const tccKey of [
+    'NSCameraUsageDescription',
+    'NSMicrophoneUsageDescription',
+    'NSScreenCaptureUsageDescription',
+    'NSAppleEventsUsageDescription',
+  ]) {
+    assert.equal(extendInfo[tccKey], undefined, `electron-builder.yml must not declare undocumented ${tccKey}`);
+  }
+
+  // Confirm docs/desktop-signing.md documents the actual packaged permission inventory and both embedded binaries.
+  const signingDocPath = path.resolve(desktopDir, '../../docs/desktop-signing.md');
+  const signingDoc = fs.readFileSync(signingDocPath, 'utf8');
+  assert.match(signingDoc, /Packaged OS Permissions & Entitlements Inventory/);
+  assert.match(signingDoc, /com\.apple\.security\.cs\.allow-jit/);
+  assert.match(signingDoc, /com\.apple\.security\.cs\.disable-library-validation/);
+  assert.match(signingDoc, /com\.apple\.security\.network\.client/);
+  assert.match(signingDoc, /com\.apple\.security\.app-sandbox/);
+  assert.match(signingDoc, /clipboard-sanitized-write/);
+  assert.match(signingDoc, /desktop:open-in-app/);
+  assert.match(signingDoc, /Contents\/Resources\/agistack-plugin-host/);
+  assert.match(signingDoc, /resources\/agistack-plugin-host\.exe/);
 });
 
 test('apps/desktop/build/icons assets exist with valid binary signatures and dimensions', () => {
