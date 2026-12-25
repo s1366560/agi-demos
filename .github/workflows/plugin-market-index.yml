@@ -32,6 +32,8 @@ on:
       - packages/**
       - scripts/check-market-publication.mjs
       - scripts/lib/check-market-publication.test.mjs
+      - scripts/check-market-drift.mjs
+      - scripts/check-market-drift.test.mjs
       - scripts/plugin-governance/**
       - .github/workflows/plugin-market-index.yml
   pull_request:
@@ -55,10 +57,13 @@ on:
       - market/host-compatibility.json
       - scripts/check-market-publication.mjs
       - scripts/lib/check-market-publication.test.mjs
+      - scripts/check-market-drift.mjs
+      - scripts/check-market-drift.test.mjs
       - scripts/plugin-governance/**
       - .github/workflows/plugin-market-index.yml
   schedule:
-    - cron: "15 * * * *"
+    # Daily drift & repair patrol; pushes to main and repository_dispatch publish immediately.
+    - cron: "15 3 * * *"
   repository_dispatch:
     types: [plugin-released]
   workflow_dispatch:
@@ -86,7 +91,38 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  schedule-preflight:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      needs_publish: ${{ steps.drift.outputs.needs_publish }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Check live market index and GitHub Releases for drift
+        id: drift
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node scripts/check-market-drift.mjs \
+            --github-output "$GITHUB_OUTPUT" \
+            --step-summary "$GITHUB_STEP_SUMMARY"
+
   programs:
+    needs: schedule-preflight
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.schedule-preflight.result != 'success' || needs.schedule-preflight.outputs.needs_publish != 'false') }}
     uses: ./.github/workflows/plugin-programs.yml
     permissions:
       contents: read
@@ -95,7 +131,8 @@ jobs:
       changed_only: ${{ github.event_name == 'pull_request' }}
 
   build-and-verify:
-    needs: programs
+    needs: [schedule-preflight, programs]
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.schedule-preflight.result != 'success' || needs.schedule-preflight.outputs.needs_publish != 'false') && needs.programs.result == 'success' }}
     runs-on: ubuntu-latest
     env:
       CARGO_TERM_COLOR: always
@@ -151,7 +188,7 @@ jobs:
         run: cargo build --locked -p agistack-plugins --example export_curated
 
       - name: Test publication checks and Client-First governance gates
-        run: node --test scripts/lib/check-market-publication.test.mjs scripts/lib/plugin-programs.test.mjs scripts/plugin-governance/*.test.mjs
+        run: node --test scripts/lib/check-market-publication.test.mjs scripts/check-market-drift.test.mjs scripts/lib/plugin-programs.test.mjs scripts/plugin-governance/*.test.mjs
 
       - name: Run Client-First contract and runtime-feature publisher gate
         env:
