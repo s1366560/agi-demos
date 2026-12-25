@@ -1,5 +1,5 @@
 import { declaresNotifications, NotificationGrant } from './NotificationGrant';
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 
 import { needsApproval, PluginUpdateChanges, validReview } from './PluginUpdateReview';
@@ -91,6 +91,7 @@ export function PluginInstallReview({
   onCancel?: () => void;
 }): React.JSX.Element {
   const { t } = useI18n();
+  const requiredPermsHeadingId = useId();
   const localMarket = spec.startsWith('local-market:');
   const incompatible = report.compatibility.state === 'incompatible';
   const hardBlocked =
@@ -144,6 +145,8 @@ export function PluginInstallReview({
   const [busy, setBusy] = useState(false);
   const addedPerms = report.added_permissions ?? [];
   const removedPerms = report.removed_permissions ?? [];
+  const requiredPerms = report.permissions_required ?? [];
+  const optionalPerms = report.permissions_optional ?? [];
   const installedRow = installedPlugins?.find((row) => row.id === report.id);
   const ungrantedDowngradePerms = isDowngrade && !review
     ? (installedRow
@@ -211,6 +214,87 @@ export function PluginInstallReview({
       data-testid={incompatible ? 'compat-risk-confirm' : undefined}
     >
       <PluginPublisher report={report} />
+      {!report.entries_valid && (
+        <div role="alert" data-testid="plugin-entry-invalid-alert">
+          {t('plugin.entryInvalid')}
+        </div>
+      )}
+      {!report.installed && (
+        <div
+          style={{ display: 'grid', gap: 6, fontSize: 12 }}
+          data-testid="install-permissions-summary"
+        >
+          {requiredPerms.length === 0 && optionalPerms.length === 0 ? (
+            <span style={{ color: 'var(--text-muted)' }}>{t('plugin.install.noPermissions')}</span>
+          ) : (
+            <>
+              {requiredPerms.length > 0 && (
+                <div style={{ display: 'grid', gap: 4 }}>
+                  <strong id={requiredPermsHeadingId}>
+                    {t('plugin.install.requiredPermissions', { count: requiredPerms.length })}
+                  </strong>
+                  <div
+                    role="region"
+                    aria-labelledby={requiredPermsHeadingId}
+                    tabIndex={0}
+                    style={{ maxHeight: 160, overflowY: 'auto' }}
+                  >
+                    <ul
+                      role="list"
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: 6,
+                        listStyle: 'none',
+                        margin: 0,
+                        padding: 0,
+                      }}
+                    >
+                      {requiredPerms.map((p) => (
+                        <li key={`req-${p}`}>
+                          <code
+                            className="pill mono"
+                            style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                          >
+                            {p}
+                          </code>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
+              {optionalPerms.length > 0 && (
+                <div style={{ display: 'grid', gap: 4 }}>
+                  <strong>{t('plugin.install.optionalPermissions', { count: optionalPerms.length })}</strong>
+                  <ul
+                    role="list"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                      listStyle: 'none',
+                      margin: 0,
+                      padding: 0,
+                    }}
+                  >
+                    {optionalPerms.map((p) => (
+                      <li key={`opt-${p}`}>
+                        <code
+                          className="pill mono"
+                          style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                        >
+                          {p}
+                        </code>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
       {optional && <NotificationGrant checked={allow} disabled={busy}
         onChange={value => setChoice({ key:grantKey, allow:value })} />}
       {report.installed && report.installed_version && (

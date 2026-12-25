@@ -1,4 +1,5 @@
 import { desktopUpdaterEn } from './desktopUpdater';
+import { hostAdminEn } from './hostAdmin';
 import { noticeEn } from './notifications';
 import { pluginAuditEn } from './pluginAudit';
 import { pluginHubEn } from './pluginHub';
@@ -7,6 +8,7 @@ import { pluginMarketEn } from './pluginMarket';
 import { pluginTasksEn } from './pluginTasks';
 export const EN_DICTIONARY = {
   ...desktopUpdaterEn,
+  ...hostAdminEn,
   ...noticeEn,
   ...pluginAuditEn,
   ...pluginHubEn,
@@ -170,9 +172,16 @@ export const EN_DICTIONARY = {
   'plugin.unsigned': 'Unsigned package',
   'plugin.versionChange': 'Version change',
   'plugin.invalidDigest': 'Missing or invalid inspection digest. Inspect the package again.',
+  'plugin.entryInvalid': 'Package entries failed validation. Installation is blocked until the package is rebuilt.',
   'plugin.allowWorkspaceModule': 'Allow this signed update to load its client module in the listed slot.',
   'plugin.allowSessionDocuments': 'Allow this update to read and write its own session documents under the current user’s permissions.',
-  'plugin.inspectionDigest': 'Inspection SHA-256',
+  'plugin.inspectionDigest': 'Verified package SHA-256',
+  'plugin.artifactDigest': 'Artifact SHA-256',
+  'plugin.install.requiredPermissions': 'Required permissions ({count})',
+  'plugin.install.optionalPermissions': 'Optional permissions ({count})',
+  'plugin.install.noPermissions': 'No host permissions requested.',
+  'plugin.install.denied': 'Permission denied: plugin installation was rejected by the host.',
+  'plugin.install.rejected': 'Plugin installation was rejected by the host. Review compatibility, signature, and permissions.',
   'plugin.compatibilityRisk': 'Accept compatibility risk and grant a profile exemption.',
   'plugin.developmentRisk': 'Accept development risk for this installation. The publisher could not be verified.',
   'plugin.publisherRequired': 'This profile requires a trusted publisher. Development exceptions are available only on desktop and headless hosts.',

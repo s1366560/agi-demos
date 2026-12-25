@@ -16,6 +16,7 @@ mod execution;
 pub mod fiber_bridge;
 pub mod host_plugin_events;
 mod lifecycle;
+pub mod log_redact;
 pub mod log_store;
 pub mod manager;
 mod manager_ops;

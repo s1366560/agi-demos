@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkVersions, officialPlugins } from '../../scripts/check-market-publication.mjs';
+import { checkVersions, publishedOfficialPlugins } from '../../scripts/check-market-publication.mjs';
 import { REPO_ROOT, createEphemeralDirs } from './lib/env.mjs';
 import { verifiedIndex, verifiedPackage } from './lib/public_market.mjs';
 
@@ -15,7 +15,7 @@ test('public packages match their signed index, publisher and source versions', 
   const dirs = await createEphemeralDirs('public-packages-');
   try {
     const packages = await verifiedIndex(dirs.rootDir);
-    const releases = officialPlugins(join(REPO_ROOT, 'plugins'));
+    const releases = publishedOfficialPlugins(join(REPO_ROOT, 'plugins'), join(REPO_ROOT, 'market/release-state.json'));
     checkVersions({ packages }, releases);
     for (const { id, version } of releases) {
       await t.test(id + '@' + version, async () => {
