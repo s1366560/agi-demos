@@ -136,7 +136,15 @@ impl SubagentCoordinator {
 
         match rx_or_settled {
             Ok(settled) => Ok(settled),
-            Err(rx) => await_settled_watch(rx, cancel).await,
+            Err(rx) => {
+                crate::runtime::turn_quota::await_with_parent_yield(
+                    caller_session_id,
+                    expected_tenant,
+                    cancel,
+                    await_settled_watch(rx, cancel),
+                )
+                .await
+            }
         }
     }
 

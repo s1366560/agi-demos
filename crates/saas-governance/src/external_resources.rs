@@ -482,6 +482,12 @@ impl ExternalResourceStore for InMemoryExternalResourceStore {
             .state
             .write()
             .map_err(|_| GovernanceError::Storage("external store lock poisoned".into()))?;
+        if !g.providers.contains_key(&input.provider_id) {
+            return Err(GovernanceError::NotFound(format!(
+                "provider '{}'",
+                input.provider_id
+            )));
+        }
         let dedup_key = (input.provider_id.clone(), input.delivery_id.clone());
         if let Some(existing) = g.receipt_keys.get(&dedup_key) {
             return Ok(WebhookRecordOutcome::Duplicate(existing.clone()));

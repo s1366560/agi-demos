@@ -52,6 +52,15 @@ async fn auth_login(
         .authenticate_user(&req.email, &req.password, req.tenant_id.as_deref())
         .map_err(|e| (StatusCode::UNAUTHORIZED, Json(json!({ "error": e }))))?;
 
+    if state.require_auth && role != TenantRole::Superadmin {
+        if let Some(ref guard) = state.governance_guard {
+            if let Err(denial) = guard.ensure_tenant_active(&tenant_id).await {
+                let (code, err_name, msg) = crate::governance::denial_parts(denial);
+                return Err((code, Json(json!({ "error": err_name, "message": msg }))));
+            }
+        }
+    }
+
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

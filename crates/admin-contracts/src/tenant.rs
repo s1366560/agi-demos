@@ -191,6 +191,59 @@ pub struct AssignAdminMembershipRequest {
     pub role: String,
 }
 
+/// Effective lifecycle status of a tenant API key or device token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../../packages/admin-contracts/src/generated/")]
+pub enum AdminApiKeyStatus {
+    Active,
+    Expired,
+    Revoked,
+}
+
+impl AdminApiKeyStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Expired => "expired",
+            Self::Revoked => "revoked",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "active" => Some(Self::Active),
+            "expired" => Some(Self::Expired),
+            "revoked" => Some(Self::Revoked),
+            _ => None,
+        }
+    }
+
+    /// Derive authoritative key lifecycle status at `now_ms`, matching
+    /// `PgIdentityStore::verify_key_by_hash` (`revoked_at_ms IS NULL AND (expires_at_ms IS NULL OR expires_at_ms > now)`).
+    pub const fn derive(
+        expires_at_ms: Option<i64>,
+        revoked_at_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Self {
+        if revoked_at_ms.is_some() {
+            Self::Revoked
+        } else if let Some(exp) = expires_at_ms {
+            if exp <= now_ms {
+                Self::Expired
+            } else {
+                Self::Active
+            }
+        } else {
+            Self::Active
+        }
+    }
+
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
 /// Non-secret metadata for a tenant API key or device token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../packages/admin-contracts/src/generated/")]
@@ -208,5 +261,10 @@ pub struct AdminApiKeyDto {
     #[ts(type = "number | null")]
     pub last_used_at_ms: Option<i64>,
     #[ts(type = "number | null")]
+    #[serde(default)]
+    pub expires_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
     pub revoked_at_ms: Option<i64>,
+    pub active: bool,
+    pub status: AdminApiKeyStatus,
 }

@@ -241,14 +241,15 @@ test('planCiImpact scopes low-blast Rust crates, K8s operator, and single plugin
   assert.equal(saas.mode, 'incremental');
   assert.equal(saas.run_rust, true);
   assert.equal(saas.rust_scope, 'scoped');
-  assert.deepEqual(saas.rust_packages, ['agistack-saas-governance']);
+  assert.deepEqual(saas.rust_packages, ['agistack-host', 'agistack-saas-governance']);
   assert.equal(saas.wasm_plan.mode, 'none');
   assert.equal(saas.run_export_ts, false);
   assert.equal(saas.run_k8s, false);
   assert.equal(saas.run_bench, false);
-  assert.equal(saas.run_tools_rust, false);
-  assert.equal(saas.run_plugin_host, false);
+  assert.equal(saas.run_tools_rust, true);
+  assert.equal(saas.run_plugin_host, true);
   assert.equal(saas.run_frontend, false);
+  assert.equal(saas.run_market_programs, false);
 
   const operator = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['apps/operator/src/main.rs'] });
   assert.equal(operator.mode, 'incremental');
@@ -257,6 +258,7 @@ test('planCiImpact scopes low-blast Rust crates, K8s operator, and single plugin
   assert.deepEqual(operator.rust_packages, ['agistack-operator']);
   assert.equal(operator.run_k8s, true);
   assert.equal(operator.run_bench, false);
+  assert.equal(operator.run_tools_rust, false);
   assert.equal(operator.run_plugin_host, false);
   assert.equal(operator.run_frontend, false);
 

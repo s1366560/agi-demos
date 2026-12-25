@@ -610,6 +610,7 @@ dependencies = [
 name = "agistack-host"
 version = "0.2.0"
 dependencies = [
+ "agistack-admin-contracts",
  "agistack-agent-runtime",
  "agistack-agent-runtime-contracts",
  "agistack-api",
@@ -647,6 +648,7 @@ dependencies = [
  "agistack-ptc-wasm",
  "agistack-ptc-wasm-plugin",
  "agistack-runtime",
+ "agistack-saas-governance",
  "agistack-sandbox-docker",
  "agistack-sandbox-local",
  "agistack-sandbox-provider",

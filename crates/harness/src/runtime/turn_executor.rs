@@ -123,13 +123,27 @@ impl HarnessRuntime {
         let header_workspace_root = header.as_ref().and_then(|h| h.workspace_root.as_deref());
         let workspace_binding = header.as_ref().and_then(|h| h.workspace_binding.as_ref());
         let tool_principal = session_tool_principal(&session_tenant_id, session_id);
-        let (turn_lease, turn_persistence) = self
+        let (mut turn_lease, turn_persistence) = self
             .acquire_turn_lease_and_persistence(session_id, verified_tenant.as_deref())
             .await?;
         if let Some(guard) = &turn_lease {
             guard.cancel_on_loss(cancel);
         }
-        let outcome: CoreResult<(CoreResult<LoopTurnResult>, bool)> = crate::event_bridge::with_turn_visibility(header.as_ref(), async {
+        let attempt_id = operation.as_ref().and_then(|f| f.operation_attempt);
+        let turn_quota = self
+            .acquire_turn_quota_with_lease(
+                &session_tenant_id,
+                session_id,
+                attempt_id,
+                depth,
+                cancel,
+                &mut turn_lease,
+            )
+            .await?;
+        super::turn_quota::run_with_turn_guards(
+            turn_lease,
+            turn_quota,
+            crate::event_bridge::with_turn_visibility(header.as_ref(), async {
         let selected = self.turn_model()?;
         let model_binding = operation.as_ref().and_then(|_|selected.supervision_target()).map(|t|t.binding);
         if let Some(i) = resume.as_ref().and_then(|cp| cp.intervention.as_ref()) {
@@ -593,12 +607,9 @@ impl HarnessRuntime {
 
         requeue_guard.disarm();
         Ok((turn_res, post_turn_next_step))
-        })
-        .await;
-        if let Some(guard) = turn_lease {
-            guard.release().await;
-        }
-        outcome
+        }),
+        )
+        .await
     }
 
     async fn close_stale_compaction_if_open(

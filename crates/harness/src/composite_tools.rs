@@ -415,6 +415,7 @@ impl CompositeToolHost {
         let effects = PtcEffects::default();
         let _effects_guard = PtcEffectsGuard(effects.clone());
         let callback_tracker = effects.clone();
+        let callback_turn_quota = crate::runtime::turn_quota::current_turn_quota();
 
         let callback_guard = binding
             .register_callback(
@@ -427,6 +428,7 @@ impl CompositeToolHost {
                     let cancel_owned = callback_cancel.clone();
                     let budget = Arc::clone(&call_budget);
                     let tracker = callback_tracker.clone();
+                    let turn_quota = callback_turn_quota.clone();
                     let authorized = env
                         .payload
                         .get("session_id")
@@ -436,61 +438,67 @@ impl CompositeToolHost {
                             "capability:ptc-wasm",
                             &env,
                         );
-                    Box::pin(async move {
-                        if !authorized {
-                            return Err(RuntimeError::PermissionDenied {
-                                plugin: env.source_plugin.clone(),
-                                capability: format!("event:request:{}", env.topic),
-                                reason: "PTC callback does not match the bound provider or caller"
-                                    .into(),
-                            });
-                        }
-                        let used = budget.fetch_add(1, Ordering::AcqRel) + 1;
-                        if used > max_tool_calls {
-                            return Err(RuntimeError::Other(format!(
-                                "PTC_QUOTA: exceeded max_tool_calls ({max_tool_calls})"
-                            )));
-                        }
-                        let nested_call_id = env
-                            .payload
-                            .get("call_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("ptc-nested")
-                            .to_string();
-                        let nested_tool = env
-                            .payload
-                            .get("tool")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| RuntimeError::Other("missing nested tool name".into()))?
-                            .to_string();
-                        if nested_tool == RUN_CODE_TOOL {
-                            return Err(RuntimeError::Other(
-                                "recursive run_code invocation is prohibited".into(),
-                            ));
-                        }
-                        let nested_args = env
-                            .payload
-                            .get("arguments")
-                            .cloned()
-                            .unwrap_or_else(|| json!({}));
-                        let dispatch = ToolPtcDispatch::new(
-                            &host.session_id,
-                            host.inner_pipeline.as_ref(),
-                            step.as_ref(),
-                            host.as_ref(),
-                            host.spill_store.as_deref(),
-                            allowed.as_slice(),
-                            max_tool_calls,
-                        )
-                        .with_cancel(cancel_owned.as_ref())
-                        .with_effects(&tracker);
-                        let record = dispatch
-                            .invoke_tool(&nested_call_id, &nested_tool, nested_args)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
-                        serde_json::to_value(&record)
-                            .map_err(|e| RuntimeError::Other(e.to_string()))
-                    })
+                    Box::pin(crate::runtime::turn_quota::scope_turn_quota(
+                        turn_quota,
+                        async move {
+                            if !authorized {
+                                return Err(RuntimeError::PermissionDenied {
+                                    plugin: env.source_plugin.clone(),
+                                    capability: format!("event:request:{}", env.topic),
+                                    reason:
+                                        "PTC callback does not match the bound provider or caller"
+                                            .into(),
+                                });
+                            }
+                            let used = budget.fetch_add(1, Ordering::AcqRel) + 1;
+                            if used > max_tool_calls {
+                                return Err(RuntimeError::Other(format!(
+                                    "PTC_QUOTA: exceeded max_tool_calls ({max_tool_calls})"
+                                )));
+                            }
+                            let nested_call_id = env
+                                .payload
+                                .get("call_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("ptc-nested")
+                                .to_string();
+                            let nested_tool = env
+                                .payload
+                                .get("tool")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| {
+                                    RuntimeError::Other("missing nested tool name".into())
+                                })?
+                                .to_string();
+                            if nested_tool == RUN_CODE_TOOL {
+                                return Err(RuntimeError::Other(
+                                    "recursive run_code invocation is prohibited".into(),
+                                ));
+                            }
+                            let nested_args = env
+                                .payload
+                                .get("arguments")
+                                .cloned()
+                                .unwrap_or_else(|| json!({}));
+                            let dispatch = ToolPtcDispatch::new(
+                                &host.session_id,
+                                host.inner_pipeline.as_ref(),
+                                step.as_ref(),
+                                host.as_ref(),
+                                host.spill_store.as_deref(),
+                                allowed.as_slice(),
+                                max_tool_calls,
+                            )
+                            .with_cancel(cancel_owned.as_ref())
+                            .with_effects(&tracker);
+                            let record = dispatch
+                                .invoke_tool(&nested_call_id, &nested_tool, nested_args)
+                                .await
+                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                            serde_json::to_value(&record)
+                                .map_err(|e| RuntimeError::Other(e.to_string()))
+                        },
+                    ))
                 }),
             )
             .map_err(|e| CoreError::Tool(format!("register PTC callback handler: {e}")))?;
@@ -698,39 +706,44 @@ impl ToolHost for CompositeToolHost {
                 "tool not permitted by preset: {tool}"
             )));
         }
-        if tool == RUN_CODE_TOOL {
-            if self.ptc_runtime.is_some() {
-                return self
-                    .call_run_code(call_id, input_json, cancel)
-                    .await
-                    .map(ToolResult::text);
-            }
-            if self.has_run_code_provider() {
-                if let Some((bus, principal)) = &self.event_bus {
+        crate::runtime::turn_quota::run_tool_work(cancel, async {
+            if tool == RUN_CODE_TOOL {
+                if self.ptc_runtime.is_some() {
                     return self
-                        .call_run_code_via_event_bus(call_id, input_json, cancel, bus, principal)
+                        .call_run_code(call_id, input_json, cancel)
                         .await
                         .map(ToolResult::text);
                 }
+                if self.has_run_code_provider() {
+                    if let Some((bus, principal)) = &self.event_bus {
+                        return self
+                            .call_run_code_via_event_bus(
+                                call_id, input_json, cancel, bus, principal,
+                            )
+                            .await
+                            .map(ToolResult::text);
+                    }
+                }
+                return Err(CoreError::Tool(format!(
+                    "tool '{RUN_CODE_TOOL}' is not registered (no active plugin handles it)"
+                )));
             }
-            return Err(CoreError::Tool(format!(
-                "tool '{RUN_CODE_TOOL}' is not registered (no active plugin handles it)"
-            )));
-        }
-        if matches!(tool, SPILL_READ_TOOL | SPILL_GREP_TOOL) {
-            return self
-                .call_spill(tool, input_json)
-                .await
-                .map(ToolResult::text);
-        }
-        for provider in &self.providers {
-            if provider.can_dispatch(tool) {
-                return provider
-                    .call_with_cancel(call_id, tool, input_json, cancel)
-                    .await;
+            if matches!(tool, SPILL_READ_TOOL | SPILL_GREP_TOOL) {
+                return self
+                    .call_spill(tool, input_json)
+                    .await
+                    .map(ToolResult::text);
             }
-        }
-        Err(CoreError::Tool(format!("unknown tool: {tool}")))
+            for provider in &self.providers {
+                if provider.can_dispatch(tool) {
+                    return provider
+                        .call_with_cancel(call_id, tool, input_json, cancel)
+                        .await;
+                }
+            }
+            Err(CoreError::Tool(format!("unknown tool: {tool}")))
+        })
+        .await
     }
 }
 

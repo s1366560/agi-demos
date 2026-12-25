@@ -11,15 +11,10 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::auth_store::{PlatformAuthStore, PlatformRoleBinding, VerifiedIdentity};
-use crate::error::{now_ms, GovernanceError, GovernanceResult};
+use crate::error::{map_pg_err, now_ms, GovernanceError, GovernanceResult};
 
 pub(crate) fn pg_err(context: &str, err: sqlx::Error) -> GovernanceError {
-    if let sqlx::Error::Database(ref db_err) = err {
-        if db_err.code().as_deref() == Some("23505") {
-            return GovernanceError::Conflict(format!("{context}: duplicate record"));
-        }
-    }
-    GovernanceError::Storage(format!("{context}: {err}"))
+    map_pg_err(context, err)
 }
 
 /// PostgreSQL-backed [`PlatformAuthStore`] sharing the exact same tables as `agistack-host`.

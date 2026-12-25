@@ -184,6 +184,11 @@ pub async fn dispatch_plugin_ws(
                     .into_response();
             }
         }
+        if matched.info.auth != RouteAuthMode::Public {
+            if let Some(resp) = crate::governance::enforce_tenant_active(&state, &principal).await {
+                return resp;
+            }
+        }
         let Ok(binding) = state
             .kernel
             .events()
@@ -273,6 +278,12 @@ pub async fn dispatch_plugin_ws(
                 Json(json!({ "error": "forbidden", "detail": reason })),
             )
                 .into_response();
+        }
+    }
+
+    if matched.auth != RouteAuthMode::Public {
+        if let Some(resp) = crate::governance::enforce_tenant_active(&state, &principal).await {
+            return resp;
         }
     }
 
@@ -471,6 +482,29 @@ async fn dispatch_plugin_route_inner(
                 Json(json!({ "error": "forbidden", "permission": perm, "detail": reason })),
             )
                 .into_response();
+        }
+    }
+
+    if crate::governance::requires_cloud_platform_superadmin(
+        state.require_auth,
+        &plugin_id,
+        &method_str,
+        &relative_path,
+    ) && !principal.is_platform_superadmin()
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "message": "global cloud-sandbox provider configuration requires platform superadmin"
+            })),
+        )
+            .into_response();
+    }
+
+    if matched.info.auth != RouteAuthMode::Public {
+        if let Some(resp) = crate::governance::enforce_tenant_active(&state, &principal).await {
+            return resp;
         }
     }
 

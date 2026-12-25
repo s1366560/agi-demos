@@ -16,7 +16,7 @@ use crate::external_resources::{
 };
 
 fn pg_err(ctx: &str, err: sqlx::Error) -> GovernanceError {
-    GovernanceError::Storage(format!("{ctx}: {err}"))
+    crate::error::map_pg_err(ctx, err)
 }
 
 /// PostgreSQL-backed [`ExternalResourceStore`].
@@ -153,6 +153,17 @@ impl ExternalResourceStore for PgExternalResourceStore {
         templates: Vec<ExternalTemplateDto>,
     ) -> GovernanceResult<Vec<ExternalTemplateDto>> {
         let mut tx = self.pool.begin().await.map_err(|e| pg_err("begin tx", e))?;
+        let exists: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM external_resource_providers WHERE provider_id = $1")
+                .bind(provider_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| pg_err("check provider exists", e))?;
+        if exists.is_none() {
+            return Err(GovernanceError::NotFound(format!(
+                "provider '{provider_id}'"
+            )));
+        }
         for tmpl in templates {
             let allowed = serde_json::to_value(&tmpl.allowed_tenants).unwrap_or_default();
             sqlx::query(

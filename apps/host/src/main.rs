@@ -17,6 +17,7 @@ mod auth_bootstrap;
 mod cli;
 mod cloud_bootstrap;
 mod desktop_watchdog;
+mod governance_wiring;
 mod headless;
 mod host_contracts_cli;
 mod identity_adapter;
@@ -473,6 +474,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(durable_inbox) = storage.durable_inbox {
         builder = builder.with_durable_inbox(durable_inbox);
     }
+    let builder = governance_wiring::maybe_attach_turn_quota(builder, cloud_pg.as_ref());
     let harness = builder.into_arc();
     let boot_context_limit = boot_catalog
         .provider(&provider_name)
@@ -671,10 +673,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(readiness) = storage.readiness_check {
                 state = state.with_readiness_check(readiness);
             }
-            if cloud_pg.is_some() {
+            if let Some(ref pg) = cloud_pg {
                 state = state
                     .with_deterministic_plugin_generations(true)
-                    .with_require_plugin_bootstrap_ready(!skip_first_boot);
+                    .with_require_plugin_bootstrap_ready(!skip_first_boot)
+                    .with_governance_guard(governance_wiring::PgTenantGovernanceGuard::from_pg(pg));
             }
             state.project_id = project_id;
             if let Some(policy) = cloud_network_policy {

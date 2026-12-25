@@ -261,6 +261,12 @@ pub trait QuotaLedger: Send + Sync {
         reservation_id: &str,
     ) -> GovernanceResult<QuotaReservationDto>;
 
+    async fn renew_reservation(
+        &self,
+        reservation_id: &str,
+        ttl_ms: i64,
+    ) -> GovernanceResult<QuotaReservationDto>;
+
     async fn list_reservations(
         &self,
         tenant_id: &str,
@@ -539,6 +545,46 @@ impl QuotaLedger for InMemoryQuotaLedger {
         if res.state == QuotaReservationState::Active {
             res.state = QuotaReservationState::Released;
         }
+        Ok(res.clone())
+    }
+
+    async fn renew_reservation(
+        &self,
+        reservation_id: &str,
+        ttl_ms: i64,
+    ) -> GovernanceResult<QuotaReservationDto> {
+        let ttl = if ttl_ms <= 0 {
+            DEFAULT_RESERVATION_TTL_MS
+        } else {
+            ttl_ms
+        };
+        let now = now_ms();
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| GovernanceError::Storage("quota lock poisoned".into()))?;
+        let res = guard
+            .reservations
+            .get_mut(reservation_id)
+            .ok_or_else(|| GovernanceError::NotFound(format!("reservation '{reservation_id}'")))?;
+        if res.state != QuotaReservationState::Active {
+            let label = match res.state {
+                QuotaReservationState::Active => "active",
+                QuotaReservationState::Committed => "committed",
+                QuotaReservationState::Released => "released",
+                QuotaReservationState::Expired => "expired",
+            };
+            return Err(GovernanceError::Conflict(format!(
+                "reservation '{reservation_id}' is '{label}' and cannot be renewed"
+            )));
+        }
+        if res.lease_expires_at_ms <= now {
+            res.state = QuotaReservationState::Expired;
+            return Err(GovernanceError::Conflict(format!(
+                "reservation '{reservation_id}' expired and cannot be renewed"
+            )));
+        }
+        res.lease_expires_at_ms = now.saturating_add(ttl);
         Ok(res.clone())
     }
 

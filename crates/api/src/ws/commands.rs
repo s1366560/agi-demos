@@ -56,6 +56,27 @@ impl WsConnCtx {
                 "permission denied (agistack.agent-runtime:write)",
             );
         }
+        if self.state.require_auth
+            && self.principal.auth_method != "none"
+            && !self.principal.is_platform_superadmin()
+        {
+            if let Some(ref guard) = self.state.governance_guard {
+                if let Err(denial) = guard.ensure_tenant_active(&self.principal.tenant_id).await {
+                    let (domain, code, msg) = match denial {
+                        crate::governance::GovernanceDenial::TenantSuspended(m) => {
+                            (FailureDomain::Permission, "TENANT_SUSPENDED", m)
+                        }
+                        crate::governance::GovernanceDenial::QuotaExceeded(m) => {
+                            (FailureDomain::Permission, "QUOTA_EXCEEDED", m)
+                        }
+                        crate::governance::GovernanceDenial::Unavailable(m) => {
+                            (FailureDomain::Coordination, "GOVERNANCE_UNAVAILABLE", m)
+                        }
+                    };
+                    return reject(domain, code, &msg);
+                }
+            }
+        }
         let events = self.state.kernel.events().clone();
         let Ok(binding) = events.bind_execution(self.state.kernel.scope(), &self.principal) else {
             return reject(
@@ -121,6 +142,21 @@ impl WsConnCtx {
                         FailureDomain::Model,
                         "MODEL_UNAVAILABLE",
                         "No model provider available",
+                    ),
+                    RuntimeError::Other(m) if m.contains("QUOTA_EXCEEDED") => (
+                        FailureDomain::Permission,
+                        "QUOTA_EXCEEDED",
+                        "Tenant concurrent turn quota exceeded",
+                    ),
+                    RuntimeError::Other(m) if m.contains("TENANT_SUSPENDED") => (
+                        FailureDomain::Permission,
+                        "TENANT_SUSPENDED",
+                        "Tenant is suspended or unavailable",
+                    ),
+                    RuntimeError::Other(m) if m.contains("GOVERNANCE_UNAVAILABLE") => (
+                        FailureDomain::Coordination,
+                        "GOVERNANCE_UNAVAILABLE",
+                        "Governance service temporarily unavailable",
                     ),
                     RuntimeError::PermissionDenied { .. } => (
                         FailureDomain::Permission,

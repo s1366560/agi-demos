@@ -10,6 +10,7 @@ pub mod contracts_host;
 pub mod contracts_plugins;
 pub mod contracts_profile;
 pub mod dynamic_router;
+pub mod governance;
 pub mod metrics;
 pub mod network_policy;
 pub mod notification_preferences;
@@ -25,6 +26,7 @@ pub mod state;
 pub mod ws;
 pub mod ws_ticket;
 
+pub use governance::{GovernanceDenial, TenantGovernanceGuard};
 pub use network_policy::HostNetworkPolicyManager;
 pub use routes::build_router;
 pub use state::{ApiState, HostWsRegistry, PluginWsHandler, ReadinessCheck, WsAuthOutcome};

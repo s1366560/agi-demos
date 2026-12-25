@@ -166,3 +166,82 @@ async fn monthly_token_usage_expires_outside_rolling_30_day_window() {
         .unwrap();
     assert!(matches!(ok, ReserveOutcome::Reserved(_)));
 }
+
+#[tokio::test]
+async fn renew_reservation_extends_active_lease_and_rejects_settled_expired_or_missing() {
+    let ledger = InMemoryQuotaLedger::new();
+    let ReserveOutcome::Reserved(res) = ledger
+        .reserve(ReserveQuotaInput {
+            tenant_id: "t-renew".into(),
+            dimension: QuotaDimension::ConcurrentTurns,
+            amount: 1,
+            resource_ref: "session/s1".into(),
+            idempotency_key: "renew-key-1".into(),
+            ttl_ms: 1_000,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected Reserved");
+    };
+
+    // Active reservation extends its lease cleanly.
+    let renewed = ledger
+        .renew_reservation(&res.reservation_id, 60_000)
+        .await
+        .unwrap();
+    assert_eq!(renewed.state, QuotaReservationState::Active);
+    assert!(renewed.lease_expires_at_ms > res.lease_expires_at_ms);
+
+    // Released reservation cannot be renewed.
+    ledger
+        .release_reservation(&res.reservation_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        ledger.renew_reservation(&res.reservation_id, 60_000).await,
+        Err(GovernanceError::Conflict(_))
+    ));
+
+    // Expired reservation transitions to Expired and cannot be renewed.
+    let ReserveOutcome::Reserved(short) = ledger
+        .reserve(ReserveQuotaInput {
+            tenant_id: "t-renew".into(),
+            dimension: QuotaDimension::ConcurrentTurns,
+            amount: 1,
+            resource_ref: "session/s2".into(),
+            idempotency_key: "renew-key-2".into(),
+            ttl_ms: 100,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected Reserved");
+    };
+    {
+        let mut guard = ledger.state.lock().unwrap();
+        guard
+            .reservations
+            .get_mut(&short.reservation_id)
+            .unwrap()
+            .lease_expires_at_ms = now_ms() - 1;
+    }
+    assert!(matches!(
+        ledger
+            .renew_reservation(&short.reservation_id, 60_000)
+            .await,
+        Err(GovernanceError::Conflict(_))
+    ));
+    let listed = ledger.list_reservations("t-renew", false).await.unwrap();
+    let expired = listed
+        .iter()
+        .find(|r| r.reservation_id == short.reservation_id)
+        .unwrap();
+    assert_eq!(expired.state, QuotaReservationState::Expired);
+
+    // Unknown reservation returns NotFound.
+    assert!(matches!(
+        ledger.renew_reservation("qres_nonexistent", 60_000).await,
+        Err(GovernanceError::NotFound(_))
+    ));
+}
