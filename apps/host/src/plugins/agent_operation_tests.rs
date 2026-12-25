@@ -754,3 +754,6 @@ mod supervision;
 
 #[path = "agent_tool_review_tests.rs"]
 mod multi_review;
+
+#[path = "agent_ask_user_tests.rs"]
+mod ask_user;

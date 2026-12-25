@@ -125,6 +125,16 @@ impl ApprovalProjectionNotifier for HarnessApprovalNotifier {
 }
 
 impl HarnessRuntime {
+    pub(crate) async fn broadcast_approval_resolved(&self, session_id: &str, tenant_id: &str) {
+        if let Ok(snap) = self.snapshot(session_id).await {
+            let _ = self.events_tx.send(HarnessEvent::Projection {
+                session_id: session_id.to_string(),
+                tenant_id: Some(normalize_tenant_id(tenant_id)),
+                snapshot: snap,
+            });
+        }
+    }
+
     pub async fn list_sessions(&self) -> CoreResult<Vec<String>> {
         self.persistence.list_session_ids().await
     }

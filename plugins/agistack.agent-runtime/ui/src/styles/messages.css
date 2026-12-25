@@ -1,4 +1,10 @@
+.composer-gate-wrap {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
 .hitl-banner {
+  box-sizing: border-box;
   padding: 16px 18px;
   border-radius: 16px;
   background: var(--bg-elevated-card);
@@ -7,6 +13,8 @@
   flex-direction: column;
   gap: 12px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   box-shadow: var(--shadow-composer);
   transition: opacity 120ms ease;
 }
@@ -21,6 +29,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .hitl-title-group {
@@ -28,6 +38,15 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hitl-call-id {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .hitl-status {
@@ -37,11 +56,17 @@
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--warning-text);
+  flex-shrink: 0;
 }
 
 .hitl-reason {
   font-size: 13.5px;
+  line-height: 1.5;
   color: var(--text-secondary);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .hitl-actions {
@@ -49,7 +74,87 @@
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
 }
+
+.hitl-question-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hitl-question-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hitl-option-btn {
+  box-sizing: border-box;
+  height: auto;
+  min-height: 32px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  text-align: start;
+  justify-content: flex-start;
+  line-height: 1.4;
+}
+
+.hitl-question-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hitl-question-input {
+  box-sizing: border-box;
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hitl-submit-btn {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.hitl-option-btn:focus-visible,
+.hitl-submit-btn:focus-visible,
+.hitl-question-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.hitl-feedback {
+  font-size: 12.5px;
+  line-height: 1.45;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.hitl-feedback.error {
+  color: var(--danger-text, var(--warning-text));
+}
+
+.hitl-feedback.status {
+  color: var(--text-secondary);
+}
+
 
 .message-list {
   display: flex;

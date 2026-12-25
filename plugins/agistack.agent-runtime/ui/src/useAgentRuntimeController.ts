@@ -15,6 +15,8 @@ import type { UpdateSessionMetaRequest } from '@agistack/plugin-contracts/genera
 import { useI18n, type HostRuntimeBridgeApi, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
 import { useReviewNotifications, type ReviewState } from './useReviewNotifications';
+import type { ResolveApprovalOutcome } from './ApprovalCard';
+import { resolveApprovalOperation } from './approvalResolution';
 
 type RestoreIssue = 'catalog' | 'history' | 'creation';
 
@@ -43,7 +45,7 @@ export interface AgentRuntimeActions {
     callId: string,
     decision: string,
     text?: string,
-  ) => Promise<void>;
+  ) => Promise<ResolveApprovalOutcome | void>;
 }
 
 interface PendingTargetedRefresh {
@@ -85,6 +87,7 @@ export function useAgentRuntimeController(
   const prevTurnEndKeyRef = useRef<string>('');
   const pendingRefreshRef = useRef<PendingTargetedRefresh | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightApprovalsRef = useRef<Set<string>>(new Set());
 
   const {
     wsConnected,
@@ -663,41 +666,23 @@ export function useAgentRuntimeController(
   }, [activeSessionId, client, openCreatedSession]);
 
   const handleResolveApproval = useCallback(
-    async (callId: string, decision: string, text?: string): Promise<void> => {
-      if (!activeSessionId) return;
-      const sid = activeSessionId;
-      const state = useSessionStore.getState();
-      if (state.resolvingApprovalsBySession[sid]?.[callId]) {
-        return;
-      }
-      const approval = state.approvalsBySession[sid]?.find((a) => a.call_id === callId);
-      const turn = state.snapshotsBySession[sid]?.current_turn;
-      if (!approval || turn === undefined) { await refreshApprovals(sid); return; }
-      const storage = owner(sid);
-      const id = crypto.randomUUID();
-      const epoch = getSessionStoreResetEpoch();
-      const toolName = approval.tool_name;
-      markApprovalResolving(sid, callId, toolName, decision, text);
-      try {
-        if (!await storage.remember({id,kind:'approval',turn})) {
-          clearApprovalResolving(sid,callId);
-          return;
-        }
-        if (useSessionStore.getState().resolvingApprovalsBySession[sid]?.[callId] === undefined) return;
-        await client.resolveApproval(sid, callId, {
-          decision, text: text ?? null, operation_id:id, expected_turn:turn, expected_approval_ms:approval.created_at_ms,
-        });
-        await storage.forget(id);
-      } catch {
-        if (epoch !== getSessionStoreResetEpoch()) return;
-        clearApprovalResolving(sid, callId);
-        hostRuntime.notify(zh ? '审批结果尚未确认，请核对回执。' : 'Approval outcome unknown. Check the receipt.');
-      } finally {
-        if (epoch === getSessionStoreResetEpoch()) {
-          await refreshApprovals(sid);
-          void refreshSummaries();
-        }
-      }
+    async (callId: string, decision: string, text?: string): Promise<ResolveApprovalOutcome> => {
+      if (!activeSessionId) return { ok: false, code: 'NO_SESSION' };
+      return resolveApprovalOperation({
+        sid: activeSessionId,
+        callId,
+        decision,
+        text,
+        zh,
+        inFlight: inFlightApprovalsRef.current,
+        storage: owner(activeSessionId),
+        client,
+        hostRuntime,
+        markApprovalResolving,
+        clearApprovalResolving,
+        refreshApprovals,
+        refreshSummaries,
+      });
     },
     [
       activeSessionId,
