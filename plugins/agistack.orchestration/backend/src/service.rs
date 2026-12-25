@@ -634,13 +634,13 @@ impl ToolHost for OrchestrationTools {
 
     async fn call(&self, tool: &str, input_json: &str) -> CoreResult<String> {
         let v: Value = serde_json::from_str(input_json)
-            .map_err(|e| CoreError::Tool(format!("invalid JSON: {e}")))?;
+            .map_err(|e| CoreError::ToolRejected(format!("invalid JSON: {e}")))?;
         match tool {
             "goal_set" => {
                 let title = v
                     .get("title")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| CoreError::Tool("missing title".into()))?
+                    .ok_or_else(|| CoreError::ToolRejected("missing title".into()))?
                     .to_string();
                 let acceptance_criteria = v
                     .get("acceptance_criteria")
@@ -680,11 +680,11 @@ impl ToolHost for OrchestrationTools {
                 let id = v
                     .get("schedule_id")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| CoreError::Tool("missing schedule_id".into()))?;
+                    .ok_or_else(|| CoreError::ToolRejected("missing schedule_id".into()))?;
                 let ok = self.schedules.cancel_schedule(&self.session_id, id).await?;
                 Ok(json!({ "cancelled": ok }).to_string())
             }
-            _ => Err(CoreError::Tool(format!(
+            _ => Err(CoreError::ToolRejected(format!(
                 "unknown orchestration tool: {tool}"
             ))),
         }

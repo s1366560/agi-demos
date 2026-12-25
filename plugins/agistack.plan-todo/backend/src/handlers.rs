@@ -94,9 +94,7 @@ impl PlanTodoPlugin {
                                 .and_then(Value::as_str)
                                 .filter(|s| !s.is_empty())
                                 .ok_or_else(|| {
-                                    RuntimeError::Other(
-                                        "invalid submit_plan args: missing title".into(),
-                                    )
+                                    env.reject_tool("invalid submit_plan args: missing title")
                                 })?
                                 .to_string();
                             let content_markdown = args
@@ -104,8 +102,8 @@ impl PlanTodoPlugin {
                                 .and_then(Value::as_str)
                                 .filter(|s| !s.is_empty())
                                 .ok_or_else(|| {
-                                    RuntimeError::Other(
-                                        "invalid submit_plan args: missing content_markdown".into(),
+                                    env.reject_tool(
+                                        "invalid submit_plan args: missing content_markdown",
                                     )
                                 })?
                                 .to_string();
@@ -132,7 +130,7 @@ impl PlanTodoPlugin {
                                 args.get("items").cloned().unwrap_or(Value::Null),
                             )
                             .map_err(|e| {
-                                RuntimeError::Other(format!("invalid todo_write args: {e}"))
+                                env.reject_tool(format!("invalid todo_write args: {e}"))
                             })?;
                             let written = todos_c
                                 .write_items(sid, &caller_tenant, &items)
@@ -161,9 +159,12 @@ impl PlanTodoPlugin {
                             let raw = serde_json::to_string(&args)
                                 .map_err(|e| RuntimeError::Other(e.to_string()))?;
                             let th = PlanTodoTools::new(sid, plans_c, todos_c);
-                            th.call(&name, &raw)
-                                .await
-                                .map_err(|e| RuntimeError::Other(e.to_string()))?
+                            th.call(&name, &raw).await.map_err(|e| match e {
+                                agistack_core::ports::CoreError::ToolRejected(msg) => {
+                                    env.reject_tool(msg)
+                                }
+                                other => RuntimeError::Other(other.to_string()),
+                            })?
                         };
                         Ok(json!({ "output": out }))
                     })
