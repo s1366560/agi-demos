@@ -8,6 +8,7 @@ interface Decision {
   text: string;
   outcome?: BotOutcome;
   working?: boolean;
+  pendingAction?: string;
   acceptedAction?: string;
 }
 type Drafts = Map<string, Decision>;
@@ -50,7 +51,7 @@ export function useDecision(task: BotTask, control: BotClient['control']) {
   async function submit(action: string, review?: string) {
     if (locks.current.has(id)) return;
     locks.current.add(id);
-    patch({working:true, acceptedAction:undefined});
+    patch({working:true, pendingAction:action, acceptedAction:undefined});
     let accepted = false;
     try {
       accepted = await control({
@@ -62,11 +63,15 @@ export function useDecision(task: BotTask, control: BotClient['control']) {
         review_id: action === 'retry_review' ? review : undefined,
         related_task_id: action === 'select_target' ? review : undefined,
       });
-      if (accepted) patch({working:true, acceptedAction:action});
+      if (accepted && locks.current.has(id)) {
+        patch({working:true, pendingAction:undefined, acceptedAction:action});
+      }
     } finally {
       // Acknowledgement may precede the refreshed snapshot. Never submit the
       // same visible decision again while waiting for its successor revision.
-      if (!accepted && locks.current.delete(id)) patch({working:false, acceptedAction:undefined});
+      if (!accepted && locks.current.delete(id)) {
+        patch({working:false, pendingAction:undefined, acceptedAction:undefined});
+      }
     }
   }
   return { ...value, patch, submit };

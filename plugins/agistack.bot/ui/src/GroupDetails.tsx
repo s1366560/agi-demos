@@ -54,7 +54,7 @@ export function GroupDetails({
   const [goalTitle, setGoalTitle] = useState('');
   const [goalObjective, setGoalObjective] = useState('');
   const [saving, setSaving] = useState(false);
-  const [stopping, setStopping] = useState(false);
+  const [stoppingTarget, setStoppingTarget] = useState<'all' | string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -85,8 +85,8 @@ export function GroupDetails({
         byMember.set(member.id, { state: 'idle', progress: '', active: false, cancelling: false, canStop: false });
         continue;
       }
-      const cancelling = memberTasks.every((t) => t.state === 'cancelling');
       const canStop = memberTasks.some((t) => t.state !== 'cancelling' && t.state !== 'unknown');
+      const cancelling = !canStop && memberTasks.some((t) => t.state === 'cancelling');
       const waiting = memberTasks.some((t) => ['waiting_approval', 'waiting_input', 'unknown'].includes(t.state));
       const progress = memberTasks.find((t) => t.progress?.trim())?.progress?.trim() ?? '';
       byMember.set(member.id, {
@@ -105,7 +105,7 @@ export function GroupDetails({
     [tasks],
   );
   const allCancelling = useMemo(
-    () => !anyStoppable && tasks.some((t) => !t.control && t.state === 'cancelling'),
+    () => !anyStoppable && tasks.some((t) => !t.control && isActive(t) && t.state === 'cancelling'),
     [anyStoppable, tasks],
   );
 
@@ -157,15 +157,15 @@ export function GroupDetails({
   }
 
   async function handleStop(memberId?: string) {
-    if (stopping) return;
-    setStopping(true);
+    if (stoppingTarget !== null) return;
+    setStoppingTarget(memberId ?? 'all');
     try {
       if (memberId) await client.stopRoom(room.id, memberId);
       else await client.stopRoom(room.id);
     } catch (err) {
       client.setError(errorText(err, client.getLocale()));
     } finally {
-      if (mountedRef.current) setStopping(false);
+      if (mountedRef.current) setStoppingTarget(null);
     }
   }
 
@@ -371,11 +371,11 @@ export function GroupDetails({
             type="button"
             className="btn ghost sm"
             aria-label={bt('bot.details.stopAll')}
-            disabled={!anyStoppable || stopping}
+            disabled={!anyStoppable || stoppingTarget !== null}
             onClick={() => void handleStop()}
           >
             <Square size={11} aria-hidden="true" />
-            <span>{stopping || allCancelling ? bt('bot.activity.stopping') : bt('bot.details.stopAll')}</span>
+            <span>{stoppingTarget === 'all' || allCancelling ? bt('bot.activity.stopping') : bt('bot.details.stopAll')}</span>
           </button>
         </div>
 
@@ -429,11 +429,15 @@ export function GroupDetails({
                     type="button"
                     className="btn ghost sm"
                     aria-label={bt('bot.details.stopMember', { name: member.name })}
-                    disabled={stopping || !info.canStop}
+                    disabled={stoppingTarget !== null || !info.canStop}
                     onClick={() => void handleStop(member.id)}
                   >
                     <Square size={10} aria-hidden="true" />
-                    <span>{stopping || info.cancelling ? bt('bot.activity.stopping') : bt('bot.details.stop')}</span>
+                    <span>
+                      {stoppingTarget === 'all' || stoppingTarget === member.id || info.cancelling
+                        ? bt('bot.activity.stopping')
+                        : bt('bot.details.stop')}
+                    </span>
                   </button>
                 )}
               </li>

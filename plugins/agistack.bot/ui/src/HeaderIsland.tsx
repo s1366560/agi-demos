@@ -66,6 +66,7 @@ export function HeaderIsland({
   const [approvalIdx, setApprovalIdx] = useState(0);
   const [showMemoryNotice, setShowMemoryNotice] = useState(false);
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const stoppingRef = useRef(new Set<string>());
   const mountedRef = useRef(true);
   const conversationKey = room ? 'room:' + room.id : bot ? 'bot:' + bot.id : '';
 
@@ -82,7 +83,8 @@ export function HeaderIsland({
   }, [conversationKey]);
 
   async function handleStopTask(item: BotTask) {
-    if (item.state === 'cancelling' || stoppingIds.has(item.task_id)) return;
+    if (item.state === 'cancelling' || stoppingRef.current.has(item.task_id)) return;
+    stoppingRef.current.add(item.task_id);
     setStoppingIds((prev) => new Set(prev).add(item.task_id));
     try {
       await client.control({
@@ -93,6 +95,7 @@ export function HeaderIsland({
     } catch (err) {
       client.setError(errorText(err, client.getLocale()));
     } finally {
+      stoppingRef.current.delete(item.task_id);
       if (mountedRef.current) {
         setStoppingIds((prev) => {
           if (!prev.has(item.task_id)) return prev;

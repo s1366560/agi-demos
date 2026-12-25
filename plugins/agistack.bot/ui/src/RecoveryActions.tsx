@@ -103,18 +103,19 @@ export function RecoveryActions({
   const [confirmation, setConfirmation] = useState<PendingConfirmation | null>(null);
   const isCancelReceipt =
     acceptedAction === 'cancel' || (acceptedAction === 'select_target' && task.pending_control === 'cancel');
-  const receiptStatus = isCancelReceipt
-    ? bt('bot.activity.stopping')
-    : acceptedAction
-      ? bt('bot.deepView.resumed')
-      : working
-        ? bt('bot.action.checkingReceipt')
-        : undefined;
+  const isResumedReceipt =
+    acceptedAction === 'resume_budget' ||
+    acceptedAction === 'recheck_policy' ||
+    acceptedAction === 'select_workspace';
   const receiptBadge = isCancelReceipt
     ? bt('bot.activity.stopping')
-    : acceptedAction
+    : isResumedReceipt
       ? bt('bot.deepView.resumed')
-      : undefined;
+      : acceptedAction
+        ? bt('bot.deepView.handled')
+        : undefined;
+  const receiptBadgeNode = receiptBadge ? <span role="status">{receiptBadge}</span> : undefined;
+  const checkingReceipt = working && !receiptBadge;
   const checkpoint = task.budget_block;
   const bot = bots.find((item) => item.id === task.bot_id && !item.archived);
   const blocked =
@@ -157,7 +158,7 @@ export function RecoveryActions({
       <DeepView
         title={title}
         dotTone="warn"
-        badge={receiptBadge}
+        badge={receiptBadgeNode}
         actions={
           <DeepViewActions>
             {task.blocked_tool ? (
@@ -225,7 +226,7 @@ export function RecoveryActions({
             )}
           </>
         )}
-        {receiptStatus && <small role="status">{receiptStatus}</small>}
+        {checkingReceipt && <small role="status">{bt('bot.action.checkingReceipt')}</small>}
       </DeepView>
     );
   }
@@ -353,7 +354,7 @@ export function RecoveryActions({
       <DeepView
         title={cardTitle}
         dotTone={dotTone}
-        badge={receiptBadge}
+        badge={receiptBadgeNode}
         actions={hasFooterActions ? cardActions : undefined}
       >
         {select && (
@@ -388,7 +389,7 @@ export function RecoveryActions({
             )}
           </div>
         ))}
-        {receiptStatus && <small role="status">{receiptStatus}</small>}
+        {checkingReceipt && <small role="status">{bt('bot.action.checkingReceipt')}</small>}
       </DeepView>
       <ConfirmDialog
         open={confirmation !== null}

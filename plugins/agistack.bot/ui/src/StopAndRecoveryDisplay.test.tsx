@@ -1,14 +1,16 @@
 import '@testing-library/jest-dom/vitest';
-import { UiSurfaceProvider } from '@agistack/plugin-ui-sdk';
+import { UiSurfaceProvider, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { ActionSessions } from './ActionSessions';
 import { draftBot, type BotClient } from './client';
 import { Conversation } from './Conversation';
 import { message, task } from './fixtures';
 import { GroupDetails } from './GroupDetails';
 import { HeaderIsland } from './HeaderIsland';
+import { Inspector } from './Inspector';
 import { RecoveryActions } from './RecoveryActions';
 import { ThreadRow } from './ThreadRows';
 
@@ -495,5 +497,298 @@ describe('LT-03 ordinary Bot UI stop, cancelled, and recovery receipt display', 
     fireEvent.click(cancelBtn);
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Stopping…'));
     expect(cancelBtn).toBeDisabled();
+  });
+
+  it('matches LiveActivityRow actor name and avatar to the selected non-cancelling primary task', async () => {
+    const cancellingChief = task({
+      task_id: 'room-cancel-1',
+      root_task_id: 'room-cancel-1',
+      conversation_id: 'room:eng',
+      bot_id: 'chief',
+      target: 'bot:chief',
+      state: 'cancelling',
+      revision: 4,
+    });
+    const runningCoder = task({
+      task_id: 'room-run-2',
+      root_task_id: 'room-run-2',
+      conversation_id: 'room:eng',
+      bot_id: 'coder',
+      target: 'bot:coder',
+      state: 'running',
+      activity: 'tool',
+      blocked_tool: 'read',
+      revision: 5,
+    });
+    const stopRoom = vi.fn(async () => ({ ok: true, stopped: 1 }));
+    const control = vi.fn(async () => true);
+    const client = makeClient({ stopRoom, control });
+    const snap: BotSnapshot = {
+      revision: 4,
+      bots: [chief, coder],
+      rooms: [activeRoom],
+      tasks: [cancellingChief, runningCoder],
+      messages: [],
+    };
+
+    const { unmount } = render(
+      <Conversation
+        data={snap}
+        conversation="room:eng"
+        bot={chief}
+        room={activeRoom}
+        tasks={snap.tasks}
+        messages={snap.messages}
+        authorized={[chief, coder]}
+        mentions={[]}
+        client={client}
+        input={createRef<HTMLTextAreaElement>()}
+        outbox={makeOutbox()}
+        foreground
+        exchange={vi.fn()}
+        select={vi.fn()}
+        settings={vi.fn()}
+        bookmarks={new Map()}
+        workspace={vi.fn()}
+        clearOnce={vi.fn()}
+        library={vi.fn()}
+        inspect={vi.fn()}
+        reply={vi.fn()}
+        edit={vi.fn()}
+        connections={vi.fn()}
+      />,
+    );
+
+    const log = within(screen.getByRole('log'));
+    const activity = within(log.getByRole('status'));
+    expect(activity.getByText('Coder')).toBeVisible();
+    expect(activity.getByText('Running read…')).toBeVisible();
+    expect(activity.queryByText('Chief')).toBeNull();
+    const stopBtn = activity.getByRole('button', { name: 'Stop' });
+    expect(stopBtn).toBeEnabled();
+    expect(stopBtn).toHaveTextContent('Stop');
+    fireEvent.click(stopBtn);
+    await waitFor(() => expect(stopBtn).toBeEnabled());
+    expect(stopRoom).toHaveBeenCalledTimes(1);
+    expect(stopRoom).toHaveBeenCalledWith('eng');
+    unmount();
+
+    const dmCancelling = task({
+      task_id: 'dm-cancel-1',
+      root_task_id: 'dm-cancel-1',
+      conversation_id: 'bot:chief',
+      bot_id: 'chief',
+      target: 'bot:chief',
+      state: 'cancelling',
+      revision: 4,
+    });
+    const dmRunning = task({
+      task_id: 'dm-run-2',
+      root_task_id: 'dm-run-2',
+      conversation_id: 'bot:chief',
+      bot_id: 'coder',
+      target: 'bot:coder',
+      state: 'running',
+      activity: 'tool',
+      progress: 'grep',
+      revision: 5,
+    });
+    const dmSnap: BotSnapshot = {
+      revision: 5,
+      bots: [chief, coder],
+      rooms: [],
+      tasks: [dmCancelling, dmRunning],
+      messages: [],
+    };
+
+    render(
+      <Conversation
+        data={dmSnap}
+        conversation="bot:chief"
+        bot={chief}
+        tasks={dmSnap.tasks}
+        messages={dmSnap.messages}
+        authorized={[coder]}
+        mentions={[]}
+        client={client}
+        input={createRef<HTMLTextAreaElement>()}
+        outbox={makeOutbox()}
+        foreground
+        exchange={vi.fn()}
+        select={vi.fn()}
+        settings={vi.fn()}
+        bookmarks={new Map()}
+        workspace={vi.fn()}
+        clearOnce={vi.fn()}
+        library={vi.fn()}
+        inspect={vi.fn()}
+        reply={vi.fn()}
+        edit={vi.fn()}
+        connections={vi.fn()}
+      />,
+    );
+
+    const dmActivity = within(within(screen.getByRole('log')).getByRole('status'));
+    expect(dmActivity.getByText('Coder')).toBeVisible();
+    expect(dmActivity.getByText('Running grep…')).toBeVisible();
+    const dmStopBtn = dmActivity.getByRole('button', { name: 'Stop' });
+    expect(dmStopBtn).toBeEnabled();
+    fireEvent.click(dmStopBtn);
+    await waitFor(() => expect(dmStopBtn).toBeEnabled());
+    expect(control).toHaveBeenCalledWith({
+      action: 'cancel',
+      task_id: 'dm-run-2',
+      expected_revision: 5,
+    });
+    expect(control).not.toHaveBeenCalledWith(expect.objectContaining({ task_id: 'dm-cancel-1' }));
+  });
+
+  it('distinguishes status selection receipts (Handled) from task resumption and cancel target confirmation', async () => {
+    const statusTarget = task({
+      task_id: 'target-1',
+      root_task_id: 'target-1',
+      conversation_id: 'bot:chief',
+      bot_id: 'chief',
+      target: 'bot:chief',
+      state: 'waiting_input',
+      objective: 'Inspect build log',
+      revision: 3,
+    });
+    const statusRoute = task({
+      task_id: 'route-status',
+      root_task_id: 'route-status',
+      conversation_id: 'bot:chief',
+      bot_id: 'chief',
+      target: 'bot:chief',
+      state: 'waiting_input',
+      pending_control: 'status',
+      related_candidates: ['target-1'],
+      revision: 2,
+    });
+    const statusControl = vi.fn(async () => true);
+
+    const { unmount } = render(
+      <RecoveryActions
+        task={statusRoute}
+        tasks={[statusRoute, statusTarget]}
+        control={statusControl}
+        bots={[chief]}
+        settings={vi.fn()}
+        reply={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Inspect build log/i }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Handled'));
+    expect(screen.queryByText('Resumed')).toBeNull();
+    expect(statusControl).toHaveBeenCalledTimes(1);
+    expect(statusControl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'select_target',
+        task_id: 'route-status',
+        expected_revision: 2,
+        related_task_id: 'target-1',
+      }),
+    );
+    unmount();
+
+    const cancelTarget = task({
+      task_id: 'target-2',
+      root_task_id: 'target-2',
+      conversation_id: 'bot:chief',
+      bot_id: 'chief',
+      target: 'bot:chief',
+      state: 'running',
+      objective: 'Deploy staging',
+      revision: 7,
+    });
+    const cancelRoute = task({
+      task_id: 'route-cancel',
+      root_task_id: 'route-cancel',
+      conversation_id: 'bot:chief',
+      bot_id: 'chief',
+      target: 'bot:chief',
+      state: 'waiting_input',
+      pending_control: 'cancel',
+      related_candidates: ['target-2'],
+      revision: 4,
+    });
+    const cancelControl = vi.fn(async () => true);
+
+    render(
+      <RecoveryActions
+        task={cancelRoute}
+        tasks={[cancelRoute, cancelTarget]}
+        control={cancelControl}
+        bots={[chief]}
+        settings={vi.fn()}
+        reply={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Deploy staging/i }));
+    expect(cancelControl).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Send cancellation' }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Stopping…'));
+    expect(screen.queryByText('Resumed')).toBeNull();
+    expect(cancelControl).toHaveBeenCalledTimes(1);
+    expect(cancelControl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'select_target',
+        task_id: 'route-cancel',
+        expected_revision: 4,
+        related_task_id: 'target-2',
+      }),
+    );
+  });
+
+  it('keeps Cancel task label unchanged while resuming the same task inside shared ActionSessions', async () => {
+    const budgetTask = task({
+      task_id: 'shared-budget',
+      root_task_id: 'shared-budget',
+      conversation_id: 'bot:chief',
+      bot_id: 'chief',
+      target: 'bot:chief',
+      state: 'waiting_input',
+      revision: 3,
+      budget_block: { reason: 'token_limit', limit: 16000, input_estimate: 12000, reserve: 1000, used: 16000 },
+    });
+    const control = vi.fn(async () => true);
+    const client = makeClient({ control });
+    const snap: BotSnapshot = { revision: 4, bots: [chief], rooms: [], tasks: [budgetTask], messages: [] };
+
+    render(
+      <ActionSessions tasks={snap.tasks}>
+        <Inspector
+          sdk={{} as PluginUiSdk}
+          conversation="bot:chief"
+          client={client}
+          exchange={vi.fn()}
+          settings={vi.fn()}
+          groups={[]}
+          jumpToMessage={vi.fn()}
+          data={snap}
+          bot={chief}
+          members={[chief]}
+          tasks={snap.tasks}
+          messages={[]}
+          control={control}
+          mode="tasks"
+          change={vi.fn()}
+          edit={vi.fn()}
+          close={vi.fn()}
+          detail="shared-budget"
+          setDetail={vi.fn()}
+          reply={vi.fn()}
+        />
+      </ActionSessions>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume from checkpoint' }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Resumed'));
+    expect(screen.getAllByText('Resumed')).toHaveLength(1);
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel task' });
+    expect(cancelBtn).toBeDisabled();
+    expect(cancelBtn).toHaveTextContent('Cancel task');
   });
 });
