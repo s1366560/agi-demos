@@ -551,3 +551,16 @@ export function validateOpenInAppPath(
 
   return realTarget;
 }
+
+/**
+ * desktop:open-in-app only supports opening validated workspace files with the
+ * OS default application via shell.openPath. Explicit external editor/app
+ * selection is not supported and must fail closed instead of silently falling
+ * back to the OS default app.
+ */
+export function isSupportedOpenInAppTarget(rawAppName: unknown): boolean {
+  if (rawAppName === undefined || rawAppName === null) {
+    return true;
+  }
+  return typeof rawAppName === 'string' && rawAppName.trim() === '';
+}

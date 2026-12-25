@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const guards = require('../dist/securityGuards.js');
@@ -440,4 +441,54 @@ test('active workspace roots include authorized siblings and drop revoked folder
   fs.symlinkSync(inactive, second, process.platform === 'win32' ? 'junction' : 'dir');
   assert.equal(guards.validateOpenInAppPath(notes, active), null);
   assert.equal(guards.validateOpenInAppPath(notes, guards.activeWorkspaceRoots(snapshot, null)), null);
+});
+
+test('isSupportedOpenInAppTarget allows default-app requests only and fails closed on explicit editor selection', () => {
+  assert.equal(typeof guards.isSupportedOpenInAppTarget, 'function');
+
+  // Default OS application requests (no specific external editor requested)
+  for (const allowed of [undefined, null, '', '   ', '\t\n']) {
+    assert.equal(
+      guards.isSupportedOpenInAppTarget(allowed),
+      true,
+      `default-app target ${JSON.stringify(allowed)} must be allowed`,
+    );
+  }
+
+  // Explicit editor/app selection is unsupported and must fail closed instead of silently falling back
+  for (const unsupported of [
+    'Visual Studio Code',
+    'code',
+    'Cursor',
+    'Zed',
+    '  vim  ',
+    'open -a TextEdit',
+    123,
+    true,
+    {},
+    ['code'],
+  ]) {
+    assert.equal(
+      guards.isSupportedOpenInAppTarget(unsupported),
+      false,
+      `unsupported explicit app target ${JSON.stringify(unsupported)} must be rejected`,
+    );
+  }
+});
+
+test('desktop:open-in-app handler enforces isSupportedOpenInAppTarget and preserves default-app-only shell.openPath semantics', () => {
+  const mainPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../electron/main.ts');
+  const mainSource = fs.readFileSync(mainPath, 'utf8');
+  const startIdx = mainSource.indexOf("'desktop:open-in-app'");
+  assert.ok(startIdx > 0, 'main.ts must register desktop:open-in-app handler');
+  const nextHandlerIdx = mainSource.indexOf('ipcMain.handle(', startIdx);
+  const handlerSlice =
+    nextHandlerIdx > startIdx ? mainSource.slice(startIdx, nextHandlerIdx) : mainSource.slice(startIdx);
+
+  assert.match(handlerSlice, /\bassertTrustedSender\s*\(/);
+  assert.match(handlerSlice, /\bisSupportedOpenInAppTarget\s*\(/);
+  assert.match(handlerSlice, /\bvalidateOpenInAppPath\s*\(/);
+  assert.match(handlerSlice, /\bshell\.openPath\s*\(/);
+  assert.doesNotMatch(handlerSlice, /_appName/, 'desktop:open-in-app must not silently ignore _appName');
+  assert.doesNotMatch(handlerSlice, /\b(spawn|execFile|exec|spawnSync)\s*\(/, 'desktop:open-in-app must not spawn external editors');
 });

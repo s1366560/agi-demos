@@ -34,6 +34,7 @@ import {
   assertTrustedIpcSender,
   buildTrustedOrigins,
   isSafeExternalUrl,
+  isSupportedOpenInAppTarget,
   isTrustedNavigationUrl,
   type MainWindowLike,
   parseAllowedWorkspaceRoots,
@@ -607,8 +608,11 @@ ipcMain.handle('desktop:reveal-path', async (event, rawPath: unknown): Promise<b
 
 ipcMain.handle(
   'desktop:open-in-app',
-  async (event, rawPath: unknown, _appName: unknown): Promise<boolean> => {
+  async (event, rawPath: unknown, rawAppName: unknown): Promise<boolean> => {
     assertTrustedSender(event);
+    if (!isSupportedOpenInAppTarget(rawAppName)) {
+      return false;
+    }
     const allowedWorkspaceRoots = await readActiveWorkspaceRoots();
     assertTrustedSender(event);
     const safePath = validateOpenInAppPath(rawPath, allowedWorkspaceRoots);
