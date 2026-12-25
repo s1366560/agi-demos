@@ -13,7 +13,6 @@
 //!   between parent and child. On wake, the parent MUST acquire a brand-new authorized
 //!   reservation (fresh idempotency segment) rather than reusing any settled historical receipt.
 
-use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -138,6 +137,38 @@ enum LeaseSlotState {
     Released,
 }
 
+struct TurnQuotaState {
+    slot: LeaseSlotState,
+    active_work: usize,
+    waiting_calls: usize,
+}
+
+impl TurnQuotaState {
+    fn new(slot: LeaseSlotState) -> Self {
+        Self {
+            slot,
+            active_work: 0,
+            waiting_calls: 0,
+        }
+    }
+
+    fn suspend_active_slot(&mut self) -> Option<String> {
+        let prev = std::mem::replace(&mut self.slot, LeaseSlotState::Released);
+        match prev {
+            LeaseSlotState::Active(active) => {
+                let next_segment = active.segment.saturating_add(1);
+                let id = active.stop_and_take_id();
+                self.slot = LeaseSlotState::Suspended { next_segment };
+                Some(id)
+            }
+            other => {
+                self.slot = other;
+                None
+            }
+        }
+    }
+}
+
 /// Shared execution-scoped handle for a single turn's `concurrent_turns` lease.
 pub(crate) struct TurnQuotaHandle {
     port: Arc<dyn TurnQuotaPort>,
@@ -149,7 +180,7 @@ pub(crate) struct TurnQuotaHandle {
     execution_key: String,
     cancel: LoopCancellation,
     transition_lock: AsyncMutex<()>,
-    state: StdMutex<LeaseSlotState>,
+    state: StdMutex<TurnQuotaState>,
 }
 
 /// RAII owner releasing the turn's active quota reservation on completion or unexpected drop.
@@ -159,6 +190,7 @@ pub(crate) struct TurnQuotaGuard {
 
 tokio::task_local! {
     static CURRENT_TURN_QUOTA: Arc<TurnQuotaHandle>;
+    static CURRENT_WORK_SLOT: Arc<AtomicBool>;
 }
 
 impl TurnQuotaHandle {
@@ -333,47 +365,19 @@ impl TurnQuotaHandle {
             execution_key,
             cancel: cancel.clone(),
             transition_lock: AsyncMutex::new(()),
-            state: StdMutex::new(LeaseSlotState::Released),
+            state: StdMutex::new(TurnQuotaState::new(LeaseSlotState::Released)),
         });
         let lease = handle.reserve_segment(0, wait_if_full, &cancel).await?;
         let active = handle.spawn_active(lease, 0, effective_ttl);
         {
             let mut guard = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-            *guard = LeaseSlotState::Active(active);
+            guard.slot = LeaseSlotState::Active(active);
         }
         Ok(TurnQuotaGuard { handle })
     }
 
-    /// Release the currently held active reservation before blocking on a child subagent.
-    pub(crate) async fn suspend_for_wait(&self) -> bool {
-        let _tx = self.transition_lock.lock().await;
-        let released_id = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = std::mem::replace(&mut *guard, LeaseSlotState::Released);
-            match prev {
-                LeaseSlotState::Active(active) => {
-                    let next_segment = active.segment.saturating_add(1);
-                    let id = active.stop_and_take_id();
-                    *guard = LeaseSlotState::Suspended { next_segment };
-                    Some(id)
-                }
-                other => {
-                    *guard = other;
-                    None
-                }
-            }
-        };
-        if let Some(res_id) = released_id {
-            self.port.release_turn_reservation(&res_id).await;
-            self.notify.notify_waiters();
-            true
-        } else {
-            false
-        }
-    }
-
     /// Ensure the turn holds a valid, unexpired, currently authorized quota lease.
-    /// When waking from [`Self::suspend_for_wait`], acquires a brand-new segment reservation
+    /// When waking from a whole-parent wait yield, acquires a brand-new segment reservation
     /// (never reusing historical settled receipts) and re-checks tenant active authorization.
     pub(crate) async fn ensure_active(
         &self,
@@ -386,7 +390,7 @@ impl TurnQuotaHandle {
         let fast_active = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             matches!(
-                &*guard,
+                &guard.slot,
                 LeaseSlotState::Active(active)
                     if !active.lost.load(Ordering::SeqCst)
                         && active.lease_expires_at_ms.load(Ordering::SeqCst) > now_ms()
@@ -397,6 +401,13 @@ impl TurnQuotaHandle {
         }
 
         let _tx = self.transition_lock.lock().await;
+        self.ensure_active_locked(extra_cancel).await
+    }
+
+    pub(super) async fn ensure_active_locked(
+        &self,
+        extra_cancel: Option<&LoopCancellation>,
+    ) -> CoreResult<()> {
         if self.cancel.is_cancelled() || extra_cancel.is_some_and(LoopCancellation::is_cancelled) {
             return Err(CoreError::Cancelled("turn cancelled".into()));
         }
@@ -410,7 +421,7 @@ impl TurnQuotaHandle {
 
         let action = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            match &*guard {
+            match &guard.slot {
                 LeaseSlotState::Active(active)
                     if !active.lost.load(Ordering::SeqCst)
                         && active.lease_expires_at_ms.load(Ordering::SeqCst) > now_ms() =>
@@ -419,7 +430,7 @@ impl TurnQuotaHandle {
                 }
                 LeaseSlotState::Active(_) => {
                     let LeaseSlotState::Active(active) =
-                        std::mem::replace(&mut *guard, LeaseSlotState::Released)
+                        std::mem::replace(&mut guard.slot, LeaseSlotState::Released)
                     else {
                         unreachable!()
                     };
@@ -435,8 +446,7 @@ impl TurnQuotaHandle {
         match action {
             NextAction::AlreadyOk => Ok(()),
             NextAction::ReleaseExpired(res_id) => {
-                self.port.release_turn_reservation(&res_id).await;
-                self.notify.notify_waiters();
+                self.release_reservation_cancel_safe(res_id).await;
                 self.cancel.cancel();
                 Err(TurnQuotaRejection::LeaseLost(
                     "turn quota reservation expired or lost renewal".into(),
@@ -462,20 +472,19 @@ impl TurnQuotaHandle {
 
                 let discarded_id = {
                     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    if matches!(&*guard, LeaseSlotState::Suspended { next_segment } if *next_segment == segment)
+                    if matches!(&guard.slot, LeaseSlotState::Suspended { next_segment } if *next_segment == segment)
                         && !self.cancel.is_cancelled()
                         && !extra_cancel.is_some_and(LoopCancellation::is_cancelled)
                     {
                         let active = self.spawn_active(lease, segment, effective_ttl);
-                        *guard = LeaseSlotState::Active(active);
+                        guard.slot = LeaseSlotState::Active(active);
                         None
                     } else {
                         Some(lease.reservation_id)
                     }
                 };
                 if let Some(res_id) = discarded_id {
-                    self.port.release_turn_reservation(&res_id).await;
-                    self.notify.notify_waiters();
+                    self.release_reservation_cancel_safe(res_id).await;
                     return Err(CoreError::Cancelled(
                         "turn cancelled during quota re-acquisition".into(),
                     ));
@@ -489,21 +498,20 @@ impl TurnQuotaHandle {
         let _tx = self.transition_lock.lock().await;
         let released_id = self.take_active_for_release();
         if let Some(res_id) = released_id {
-            self.port.release_turn_reservation(&res_id).await;
-            self.notify.notify_waiters();
+            self.release_reservation_cancel_safe(res_id).await;
         }
     }
 
     fn take_active_for_release(&self) -> Option<String> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = std::mem::replace(&mut *guard, LeaseSlotState::Released);
+        let prev = std::mem::replace(&mut guard.slot, LeaseSlotState::Released);
         match prev {
             LeaseSlotState::Active(active) => Some(active.stop_and_take_id()),
             LeaseSlotState::Suspended { .. } | LeaseSlotState::Released => None,
         }
     }
 
-    fn matches_caller(&self, session_id: &str, expected_tenant: Option<&str>) -> bool {
+    pub(super) fn matches_caller(&self, session_id: &str, expected_tenant: Option<&str>) -> bool {
         if self.session_id != session_id {
             return false;
         }
@@ -537,56 +545,6 @@ impl Drop for TurnQuotaGuard {
             }
         }
     }
-}
-
-/// Scope an optional active [`TurnQuotaHandle`] into the current turn task so nested
-/// subagent wait calls can cooperatively yield and re-acquire quota slots.
-pub(crate) async fn scope_turn_quota<F, T>(handle: Option<Arc<TurnQuotaHandle>>, fut: F) -> T
-where
-    F: Future<Output = T>,
-{
-    match handle {
-        Some(h) => CURRENT_TURN_QUOTA.scope(h, fut).await,
-        None => fut.await,
-    }
-}
-
-/// Ensure the currently executing turn (if governed by [`TurnQuotaPort`]) holds a valid,
-/// active, unexpired reservation before proceeding to the next LLM step or tool call.
-pub(crate) async fn ensure_current_turn_active(
-    cancel: Option<&LoopCancellation>,
-) -> CoreResult<()> {
-    let current = CURRENT_TURN_QUOTA.try_with(Arc::clone).ok();
-    match current {
-        Some(handle) => handle.ensure_active(cancel).await,
-        None => Ok(()),
-    }
-}
-
-/// Cooperatively yield the caller parent turn's active quota slot while blocking on a
-/// child subagent, then re-verify authorization and acquire a fresh reservation upon wake.
-pub(crate) async fn await_with_parent_yield<F, T>(
-    caller_session_id: &str,
-    expected_tenant: Option<&str>,
-    cancel: Option<&LoopCancellation>,
-    fut: F,
-) -> CoreResult<T>
-where
-    F: Future<Output = CoreResult<T>>,
-{
-    let matching = CURRENT_TURN_QUOTA
-        .try_with(Arc::clone)
-        .ok()
-        .filter(|h| h.matches_caller(caller_session_id, expected_tenant));
-    let Some(handle) = matching else {
-        return fut.await;
-    };
-    let yielded = handle.suspend_for_wait().await;
-    let outcome = fut.await;
-    if yielded {
-        handle.ensure_active(cancel).await?;
-    }
-    outcome
 }
 
 impl HarnessRuntime {
@@ -638,100 +596,13 @@ impl HarnessRuntime {
     }
 }
 
-/// Scope `turn_quota` around `fut` and deterministically release `turn_lease` then `turn_quota`.
-pub(crate) async fn run_with_turn_guards<F, T>(
-    turn_lease: Option<super::lease_fence::TurnLeaseGuard>,
-    turn_quota: Option<TurnQuotaGuard>,
-    fut: F,
-) -> T
-where
-    F: Future<Output = T>,
-{
-    let quota_handle = turn_quota.as_ref().map(TurnQuotaGuard::handle);
-    let outcome = scope_turn_quota(quota_handle, fut).await;
-    if let Some(guard) = turn_lease {
-        guard.release().await;
-    }
-    if let Some(guard) = turn_quota {
-        guard.release().await;
-    }
-    outcome
-}
+#[path = "turn_quota_work.rs"]
+mod work;
 
-/// Execute an external subagent provider turn under the same authoritative `concurrent_turns`
-/// admission, renewal heartbeat, and synchronous settlement release as internal subagents.
-pub(crate) async fn execute_external_child_with_quota(
-    runtime: &HarnessRuntime,
-    provider: Arc<dyn agistack_core::agent::subagent::SubagentProvider>,
-    spec: super::subagent_storage::ChildExecSpec,
-) -> (String, String, bool, u32, u32) {
-    let prompt_blocks =
-        vec![agistack_core::agent::session::ContentBlock::Text { text: spec.prompt }];
-    let caps = agistack_core::agent::subagent::SubagentCapabilities {
-        allowed_tools: spec.allowed_tools,
-        max_steps: spec.max_steps,
-        writable_scopes: spec.writable_scopes,
-    };
-    let tenant = spec.expected_tenant.as_deref().unwrap_or("default");
-    let guard = match runtime
-        .acquire_turn_quota(
-            tenant,
-            &spec.child_session_id,
-            Some(&spec.child_session_id),
-            1,
-            &spec.cancel,
-        )
-        .await
-    {
-        Ok(guard) => guard,
-        Err(err) if err.is_cancelled() => {
-            return (
-                "External subagent cancellation requested".into(),
-                "aborted".into(),
-                true,
-                1u32,
-                0u32,
-            );
-        }
-        Err(_) => {
-            return (
-                "External subagent result unconfirmed; verify before retrying".into(),
-                "provider_error".into(),
-                true,
-                1u32,
-                0u32,
-            );
-        }
-    };
-    let outcome = provider
-        .run_external_cancellable(
-            &spec.child_session_id,
-            &prompt_blocks,
-            &caps,
-            Some(&spec.cancel),
-        )
-        .await;
-    if let Some(guard) = guard {
-        guard.release().await;
-    }
-    match outcome {
-        Ok((summary, stop_reason)) => (summary, stop_reason, false, 1u32, 1u32),
-        Err(err) if err.is_cancelled() => (
-            "External subagent cancellation requested".into(),
-            "aborted".into(),
-            true,
-            1u32,
-            0u32,
-        ),
-        Err(_) => (
-            "External subagent result unconfirmed; verify before retrying".into(),
-            "provider_error".into(),
-            true,
-            1u32,
-            0u32,
-        ),
-    }
-}
+pub(crate) use work::{
+    await_with_parent_yield, current_turn_quota, ensure_current_turn_active,
+    execute_external_child_with_quota, run_tool_work, run_with_turn_guards, scope_turn_quota,
+};
 
 #[cfg(test)]
 #[path = "turn_quota_tests.rs"]
@@ -740,3 +611,7 @@ mod tests;
 #[cfg(test)]
 #[path = "turn_quota_subagent_tests.rs"]
 mod subagent_tests;
+
+#[cfg(test)]
+#[path = "turn_quota_parallel_tests.rs"]
+mod parallel_tests;
