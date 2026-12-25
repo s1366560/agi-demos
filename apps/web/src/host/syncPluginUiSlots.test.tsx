@@ -335,3 +335,51 @@ it('opens the Bot view from its signed header while the page lease is pending', 
     cleanup();
   }
 });
+
+it('keeps an unowned root header launcher visible when another view lease omits that slot', async () => {
+  const registry = new SlotRegistry();
+  const id = 'vendor.overlay';
+  const target = id + ':workspace';
+  const navigate = vi.fn();
+  const sdk = createPluginUiSdk(id, { navigate, getPrincipal: () => null, notify: vi.fn() });
+  const entry = 'ui/launcher.mjs';
+  const module_url = '/api/v1/plugins/' + id + '/assets/' + entry + '?rev=' + rev;
+  const Launcher = ({ open }: { open?: () => void }) => (
+    <button type="button" data-testid="vendor-launcher" onClick={open}>Open</button>
+  );
+  const load = vi.fn(async () => ({ Launcher }));
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    plugins: [{
+      plugin_id: id, rev, config: {}, sandbox: true, external_imports: [],
+      entries: ['/api/v1/plugins/' + id + '/modules/' + rev + '/' + entry],
+    }],
+  })));
+  try {
+    syncPluginUiSlots(registry, [{
+      ...header(id), action_view: target, entry, module_url, export_name: 'Launcher',
+    }], navigate, () => sdk, load);
+    const otherLease = { plugin_id: id, lease_id: 'lease-other', assembly: { slots: [] } } as unknown as UiLeaseDto;
+    const view = (viewLease?: UiLeaseDto) => (
+      <PackageBindings value={{
+        pages: new Map([[id, otherLease]]),
+        viewPages: viewLease ? new Map([[target, viewLease]]) : new Map(),
+        pageOwners: new Set(),
+      }}>
+        <SlotRegistryProvider registry={registry}><SlotHost name="header.actions" props={{}} /></SlotRegistryProvider>
+      </PackageBindings>
+    );
+    const mount = render(view());
+    fireEvent.click(await screen.findByTestId('vendor-launcher'));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(target);
+    // Even if the opened view lease uses a separate entry file and omits the launcher slot,
+    // the unowned root launcher stays available to reopen the view.
+    mount.rerender(view({ plugin_id: id, lease_id: 'lease-view', assembly: { slots: [] } } as unknown as UiLeaseDto));
+    expect(await screen.findByTestId('vendor-launcher')).toBeVisible();
+    act(() => clearPluginUiSlots(registry));
+    expect(screen.queryByTestId('vendor-launcher')).toBeNull();
+  } finally {
+    clearPluginUiSlots(registry);
+    vi.unstubAllGlobals();
+    cleanup();
+  }
+});

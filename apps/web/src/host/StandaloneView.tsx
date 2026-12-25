@@ -2,6 +2,7 @@ import { focusSurface } from '@/host/frame/focus';
 import { useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 
 import { HostCanvasRenderer, type HostCanvasRendererProps } from '@/host/HostCanvasRenderer';
+import { usePackageBindings } from '@/plugins/packages/composition';
 import type { RetainedView } from '@/plugins/packages/retainedViews';
 import { pageServices } from './frame/hostPage';
 import { NotificationButton, StorageWarning } from './notifications/NotificationCenter';
@@ -25,12 +26,14 @@ type SurfaceProps = Omit<HostCanvasRendererProps,'activePluginView'|'activeViewI
 };
 
 export function StandaloneSurfaces({overlay,retained,...props}:SurfaceProps & {overlay?:UiAssemblyViewDto}) {
+  const { pages, viewPages } = usePackageBindings();
   const page = retained && props.assembly.views.find(v=>v.full_view_id === retained.view && isStandalone(v));
+  const overlayLease = overlay ? viewPages?.get(overlay.full_view_id) ?? pages?.get(overlay.plugin_id) : undefined;
   return <>
     {page && <StandaloneView key={retained.key} {...props} retained={retained} active={overlay === page}
       blocked={overlay === page ? props.blocked : undefined} activePluginView={page} activeViewId={page.full_view_id} />}
     {overlay && overlay !== page && <StandaloneView {...props} key={overlay.full_view_id + ':' +
-      props.assembly.plugin_generations?.[overlay.plugin_id]} activePluginView={overlay} activeViewId={overlay.full_view_id} />}
+      (overlayLease?.generation ?? props.assembly.plugin_generations?.[overlay.plugin_id])} activePluginView={overlay} activeViewId={overlay.full_view_id} />}
   </>;
 }
 

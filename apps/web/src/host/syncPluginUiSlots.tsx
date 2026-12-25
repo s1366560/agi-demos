@@ -105,15 +105,21 @@ function SlotModule({ item, context, props, next, children, load, lease, shared 
 }
 
 function PageSlot({ item, ...rest }: Omit<Parameters<typeof SlotModule>[0], 'lease' | 'shared'>) {
-  const { pages, pageOwners } = usePackageBindings();
-  const lease = pages?.get(item.plugin_id);
+  const { pages, viewPages, pageOwners } = usePackageBindings();
+  const targetLease = item.action_view ? viewPages?.get(item.action_view) : undefined;
+  const owned = !!pageOwners?.has(item.plugin_id);
+  const lease = targetLease ?? (owned ? pages?.get(item.plugin_id) : undefined);
   // A root launcher can open the page before its lease arrives. Once leased,
   // the launcher and page must share the same authorized module and context.
   const launcher = item.scope === 'root' && item.slot === 'header.actions' && !!item.action_view;
-  const pending = !launcher && pageOwners?.has(item.plugin_id);
-  const bound = lease ? boundSlot(lease, item) : pending ? undefined : item;
+  const pending = !launcher && owned;
+  const candidate = lease ? boundSlot(lease, item) : undefined;
+  // When a non-provider view lease uses a separate entry file from a root
+  // launcher, do not hide the launcher behind the view's lease.
+  const bound = candidate ?? (lease && !owned && launcher ? item : pending || lease ? undefined : item);
   if (!bound) return rest.children ?? rest.next?.() ?? null;
-  return <SlotModule key={lease?.lease_id} item={bound} {...rest} lease={lease} shared />;
+  return <SlotModule key={candidate ? lease?.lease_id : undefined} item={bound} {...rest}
+    lease={candidate ? lease : undefined} shared />;
 }
 
 function SessionSlot({item,props,context,load}: {

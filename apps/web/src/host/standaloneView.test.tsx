@@ -102,3 +102,60 @@ it('opens standalone header actions over a live canvas, closes on unload and pre
   expect(screen.queryByText('Open overlay')).toBeNull();
   expect(screen.getByDisplayValue('unfinished')).toBe(input);
 });
+
+it('keeps an open leased standalone overlay mounted across live publication updates', async () => {
+  const { StandaloneSurfaces } = await import('./StandaloneView');
+  const { PackageBindings } = await import('@/plugins/packages/composition');
+  const { createPluginUiSdk } = await import('./PluginUiSdk');
+  const { NotificationCenter } = await import('./notifications/NotificationCenter');
+  const { NotificationStore } = await import('./notifications/store');
+  const pluginId = 'demo.overlay';
+  const fullViewId = `${pluginId}:workspace`;
+  const overlay = {
+    ...baseAssembly.views[0],
+    plugin_id: pluginId,
+    full_view_id: fullViewId,
+    view: { ...baseAssembly.views[0].view, id: 'workspace', title: 'Overlay', nav_group: 'standalone' },
+  };
+  const lease = {
+    scope: 'page',
+    plugin_id: pluginId,
+    lease_id: '00000000-0000-4000-8000-000000000099',
+    entry: `/api/v1/plugins/${pluginId}/leases/00000000-0000-4000-8000-000000000099/modules/${'a'.repeat(64)}/ui/main.mjs`,
+    generation: 'gen-1',
+    expires_at_ms: Date.now() + 60_000,
+    graph: { plugins: [{ plugin_id: pluginId, rev: 'a'.repeat(64), sandbox: true, config: {}, external_imports: [], entries: [] }] },
+    assembly: { ...baseAssembly, active_plugins: [pluginId], views: [overlay] },
+  };
+  disposers.push(clientPluginRegistry.registerView(fullViewId, () => <input aria-label="Overlay draft" />));
+  const store = new NotificationStore();
+  const makeSdk = (id: string) => createPluginUiSdk(id, { getPrincipal: () => null, navigate: vi.fn(), notify: vi.fn() });
+  const hostContext = {
+    principal: null, sidebarOpen: true, rightbarOpen: false,
+    onToggleSidebar: vi.fn(), onToggleRightbar: vi.fn(), onOpenFile: vi.fn(),
+    onOpenChanges: vi.fn(), onOpenSettings: vi.fn(), onOpenCommandPalette: vi.fn(),
+    onNavigateView: vi.fn(), onNotify: vi.fn(), onAssemblyChanged: vi.fn().mockResolvedValue(undefined),
+  };
+  const tree = (gen: string) => {
+    const assembly: UiAssemblyDto = {
+      ...baseAssembly, active_plugins: [pluginId], views: [overlay],
+      plugin_generations: { [pluginId]: gen },
+    };
+    return (
+      <NotificationCenter store={store} assembly={assembly} status={[]} owner="u" session={null}
+        refresh={vi.fn().mockResolvedValue(undefined)} origin={null} onOpen={vi.fn()}>
+        <PackageBindings value={{ viewPages: new Map([[fullViewId, lease]]) }}>
+          <StandaloneSurfaces overlay={overlay} assembly={assembly} principal={null} hostContext={hostContext}
+            makeSdk={makeSdk} onNavigateView={vi.fn()} onNotify={vi.fn()} onRefreshAssembly={vi.fn().mockResolvedValue(undefined)} />
+        </PackageBindings>
+      </NotificationCenter>
+    );
+  };
+  const ui = render(tree('gen-1'));
+  const dialog = screen.getByRole('dialog');
+  const draft = screen.getByLabelText('Overlay draft');
+  fireEvent.change(draft, { target: { value: 'keep-me' } });
+  ui.rerender(tree('gen-2'));
+  expect(screen.getByRole('dialog')).toBe(dialog);
+  expect(screen.getByLabelText('Overlay draft')).toHaveValue('keep-me');
+});

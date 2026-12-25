@@ -2,7 +2,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { usePluginSdk, type HostViewContext, type PluginSettingsViewProps } from '@agistack/plugin-ui-sdk';
+import { PackageBindings } from '@/plugins/packages/composition';
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 import * as graph from './clientBootGraph';
 import { clientPluginRegistry } from './PluginUiSdk';
 import { UnifiedSettingsAssembler } from './UnifiedSettingsAssembler';
@@ -59,6 +61,37 @@ it('preserves navigation for legacy settings modules exporting a View', async ()
   render(editor({ settings_module_url: undefined, settings_asset_url: assetUrl }, false, navigate));
   fireEvent.click(await screen.findByText('Home'));
   expect(navigate).toHaveBeenCalledWith('demo:home');
+});
+
+it('keeps schema-only settings on the schema renderer even after visiting a leased view of the same plugin', () => {
+  const load = vi.spyOn(graph, 'loadClientEntry');
+  const viewEntry = '/api/v1/plugins/' + id + '/leases/00000000-0000-4000-8000-000000000001/modules/' + 'd'.repeat(64) + '/ui/client.mjs';
+  const viewLease = {
+    scope: 'page', plugin_id: id, lease_id: '00000000-0000-4000-8000-000000000001',
+    entry: viewEntry, generation: 'g1', expires_at_ms: Date.now() + 60_000,
+    graph: { plugins: [{ plugin_id: id, rev: 'd'.repeat(64), sandbox: true, config: {}, external_imports: [], entries: [viewEntry] }] },
+    assembly: { active_plugins: [id], views: [], commands: [], slots: [], settings_sections: [] },
+  } satisfies UiLeaseDto;
+  render(
+    <PackageBindings value={{ pages: new Map([[id, viewLease]]) }}>
+      <UnifiedSettingsAssembler
+        section={{
+          ...section,
+          settings_view: null,
+          settings_module_url: undefined,
+          settings_asset_url: null,
+          schema: { type: 'object', properties: { mode: { type: 'string', title: 'Mode' } } },
+          value: { mode: 'safe' },
+        }}
+        principal={null}
+        onNavigateView={vi.fn()}
+        onRefreshAssembly={vi.fn()}
+        onNotify={vi.fn()}
+      />
+    </PackageBindings>,
+  );
+  expect(load).not.toHaveBeenCalled();
+  expect(screen.getByText('Mode')).toBeVisible();
 });
 
 it('falls back to a static registration only when the manifest does not declare an entry', async () => {

@@ -288,3 +288,17 @@ it('keeps a failed background widget in the bell until its boundary recovers', (
   expect(store.read().current).toHaveLength(0);
   expect(screen.getByRole('button', {name:'Notifications'})).toBeVisible();
 });
+
+it('tracks independent view outages for one plugin without false restore spam or hiding sibling failures', () => {
+  const store = new NotificationStore();
+  const alpha = { ...row('one'), fullViewId: 'one:alpha', bound: true, loaded: undefined };
+  const beta = { ...row('one'), fullViewId: 'one:beta' };
+  const { rerender } = render(<Shell store={store} status={[alpha, beta]} localIssue="one:gamma" />);
+  expect(screen.getByRole('button', { name: /items need attention/ })).toBeVisible();
+  rerender(<Shell store={store} status={[alpha, beta]} localIssue="one:gamma" />);
+  expect(store.read().recent).toHaveLength(0);
+  rerender(<Shell store={store} status={[alpha, beta]} localIssue="one:beta" />);
+  expect(screen.getByRole('button', { name: 'Notifications' })).toBeVisible();
+  rerender(<Shell store={store} status={[alpha, { ...beta, bound: true, loaded: undefined }]} localIssue="one:beta" />);
+  expect(store.read().recent).toHaveLength(1);
+});

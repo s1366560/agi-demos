@@ -24,7 +24,8 @@ import './notifications.css';
 type PackageState = Pick<
   ReturnType<typeof usePackageComposition>['status'][number],
   'id' | 'active' | 'scoped' | 'denied' | 'bound' | 'backendOnly' | 'loaded'
->;
+> & { fullViewId?: string };
+const outageKey = (row: Pick<PackageState, 'id' | 'fullViewId'>) => row.fullViewId ?? row.id;
 type Props = {
   store: NotificationStore;
   assembly: UiAssemblyDto;
@@ -243,16 +244,17 @@ function useOutages({ store, status, session, runtime, stale }: Props) {
   const failures = new Map<string, string | null>();
   const broken = status.filter((row) => {
     if (!row.active || row.backendOnly || row.bound) return false;
+    const key = outageKey(row);
     const scope = row.scoped ? session : null;
-    if (!row.loaded && !row.denied && before?.failures.get(row.id) !== scope) return false;
-    failures.set(row.id, scope);
+    if (!row.loaded && !row.denied && before?.failures.get(key) !== scope) return false;
+    failures.set(key, scope);
     return true;
   });
   useLayoutEffect(() => {
     previous.current = { store, failures, runtime, stale };
     if (!before) return;
     for (const row of status) {
-      if (row.active && row.bound && before.failures.get(row.id) === (row.scoped ? session : null)) {
+      if (row.active && row.bound && before.failures.get(outageKey(row)) === (row.scoped ? session : null)) {
         store.remember(row.id, t('notice.restore'));
       }
     }
@@ -278,7 +280,7 @@ function PluginOutages({ rows, refresh, name, update }: {
   const actionable = rows.filter(row => !(row.loaded?.error instanceof IncompatibleUi) && (row.loaded || row.denied));
   const retry = async (selected: PackageState[]) => {
     if (busy || !selected.length) return;
-    setBusy(selected.length === 1 ? selected[0].id : '*');
+    setBusy(selected.length === 1 ? outageKey(selected[0]) : '*');
     setFailed(false);
     try {
       // A single assembly read covers all missing bindings. Never repeat an
@@ -299,8 +301,10 @@ function PluginOutages({ rows, refresh, name, update }: {
         {t(rows.length === 1 ? 'notice.one' : 'notice.many', { count: rows.length })}
         <ChevronRight size={14} />
       </summary>
-      {rows.map(row => (
-        <div key={row.id} className="notice-row">
+      {rows.map(row => {
+        const key = outageKey(row);
+        return (
+        <div key={key} className="notice-row">
           {name(row.id)}
           {row.loaded?.error instanceof IncompatibleUi ? update
             ? <button type="button" className="btn sm" onClick={update}>{t('notice.updatePlugin')}</button>
@@ -308,11 +312,12 @@ function PluginOutages({ rows, refresh, name, update }: {
           : row.loaded || row.denied ? (
             <button type="button" className="btn sm" aria-label={t('notice.retry', { name: name(row.id) })}
               disabled={!!busy} onClick={() => void retry([row])}>
-              {t(busy === row.id ? 'common.loading' : 'auth.retry')}
+              {t(busy === key ? 'common.loading' : 'auth.retry')}
             </button>
           ) : <small>{t('common.loading')}</small>}
         </div>
-      ))}
+        );
+      })}
       {actionable.length > 1 && (
         <button type="button" className="btn sm" disabled={!!busy} onClick={() => void retry(actionable)}>
           {t(busy === '*' ? 'common.loading' : 'shell.retryAll')}
@@ -343,8 +348,9 @@ export function NotificationCenter(props: Props) {
   // for attention while the tab is away. The active view retains its own retry.
   const issues = current.filter(item => outside(item) || (!item.source && item.viewId === 'host:plugins'));
   const broken = useOutages(props);
-  const runtimeIssue = runtime && runtime !== localIssue && !broken.some((row) => row.id === runtime);
-  const pending = !!(recovering || broken.some(row => row.id !== localIssue) || issues.some(outside)
+  const runtimeIssue = runtime && runtime !== localIssue && !localIssue?.startsWith(runtime + ':')
+    && !broken.some((row) => row.id === runtime);
+  const pending = !!(recovering || broken.some(row => outageKey(row) !== localIssue) || issues.some(outside)
     || stale || runtimeIssue || backgroundStorage.length);
   const name = (id: string) => {
     if (!id) return t('shell.brand');
