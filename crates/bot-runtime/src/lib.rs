@@ -244,7 +244,7 @@ struct Job {
     // Only the local in-flight call sees a renewable deadline. The stored
     // account uses due and the unguessable fence as its authority.
     #[serde(skip)]
-    lease: Option<Arc<std::sync::atomic::AtomicI64>>,
+    lease: Option<Arc<worker::Lease>>,
     // Legacy task deadlines apply only to an outstanding cancellation.
     deadline: i64,
     fence: String,

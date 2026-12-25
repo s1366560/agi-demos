@@ -516,3 +516,201 @@ async fn long_review_corrects_bad_proposals_and_delivers_once_without_controls()
             >= 2
     );
 }
+
+struct DelayedCatalogPorts {
+    armed: AtomicBool,
+    in_catalog: tokio::sync::Notify,
+    release_catalog: tokio::sync::Notify,
+}
+
+impl DelayedCatalogPorts {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            armed: AtomicBool::new(false),
+            in_catalog: tokio::sync::Notify::new(),
+            release_catalog: tokio::sync::Notify::new(),
+        })
+    }
+}
+
+#[async_trait]
+impl Ports for DelayedCatalogPorts {
+    async fn request(&self, _: &Caller, topic: &str, _: Value) -> Result<Value> {
+        match topic {
+            "tools.catalog" => {
+                if self.armed.swap(false, Ordering::SeqCst) {
+                    self.in_catalog.notify_one();
+                    self.release_catalog.notified().await;
+                }
+                Ok(json!({"tools":[{"name":"read","binding":"approved"}]}))
+            }
+            "llm.bot.generate" => Ok(json!({
+                "arguments":{"action":"answer","text":"ok","verified":true,"verification":"v"},
+                "usage":10
+            })),
+            _ => Err("unexpected request".into()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn wal_sqlite_write_gate_does_not_deadlock_between_dispatch_and_lease_renewal() {
+    use agistack_runtime::ScopedJournalPort;
+    use agistack_storage_sqlite::SqliteStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sqlite = SqliteStore::open(&dir.path().join("wal.db")).unwrap();
+    let store = Store::new(agistack_runtime::journal::ScopedJournal::owned(
+        "agistack.bot",
+        Arc::new(sqlite.journal()),
+    ));
+    let ports = DelayedCatalogPorts::new();
+    let rt = Runtime::new(store, ports.clone());
+    start(&rt, "wal write gate regression", 16000).await;
+    ports.armed.store(true, Ordering::SeqCst);
+
+    let serve_handle = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), ports.in_catalog.notified())
+        .await
+        .expect("dispatch should reach tools.catalog");
+
+    // Wait until just before the first lease-renewal window (t >= 2s, 300ms tick at ~2.1s).
+    tokio::time::sleep(Duration::from_millis(1850)).await;
+
+    // Hold the WAL write_gate across the renewal tick while releasing tools.catalog so
+    // dispatch's inference_started write and execute's lease renewal contend on write_gate.
+    let blocker_journal = sqlite.journal();
+    let blocker = tokio::spawn(async move {
+        let _ = blocker_journal
+            .compare_and_append(
+                agistack_runtime::journal::JournalScope {
+                    plugin: "other.plugin".into(),
+                    tenant: "t".into(),
+                    user: "u".into(),
+                    check: Arc::new(|| {
+                        std::thread::sleep(Duration::from_millis(500));
+                        true
+                    }),
+                },
+                agistack_runtime::journal::JournalBatch {
+                    expected_revision: 0,
+                    body: "{}".into(),
+                    ..Default::default()
+                },
+            )
+            .await;
+    });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    ports.release_catalog.notify_one();
+    blocker.await.unwrap();
+
+    // Unrelated writers sharing the same WAL SqliteStore must remain unblocked.
+    let unrelated = tokio::time::timeout(
+        Duration::from_secs(3),
+        sqlite.journal().compare_and_append(
+            agistack_runtime::journal::JournalScope {
+                plugin: "unrelated.plugin".into(),
+                tenant: "t2".into(),
+                user: "u2".into(),
+                check: Arc::new(|| true),
+            },
+            agistack_runtime::journal::JournalBatch {
+                expected_revision: 0,
+                body: "{}".into(),
+                ..Default::default()
+            },
+        ),
+    )
+    .await
+    .expect("WAL SQLite write_gate must not deadlock for unrelated writers");
+    assert!(unrelated.unwrap());
+
+    // The Bot task itself must complete cleanly without stale-lease failure or hang.
+    let task = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let s = rt.snapshot(&caller().owner, 0).await.unwrap();
+            if let Some(t) = s.tasks.into_iter().find(|t| t.state.terminal()) {
+                break t;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("Bot task should complete after concurrent write_gate contention");
+
+    serve_handle.abort();
+    let _ = serve_handle.await;
+    assert_eq!(task.state, BotState::Completed, "{}", task.result);
+    assert_eq!(task.result, "ok");
+}
+
+#[tokio::test]
+async fn in_memory_sqlite_read_gate_does_not_deadlock_between_dispatch_and_liveness_check() {
+    use agistack_runtime::ScopedJournalPort;
+    use agistack_storage_sqlite::SqliteStore;
+
+    let sqlite = SqliteStore::open_in_memory().unwrap();
+    let store = Store::new(agistack_runtime::journal::ScopedJournal::owned(
+        "agistack.bot",
+        Arc::new(sqlite.journal()),
+    ));
+    let ports = DelayedCatalogPorts::new();
+    let rt = Runtime::new(store, ports.clone());
+    start(&rt, "memory read gate regression", 16000).await;
+    ports.armed.store(true, Ordering::SeqCst);
+
+    let serve_handle = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), ports.in_catalog.notified())
+        .await
+        .expect("dispatch should reach tools.catalog");
+
+    // Wait until just before the first 300ms liveness tick, then hold the single
+    // in-memory read_gate permit across the tick while releasing tools.catalog so
+    // dispatch's next read and execute's 300ms liveness read contend on read_gate.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let blocker_journal = sqlite.journal();
+    let blocker = tokio::spawn(async move {
+        let _ = blocker_journal
+            .load(agistack_runtime::journal::JournalScope {
+                plugin: "agistack.bot".into(),
+                tenant: "tenant".into(),
+                user: "reviewer".into(),
+                check: Arc::new(|| {
+                    std::thread::sleep(Duration::from_millis(350));
+                    true
+                }),
+            })
+            .await;
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    ports.release_catalog.notify_one();
+    blocker.await.unwrap();
+
+    // Unrelated snapshot reads and the Bot task itself must complete without wedging read_gate.
+    let task = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let s = rt.snapshot(&caller().owner, 0).await.unwrap();
+            if let Some(t) = s.tasks.into_iter().find(|t| t.state.terminal()) {
+                break t;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect(
+        "in-memory SQLite read_gate must not deadlock between dispatch and 300ms liveness check",
+    );
+
+    serve_handle.abort();
+    let _ = serve_handle.await;
+    assert_eq!(task.state, BotState::Completed, "{}", task.result);
+    assert_eq!(task.result, "ok");
+}

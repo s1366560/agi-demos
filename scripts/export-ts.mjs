@@ -1,11 +1,12 @@
 // ts-rs resolves export_to relative to the crate's bindings directory. Run its
 // real export tests in a temporary mirror before touching checked-in artifacts.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractRustTsExportNames, rustTsProjects } from '../tests/e2e/lib/static_audit.mjs';
+import { tsOutputDirsForCrate } from './lib/ci-graph.mjs';
 
 const PLATFORM = 'packages/plugin-contracts/src/generated';
 const ADMIN_CONTRACTS = 'packages/admin-contracts/src/generated';
@@ -37,9 +38,7 @@ function outputs(root) {
   return files;
 }
 
-// One public owner per generated DTO. The Web shell has no private copies.
-export function snapshot(staging) {
-  const files = outputs(staging);
+export function validateSnapshot(files) {
   const owners = new Map();
   for (const [file, contents] of files) {
     const name = path.basename(file, '.ts');
@@ -62,6 +61,11 @@ export function snapshot(staging) {
     }
   }
   return files;
+}
+
+// One public owner per generated DTO. The Web shell has no private copies.
+export function snapshot(staging) {
+  return validateSnapshot(outputs(staging));
 }
 
 function differences(actual, expected) {
@@ -99,17 +103,205 @@ export function reconcile(root, expected, check) {
   }
 }
 
-function generate(root, projects, names) {
+export function parseExportArgs(argv) {
+  let check = false;
+  let packages = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--check') {
+      check = true;
+    } else if (arg === '--packages' || arg.startsWith('--packages=')) {
+      const raw = arg === '--packages' ? argv[++i] : arg.slice('--packages='.length);
+      if (!raw) throw new Error('Expected non-empty comma-separated package list after --packages');
+      packages = raw.split(',').map((s) => s.trim()).filter(Boolean);
+      if (packages.length === 0) throw new Error('Expected at least one package name for --packages');
+    } else {
+      throw new Error('Usage: export-ts.mjs [--check] [--packages pkg1,pkg2]');
+    }
+  }
+  if (packages && !check) {
+    throw new Error('--packages requires --check');
+  }
+  return { check, packages };
+}
+
+export function expandExportScope(projects, requestedPackages, root = null) {
+  const byName = new Map(projects.map((p) => [p.name, p]));
+  const dirsByName = new Map(projects.map((p) => [p.name, tsOutputDirsForCrate(root, p.dir)]));
+  const dirs = new Set();
+  const selectedNames = new Set();
+
+  for (const name of requestedPackages) {
+    if (!byName.has(name)) throw new Error(`Unknown ts-rs package: ${name}`);
+    selectedNames.add(name);
+    for (const dir of dirsByName.get(name)) dirs.add(dir);
+  }
+
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const project of projects) {
+      if (selectedNames.has(project.name)) continue;
+      const pDirs = dirsByName.get(project.name);
+      if (pDirs.some((d) => dirs.has(d))) {
+        selectedNames.add(project.name);
+        for (const d of pDirs) dirs.add(d);
+        grew = true;
+      }
+    }
+  }
+
+  const selected = projects.filter((p) => selectedNames.has(p.name));
+  return { projects: selected, dirs };
+}
+
+export function reconcileScoped(root, expected, selectedDirs) {
+  for (const file of expected.keys()) {
+    const dir = path.posix.dirname(file);
+    if (!selectedDirs.has(dir)) {
+      throw new Error(`Scoped export wrote outside selected directories: ${file}`);
+    }
+  }
+  const actualAll = outputs(root);
+  const actualSelected = new Map();
+  const otherOwners = new Map();
+  for (const [file, contents] of actualAll) {
+    const dir = path.posix.dirname(file);
+    if (dir === WEB) {
+      throw new Error(`Export ${path.posix.basename(file, '.ts')} to its public contract package (found ${file})`);
+    }
+    if (selectedDirs.has(dir)) {
+      actualSelected.set(file, contents);
+    } else {
+      otherOwners.set(path.posix.basename(file, '.ts'), file);
+    }
+  }
+  for (const file of expected.keys()) {
+    const name = path.posix.basename(file, '.ts');
+    if (otherOwners.has(name)) {
+      throw new Error(`Duplicate DTO ${name}: ${otherOwners.get(name)}, ${file}`);
+    }
+  }
+  const errors = differences(actualSelected, expected);
+  if (errors.length) throw new Error(`Run make export-ts:\n${errors.join('\n')}`);
+}
+
+function canonicalPath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+export function parseCompiledTestBinaries(stdout, root, projects) {
+  const byManifest = new Map();
+  for (const project of projects) {
+    byManifest.set(canonicalPath(path.join(root, project.dir, 'Cargo.toml')), project.name);
+  }
+  const binaries = new Map();
+  for (const line of stdout.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    let record;
+    try {
+      record = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (record.reason !== 'compiler-artifact' || record.profile?.test !== true) continue;
+    if (!Array.isArray(record.target?.kind) || !record.target.kind.includes('lib')) continue;
+    if (typeof record.executable !== 'string' || !record.executable) continue;
+    const manifestKey = typeof record.manifest_path === 'string' ? canonicalPath(record.manifest_path) : '';
+    const pkgName = byManifest.get(manifestKey);
+    if (pkgName) binaries.set(pkgName, record.executable);
+  }
+  const missing = projects.map((p) => p.name).filter((name) => !binaries.has(name));
+  if (missing.length > 0) {
+    throw new Error(`Missing compiled lib test binary for ts-rs crate(s): ${missing.join(', ')}`);
+  }
+  return binaries;
+}
+
+export function mergeCrateSnapshots(perCrateMaps) {
+  const merged = new Map();
+  const sources = new Map();
+  for (const { name, files } of perCrateMaps) {
+    for (const [file, contents] of files) {
+      if (merged.has(file)) {
+        const dto = path.basename(file, '.ts');
+        throw new Error(`Duplicate DTO ${dto}: emitted by both ${sources.get(file)} and ${name} (${file})`);
+      }
+      merged.set(file, contents);
+      sources.set(file, name);
+    }
+  }
+  return validateSnapshot(merged);
+}
+
+function compileExportBinaries(root, projects) {
+  const args = [
+    'test',
+    '--no-run',
+    '--lib',
+    '--message-format=json-render-diagnostics',
+    ...projects.flatMap(({ name }) => ['-p', name]),
+  ];
+  const stdout = execFileSync('cargo', args, {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  return parseCompiledTestBinaries(stdout, root, projects);
+}
+
+function execTestBinary(executable, crateDir, bindings) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      executable,
+      ['export_bindings', '--quiet'],
+      {
+        cwd: crateDir,
+        env: { ...process.env, CARGO_MANIFEST_DIR: crateDir, TS_RS_EXPORT_DIR: bindings },
+        maxBuffer: 16 * 1024 * 1024,
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          if (stdout) process.stdout.write(stdout);
+          if (stderr) process.stderr.write(stderr);
+          reject(error);
+          return;
+        }
+        resolve();
+      },
+    );
+  });
+}
+
+async function generate(root, projects, names, binaries) {
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'agistack-ts-'));
   try {
-    for (const { name, dir } of projects) {
-      const bindings = path.join(staging, dir, 'bindings');
-      fs.mkdirSync(bindings, { recursive: true });
-      execFileSync('cargo', ['test', '-p', name, '--lib', '--quiet', 'export_bindings'], {
-        cwd: root, env: { ...process.env, TS_RS_EXPORT_DIR: bindings }, stdio: 'inherit',
-      });
+    const results = new Array(projects.length);
+    const parallelism = Math.max(1, Math.min(projects.length, os.availableParallelism?.() ?? 4, 8));
+    let cursor = 0;
+
+    async function worker() {
+      while (cursor < projects.length) {
+        const idx = cursor;
+        cursor += 1;
+        const { name, dir } = projects[idx];
+        const crateStaging = path.join(staging, String(idx));
+        const bindings = path.join(crateStaging, dir, 'bindings');
+        fs.mkdirSync(bindings, { recursive: true });
+        await execTestBinary(binaries.get(name), path.join(root, dir), bindings);
+        results[idx] = { name, files: outputs(crateStaging) };
+      }
     }
-    const files = snapshot(staging);
+
+    await Promise.all(Array.from({ length: parallelism }, () => worker()));
+
+    const files = mergeCrateSnapshots(results);
     const actual = [...files.keys()].map((file) => path.basename(file, '.ts'));
     const extra = actual.filter((name) => !names.includes(name));
     const missing = names.filter((name) => !actual.includes(name));
@@ -122,17 +314,32 @@ function generate(root, projects, names) {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const check = process.argv[2] === '--check';
-  if (process.argv.length > (check ? 3 : 2)) throw new Error('Usage: export-ts.mjs [--check]');
+async function main() {
+  const { check, packages } = parseExportArgs(process.argv.slice(2));
   const root = process.cwd();
-  const projects = rustTsProjects(root);
-  const names = extractRustTsExportNames(root, projects);
-  const files = generate(root, projects, names);
-  if (check) {
-    const errors = differences(files, generate(root, projects, names));
+  const allProjects = rustTsProjects(root);
+  if (packages) {
+    const { projects, dirs } = expandExportScope(allProjects, packages, root);
+    const names = extractRustTsExportNames(root, projects);
+    const binaries = compileExportBinaries(root, projects);
+    const files = await generate(root, projects, names, binaries);
+    const errors = differences(files, await generate(root, projects, names, binaries));
     if (errors.length) throw new Error(`Non-repeatable export:\n${errors.join('\n')}`);
+    reconcileScoped(root, files, dirs);
+    console.log(`Verified ${names.length} DTOs from ${projects.length} crates (scoped)`);
+  } else {
+    const names = extractRustTsExportNames(root, allProjects);
+    const binaries = compileExportBinaries(root, allProjects);
+    const files = await generate(root, allProjects, names, binaries);
+    if (check) {
+      const errors = differences(files, await generate(root, allProjects, names, binaries));
+      if (errors.length) throw new Error(`Non-repeatable export:\n${errors.join('\n')}`);
+    }
+    reconcile(root, files, check);
+    console.log(`${check ? 'Verified' : 'Exported'} ${names.length} DTOs from ${allProjects.length} crates`);
   }
-  reconcile(root, files, check);
-  console.log(`${check ? 'Verified' : 'Exported'} ${names.length} DTOs from ${projects.length} crates`);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  await main();
 }

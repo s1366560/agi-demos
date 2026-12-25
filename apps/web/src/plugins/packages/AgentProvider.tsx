@@ -20,7 +20,7 @@ export const ModelSelector: AgentPorts['ModelSelector'] = props => {
 export function AgentProvider({sdk,children}: ClientPluginProviderProps) {
   const {chat} = usePackageBindings();
   if (!chat) return children;
-  const section = <div style={{height:260}}>
+  const section = <div style={{minWidth:0}}>
     <chat.Frame sdk={sdk} channel={{kind:'agent-preferences',state:chat.timeline(),
       request(method,[value],gesture) {
         if (method==='preferences' && gesture) chat.preferences(value);
