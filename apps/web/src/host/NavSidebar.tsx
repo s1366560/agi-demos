@@ -6,6 +6,7 @@ import { ResizeHandle } from '@agistack/ui-primitives';
 import { BackgroundFailure } from './notifications/NotificationCenter';
 import { groupCanvasViews } from '@/host/layout/navGroups';
 import { ViewIcon } from '@/host/layout/ViewIcon';
+import { localizeViewTitle } from '@/host/layout/viewLabels';
 import { signOut } from '@/host/rightbar/panelLeases';
 import { useI18n } from '@/i18n/localeRuntime';
 import { SlotEntryBoundary, SlotHost } from '@/slots/SlotRegistry';
@@ -51,9 +52,24 @@ export function NavSidebar({
 }: NavSidebarProps): React.JSX.Element {
   const { t } = useI18n();
   const navSections = useMemo(() => groupCanvasViews(canvasViews), [canvasViews]);
+  const handleSelectView = (viewId: string) => {
+    onSelectView(viewId);
+    if (showLeftDrawer) onCollapse();
+  };
+  const handleOpenSettings = () => {
+    onOpenSettings();
+    if (showLeftDrawer) onCollapse();
+  };
 
   return (
-    <aside className="sidebar sidebar-v2" data-testid="host-sidebar" inert={rightIsFullscreen}>
+    <aside
+      className="sidebar sidebar-v2"
+      data-testid="host-sidebar"
+      aria-label={t('shell.primarySidebar')}
+      role={showLeftDrawer ? 'dialog' : undefined}
+      aria-modal={showLeftDrawer ? true : undefined}
+      inert={rightIsFullscreen}
+    >
       <div className="brand-header">
         <div className="brand-identity">
           <button
@@ -70,7 +86,7 @@ export function NavSidebar({
         <SlotHost name="sidebar.header" props={{}} />
       </div>
 
-      <nav className="nav-group" aria-label="Assembled plugin views">
+      <nav className="nav-group" aria-label={t('shell.pluginViewsNav')}>
         {navSections.map((section) => (
           <div key={section.id} className="nav-section" data-nav-group={section.id}>
             <span className="nav-section-label">{t(section.labelKey)}</span>
@@ -81,10 +97,12 @@ export function NavSidebar({
                 data-testid={`nav-view-${v.full_view_id}`}
                 className={`nav-btn ${activeViewId === v.full_view_id ? 'active' : ''}`}
                 aria-current={activeViewId === v.full_view_id ? 'page' : undefined}
-                onClick={() => onSelectView(v.full_view_id)}
+                onClick={() => handleSelectView(v.full_view_id)}
               >
                 <ViewIcon name={v.view.icon} />
-                <span className="nav-btn-label">{v.view.title}</span>
+                <span className="nav-btn-label">
+                  {localizeViewTitle(t, v.full_view_id, v.view.title)}
+                </span>
               </button>
             ))}
           </div>
@@ -128,7 +146,7 @@ export function NavSidebar({
               type="button"
               data-testid="nav-host:plugins"
               className={`nav-btn compact ${activeViewId === 'host:plugins' ? 'active' : ''}`}
-              onClick={() => onSelectView('host:plugins')}
+              onClick={() => handleSelectView('host:plugins')}
             >
               <Boxes size={14} />
               <span>{t('shell.plugins')}</span>
@@ -138,7 +156,7 @@ export function NavSidebar({
             type="button"
             data-testid="nav-host:settings"
             className={`nav-btn compact ${settingsOpen ? 'active' : ''}`}
-            onClick={onOpenSettings}
+            onClick={handleOpenSettings}
           >
             <Settings size={14} />
             <span>{t('shell.settings')}</span>
@@ -169,7 +187,7 @@ export function NavSidebar({
       </div>
 
       {!showLeftDrawer && (
-        <ResizeHandle side="left" label="Resize left sidebar" onDragDelta={onDragLeft} />
+        <ResizeHandle side="left" label={t('shell.resizeSidebar')} onDragDelta={onDragLeft} />
       )}
     </aside>
   );

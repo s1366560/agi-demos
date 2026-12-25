@@ -1,7 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, ExternalLink, Eye, Puzzle, RotateCcw, Star } from 'lucide-react';
 
 import { LocalBuildInfo, LocalMarketEmpty } from './LocalMarketInfo';
+import { MarketPluginIcon } from './MarketPluginIcon';
 import {
   PluginInstallReview,
   PluginPublisher,
@@ -40,18 +41,16 @@ export interface PluginMarketTabProps extends PluginMarketSearchProps {
   onInspect: (spec: string) => Promise<PluginInspectDto | null>;
 }
 
-function isSafeIconUrl(url: string | null | undefined, local: boolean): boolean {
-  if (!url) return false;
-  return (!local && url.startsWith('https://')) || url.startsWith('data:image/svg+xml;base64,');
-}
-
 function catalogText(item: MarketPluginSummaryDto, locale: string, t: PluginTranslate) {
   const metadata = item.locales?.[locale] ?? item.locales?.[locale.split('-')[0]];
   function fallback(field: 'name' | 'description') {
     if (item.index_id !== 'agistack-official' && item.index_id !== 'agistack-github') return item[field];
     // The signed online examples share the embedded names but ship different descriptions.
-    const source = item.index_id === 'agistack-github' && field === 'description' ? 'online' : 'builtin';
-    return catalogDefault(t, `${source}.${item.id}.${field}`, item[field]);
+    if (item.index_id === 'agistack-github' && field === 'description') {
+      const online = catalogDefault(t, `online.${item.id}.description`, item.description);
+      if (online !== item.description) return online;
+    }
+    return catalogDefault(t, `builtin.${item.id}.${field}`, item[field]);
   }
   const title = [metadata?.title, metadata?.name].find(
     (value): value is string => typeof value === 'string' && !!value.trim(),
@@ -81,6 +80,7 @@ export function PluginMarketTab({
 }: PluginMarketTabProps): React.JSX.Element {
   const { locale, t } = useI18n();
   const searchInput = useRef<HTMLInputElement>(null);
+  const detailRef = useRef<HTMLElement>(null);
   const { loading, query, category, kind = 'all', indexId = '', updatesOnly, sort, indexes = [], onIndexIdChange } = search;
   const localIndex = indexes.find(i => i.kind === 'local_dir' && i.enabled);
   const local = indexId === localIndex?.id;
@@ -97,6 +97,7 @@ export function PluginMarketTab({
     searchInput.current?.focus();
   };
   const [detail, setDetail] = useState<PluginInspectDto | null>(null);
+  const [detailMeta, setDetailMeta] = useState<{ iconUrl?: string | null; category?: string } | null>(null);
   const [detailVersions, setDetailVersions] = useState<MarketVersionDto[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pending, setPending] = useState<{
@@ -104,6 +105,25 @@ export function PluginMarketTab({
     report: PluginInspectDto;
     mode: ReviewMode;
   } | null>(null);
+
+  useEffect(() => {
+    if (!detail) return;
+    const node = detailRef.current;
+    if (node) {
+      if (typeof node.scrollIntoView === 'function') {
+        node.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+      node.focus?.({ preventScroll: true });
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
+        event.preventDefault();
+        setDetail(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [detail]);
 
   const handleInspect = async (
     spec: string,
@@ -113,6 +133,7 @@ export function PluginMarketTab({
     setBusyId(spec);
     setPending(null);
     setDetail(null);
+    setDetailMeta(null);
     setDetailVersions([]);
     try {
       const report = await onInspect(spec);
@@ -122,6 +143,7 @@ export function PluginMarketTab({
           : mode;
         setPending({ spec, report, mode: action });
       } else if (report) {
+        setDetailMeta(item ? { iconUrl: item.icon_url, category: item.category } : null);
         setDetail(report);
         if (local) {
           setDetailVersions(item?.versions ?? []);
@@ -258,15 +280,13 @@ export function PluginMarketTab({
             <div key={item.id} className="card" style={{ overflowWrap: 'anywhere' }} data-testid={`market-card-${item.id}`}>
               <div className="card-title">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  {isSafeIconUrl(item.icon_url, local) && (
-                    <img
-                      src={item.icon_url ?? ''}
-                      alt=""
-                      width={18}
-                      height={18}
-                      style={{ borderRadius: 4, objectFit: 'contain' }}
-                    />
-                  )}
+                  <MarketPluginIcon
+                    iconUrl={item.icon_url}
+                    category={item.category}
+                    kind={item.kind}
+                    local={local}
+                    size={18}
+                  />
                   {name}
                 </span>
                 <span className="pill">{pluginKindLabel(t, item.kind)}</span>
@@ -453,11 +473,26 @@ export function PluginMarketTab({
       )}
 
       {detail && (
-        <div className="card" data-testid="plugin-detail-card">
+        <section
+          ref={detailRef}
+          tabIndex={-1}
+          aria-labelledby="plugin-detail-heading"
+          className="card plugin-detail-card"
+          data-testid="plugin-detail-card"
+        >
           <div className="card-title">
-            <span>
-              {detail.name} ({detail.id} v{detail.version})
-            </span>
+            <h3 id="plugin-detail-heading" className="plugin-detail-title">
+              <MarketPluginIcon
+                iconUrl={detailMeta?.iconUrl}
+                category={detailMeta?.category}
+                kind={detail.kind}
+                local={local}
+                size={20}
+              />
+              <span>
+                {detail.name} ({detail.id} v{detail.version})
+              </span>
+            </h3>
             <button type="button" className="btn ghost sm" onClick={() => setDetail(null)}>
               {t('common.close')}
             </button>
@@ -624,22 +659,11 @@ export function PluginMarketTab({
             </div>
           )}
           {detail.readme_markdown && (
-            <pre
-              className="mono"
-              style={{
-                whiteSpace: 'pre-wrap',
-                fontSize: 12,
-                padding: 10,
-                background: 'var(--bg-subcard)',
-                borderRadius: 8,
-                maxHeight: 240,
-                overflow: 'auto',
-              }}
-            >
+            <pre className="mono plugin-detail-readme">
               {detail.readme_markdown}
             </pre>
           )}
-        </div>
+        </section>
       )}
     </div>
   );

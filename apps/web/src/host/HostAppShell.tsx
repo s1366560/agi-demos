@@ -40,13 +40,10 @@ import { HostBootstrap, type HostSession } from '@/host/HostBootstrap';
 import { HostCanvasRenderer } from '@/host/HostCanvasRenderer';
 import { isStandalone, StandaloneSurfaces } from '@/host/StandaloneView';
 import {
-  clampLeftWidth,
-  computeLayoutColumns,
-  needsPanelOverlay,
-  readStoredNumber,
-  SIDEBAR_AUTO_COLLAPSE,
-  SIDEBAR_DEFAULT,
+  clampLeftWidth, computeLayoutColumns, needsPanelOverlay, readStoredNumber,
+  SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT, SIDEBAR_DRAWER_BREAKPOINT,
 } from '@/host/layout/columns';
+import { localizeViewTitle } from '@/host/layout/viewLabels';
 import {
   resolveRouteToViewId,
   useHostUrlRouter,
@@ -110,7 +107,9 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const [overlayId, setOverlayId] = useState<string>();
   const assemblyRef = useRef(assembly);
   const closeOverlay = useCallback(() => setOverlayId(undefined), []);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(
+    () => typeof window === 'undefined' || window.innerWidth <= 0 || window.innerWidth >= SIDEBAR_DRAWER_BREAKPOINT,
+  );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<PluginSettingsTarget>();
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -335,7 +334,10 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     if (settingsOpen) return;
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || e.isComposing || (overlayId && e.key !== ',')) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (e.key === 'Escape' && !paletteOpen && sidebarOpen && viewportWidth < SIDEBAR_DRAWER_BREAKPOINT) {
+        e.preventDefault();
+        setSidebarOpen(false);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
       } else if ((e.metaKey || e.ctrlKey) && e.key === ',') {
@@ -348,7 +350,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [available, handleToggleRightbar, overlayId, settingsOpen, openSettings]);
+  }, [available, handleToggleRightbar, overlayId, paletteOpen, settingsOpen, sidebarOpen, viewportWidth, openSettings]);
 
   const toggleSidebar = useCallback(() => setSidebarOpen((v) => !v), []);
 
@@ -511,23 +513,15 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   useLayoutEffect(() => () => clearPluginUiSlots(slotRegistry), [slotRegistry]);
 
   const columns = useMemo(
-    () =>
-      computeLayoutColumns({
-        viewportWidth,
-        leftOpen: sidebarOpen,
-        leftPreferredWidth: leftWidth,
-        rightOpen: rightbarDock.expanded,
-        rightPreferredWidth: rightbarDock.width,
-        rightFullscreen: rightbarDock.fullscreen,
-      }),
-    [
+    () => computeLayoutColumns({
       viewportWidth,
-      sidebarOpen,
-      leftWidth,
-      rightbarDock.expanded,
-      rightbarDock.width,
-      rightbarDock.fullscreen,
-    ],
+      leftOpen: sidebarOpen,
+      leftPreferredWidth: leftWidth,
+      rightOpen: rightbarDock.expanded,
+      rightPreferredWidth: rightbarDock.width,
+      rightFullscreen: rightbarDock.fullscreen,
+    }),
+    [viewportWidth, sidebarOpen, leftWidth, rightbarDock.expanded, rightbarDock.width, rightbarDock.fullscreen],
   );
 
   const isFullscreenPluginView = activePluginView?.view.chrome === 'fullscreen' &&
@@ -604,7 +598,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
         />
       )}
 
-      <main className="main-workspace" inert={rightIsFullscreen}>
+      <main id="main-content" className="main-workspace" aria-label={t('shell.mainWorkspace')} inert={rightIsFullscreen}>
         {/* A fullscreen page owns header.actions. Mount a replacement header
             only on failure, never transiently while that page is loading. */}
         {(!isFullscreenPluginView || !!retry(pending)) && (
@@ -621,11 +615,13 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
                   <PanelLeft size={16} />
                 </button>
               )}
-              <span className="workspace-header-title">
-                {activePluginView?.view.title ?? (activeViewId === 'host:plugins'
-                  ? t('plugin.hub.title')
-                  : activeViewId.replace('host:', 'Host · '))}
-              </span>
+              <h1 className="workspace-header-title">
+                {activePluginView
+                  ? localizeViewTitle(t, activePluginView.full_view_id, activePluginView.view.title)
+                  : activeViewId === 'host:plugins'
+                    ? t('plugin.hub.title')
+                    : activeViewId.replace('host:', 'Host · ')}
+              </h1>
             </div>
             <div className="workspace-header-right">
               <WorkspaceStatusBar
@@ -712,7 +708,8 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           {dock.bottom}
         </div>
       </main>
-      <div ref={dock.setRight} className={`rightbar-column-wrap${rightIsFullscreen ? ' fullscreen' : ''}`}
+      <div ref={dock.setRight} role="complementary" aria-label={t('shell.rightWorkbench')}
+        className={`rightbar-column-wrap${rightIsFullscreen ? ' fullscreen' : ''}`}
         style={{ display: showRightColumn ? 'flex' : 'none' }}>
         {rightIsFullscreen && <div className="host-panel-tools"><NotificationButton /></div>}
       </div>
