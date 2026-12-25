@@ -7,7 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { auditGeneratedDtos, rustTsProjects } from '../tests/e2e/lib/static_audit.mjs';
 import { extractRustTsExportsFromSource } from '../tests/e2e/lib/source_parsers.mjs';
 import { loadCargoWorkspaceGraph } from './lib/ci-graph.mjs';
-import { expandExportScope, parseExportArgs, reconcile, reconcileScoped, snapshot } from './export-ts.mjs';
+import {
+  expandExportScope,
+  mergeCrateSnapshots,
+  parseCompiledTestBinaries,
+  parseExportArgs,
+  reconcile,
+  reconcileScoped,
+  snapshot,
+} from './export-ts.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const web = 'apps/web/src/generated';
@@ -184,3 +192,71 @@ test('scoped export-ts expands shared output directories, checks only selected d
   assert.deepEqual([...apiScope.dirs], ['packages/plugin-contracts/src/generated']);
 });
 
+test('parseCompiledTestBinaries maps lib test executables strictly and fails closed on missing crates', (t) => {
+  const project = temp(t);
+  write(project, 'crates/a/Cargo.toml', '[package]\nname="crate-a"\nversion="0.1.0"\n');
+  write(project, 'crates/b/Cargo.toml', '[package]\nname="crate-b"\nversion="0.1.0"\n');
+  const projects = [
+    { name: 'crate-a', dir: 'crates/a' },
+    { name: 'crate-b', dir: 'crates/b' },
+  ];
+  const manifestA = path.join(project, 'crates/a/Cargo.toml');
+  const manifestB = path.join(project, 'crates/b/Cargo.toml');
+  const stdout = [
+    'non-json cargo banner line',
+    JSON.stringify({
+      reason: 'compiler-artifact',
+      manifest_path: manifestA,
+      profile: { test: false },
+      target: { kind: ['lib'] },
+      executable: '/tmp/not-a-test',
+    }),
+    JSON.stringify({
+      reason: 'compiler-artifact',
+      manifest_path: manifestA,
+      profile: { test: true },
+      target: { kind: ['bin'] },
+      executable: '/tmp/bin-test',
+    }),
+    JSON.stringify({
+      reason: 'compiler-artifact',
+      manifest_path: manifestA,
+      profile: { test: true },
+      target: { kind: ['lib'] },
+      executable: '/tmp/crate_a-abc',
+    }),
+    JSON.stringify({
+      reason: 'compiler-artifact',
+      manifest_path: manifestB,
+      profile: { test: true },
+      target: { kind: ['lib'] },
+      executable: '/tmp/crate_b-def',
+    }),
+  ].join('\n');
+
+  const binaries = parseCompiledTestBinaries(stdout, project, projects);
+  assert.equal(binaries.get('crate-a'), '/tmp/crate_a-abc');
+  assert.equal(binaries.get('crate-b'), '/tmp/crate_b-def');
+
+  assert.throws(
+    () => parseCompiledTestBinaries(stdout.split('\n').slice(0, 4).join('\n'), project, projects),
+    /Missing compiled lib test binary.*crate-b/,
+  );
+});
+
+test('mergeCrateSnapshots validates cross-crate same-directory imports and rejects same-directory duplicates', () => {
+  const withRef = binding('Alpha').replace('string;', 'import("./Beta").Beta;');
+  const merged = mergeCrateSnapshots([
+    { name: 'crate-a', files: new Map([[`${shared}/Alpha.ts`, withRef]]) },
+    { name: 'crate-b', files: new Map([[`${shared}/Beta.ts`, binding('Beta')]]) },
+  ]);
+  assert.equal(merged.size, 2);
+
+  assert.throws(
+    () => mergeCrateSnapshots([
+      { name: 'crate-a', files: new Map([[`${shared}/Same.ts`, binding('Same')]]) },
+      { name: 'crate-b', files: new Map([[`${shared}/Same.ts`, binding('Same')]]) },
+    ]),
+    /Duplicate DTO Same: emitted by both crate-a and crate-b/,
+  );
+});
