@@ -17,6 +17,73 @@
           "2.0.0"
         ]
       }
+    },
+    {
+      "id": "desktop-0.3.0",
+      "host_version": "0.3.0",
+      "client_version": "0.3.0",
+      "host_api": "0.2.0",
+      "max_schema_version": "2.2",
+      "channel": "stable",
+      "capabilities": [
+        "execution:process"
+      ],
+      "service_contracts": {
+        "agent-runtime": [
+          "0.3.14"
+        ],
+        "bot": [
+          "2.1.0",
+          "2.0.0",
+          "1.1.0",
+          "1.0.0"
+        ],
+        "bot-acp": [
+          "0.3.5"
+        ],
+        "bot-agent-bridge": [
+          "0.3.6"
+        ],
+        "cloud-edge": [
+          "0.2.11"
+        ],
+        "cloud-sandbox": [
+          "0.2.5"
+        ],
+        "cua": [
+          "0.3.9"
+        ],
+        "dev-workspace": [
+          "0.3.6"
+        ],
+        "llm-router": [
+          "0.3.7"
+        ],
+        "mcp": [
+          "0.3.5"
+        ],
+        "memory-graph": [
+          "0.3.6"
+        ],
+        "orchestration": [
+          "0.3.8"
+        ],
+        "plan-todo": [
+          "0.2.4"
+        ],
+        "ptc-wasm": [
+          "0.3.6"
+        ],
+        "skills-rules": [
+          "0.3.8"
+        ],
+        "tools-workspace": [
+          "0.3.5"
+        ],
+        "workflows": [
+          "0.3.8"
+        ]
+      }
     }
   ],
   "legacy_v1_caps": {
@@ -31,7 +98,7 @@
   "legacy_v1_upgrade_notes": {
     "agistack.bot": {
       "en": "Newer release v0.4.0 requires a newer AGI Stack Desktop/Host supporting Bot contract v2.1 (incompatible with v0.2.0); this client shows verified compatible versions up to v0.3.7.",
-      "zh-CN": "新版本 v0.4.0 需要支持 Bot v2.1 契约的更新版 AGI Stack Desktop/Host（当前 v0.2.0 不兼容，待新版客户端正式发布后可用）；当前客户端仅展示已验证兼容版本（最高 v0.3.7）。"
+      "zh-CN": "新版本 v0.4.0 需要支持 Bot v2.1 契约的更新版 AGI Stack Desktop/Host（当前 v0.2.0 不兼容，请升级至新版客户端后安装）；当前客户端仅展示已验证兼容版本（最高 v0.3.7）。"
     }
   },
   "package_overrides": {
@@ -41,7 +108,8 @@
         "bot": "^2.0.0"
       },
       "verified_baselines": [
-        "desktop-0.2.0"
+        "desktop-0.2.0",
+        "desktop-0.3.0"
       ]
     },
     "agistack.bot@0.3.7": {
@@ -50,7 +118,8 @@
         "bot": "^2.0.0"
       },
       "verified_baselines": [
-        "desktop-0.2.0"
+        "desktop-0.2.0",
+        "desktop-0.3.0"
       ]
     },
     "agistack.bot@0.4.0": {

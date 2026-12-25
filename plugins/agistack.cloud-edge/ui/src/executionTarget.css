@@ -1,11 +1,37 @@
+.edge-target-shell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 208px;
+  height: 28px;
+  box-sizing: border-box;
+  overflow: hidden;
+  font-size: 12px;
+}
+
 .edge-target {
   position: relative;
   display: inline-flex;
   align-items: center;
   min-width: 0;
   max-width: 100%;
+  flex: 0 1 auto;
   color: var(--text-secondary);
   font-size: 12px;
+}
+
+.edge-target.compact select {
+  max-width: 68px;
+  padding: 0 16px 0 20px;
+  font-size: 11px;
+}
+
+.edge-target.compact svg:first-child {
+  left: 4px;
+}
+
+.edge-target.compact svg:last-child {
+  right: 3px;
 }
 
 .edge-target svg {
@@ -44,8 +70,70 @@
   color: var(--text-primary);
 }
 
-.edge-target-error.pill {
-  max-width: 100%;
-  white-space: normal;
-  flex-wrap: wrap;
+.edge-target-confirm-bar.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: 208px;
+  max-width: 208px;
+  height: 28px;
+  padding: 1px 4px;
+  box-sizing: border-box;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.edge-target-copy {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  flex: 1 1 auto;
+  line-height: 11px;
+  font-size: 10px;
+  overflow: hidden;
+}
+
+.edge-target-copy strong,
+.edge-target-copy span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edge-target-copy strong {
+  font-weight: 600;
+}
+
+.edge-target-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 3px;
+}
+
+.edge-target-actions .btn.sm,
+.edge-target-error .btn.sm {
+  height: 20px;
+  min-height: 20px;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.edge-target-error.pill,
+.edge-target-notice.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 136px;
+  height: 28px;
+  padding: 1px 4px;
+  box-sizing: border-box;
+  font-size: 10px;
+  line-height: 11px;
+  overflow: hidden;
 }

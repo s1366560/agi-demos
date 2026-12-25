@@ -158,8 +158,11 @@ impl Ports for GroupPorts {
                     .iter()
                     .any(|h| h == &req_text)
                 {
-                    self.hold_entered.notify_waiters();
-                    self.hold_release.notified().await;
+                    let released = self.hold_release.notified();
+                    tokio::pin!(released);
+                    released.as_mut().enable();
+                    self.hold_entered.notify_one();
+                    released.await;
                 }
 
                 if let Some(reply) = self.llm_queue.lock().unwrap().pop_front() {

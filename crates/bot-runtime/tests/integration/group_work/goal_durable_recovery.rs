@@ -116,11 +116,8 @@ async fn room_stagnation_continue_verdict_enqueues_deferred_active_goal_check() 
         }))
     });
 
-    let runner = tokio::spawn({
-        let rt = rt.clone();
-        async move { rt.serve().await }
-    });
-    // Pause goal for first 2 pings so only ping #3 hits streak=3 with an active goal.
+    // Pause goal before starting the worker so the initial auto-advance check
+    // enqueued by `start` cannot race to complete the goal before `pause` runs.
     rt.mutate_room_goal(
         &c,
         BotGroupGoalCommand {
@@ -131,6 +128,10 @@ async fn room_stagnation_continue_verdict_enqueues_deferred_active_goal_check() 
     )
     .await
     .unwrap();
+    let runner = tokio::spawn({
+        let rt = rt.clone();
+        async move { rt.serve().await }
+    });
     for idx in 1..=2 {
         let dm_job = rt
             .send(&c, msg(&admin_dm, &format!("Ping room {idx}")))

@@ -134,10 +134,9 @@ function normalizeDshV1Index(doc, trustedKeyIds) {
   };
 }
 
-export function loadBaseline(filePath, { trustedKeyIds = [] } = {}) {
-  const doc = JSON.parse(readFileSync(filePath, 'utf8'));
+export function normalizeBaselineDocument(doc, { trustedKeyIds = [], sourceLabel = 'baseline' } = {}) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
-    throw new Error(`Invalid baseline JSON at ${filePath}`);
+    throw new Error(`Invalid baseline JSON at ${sourceLabel}`);
   }
   if ((doc.version === 1 || doc.version === 2) && Array.isArray(doc.packages)) {
     return normalizeDshV1Index(doc, trustedKeyIds);
@@ -148,7 +147,12 @@ export function loadBaseline(filePath, { trustedKeyIds = [] } = {}) {
       ...doc,
     };
   }
-  throw new Error(`Unsupported baseline format at ${filePath} (expected release-state schema_version=1 or DSH v1 index.json)`);
+  throw new Error(`Unsupported baseline format at ${sourceLabel} (expected release-state schema_version=1 or DSH v1/v2 index.json)`);
+}
+
+export function loadBaseline(filePath, { trustedKeyIds = [] } = {}) {
+  const doc = JSON.parse(readFileSync(filePath, 'utf8'));
+  return normalizeBaselineDocument(doc, { trustedKeyIds, sourceLabel: filePath });
 }
 
 function resolveVersionFloors(versions) {

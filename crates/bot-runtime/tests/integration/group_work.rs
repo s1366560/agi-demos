@@ -153,8 +153,11 @@ impl Ports for GroupWorkPorts {
                     }
                 };
                 if should_hold {
+                    let released = self.hold_release.notified();
+                    tokio::pin!(released);
+                    released.as_mut().enable();
                     self.hold_entered.notify_one();
-                    self.hold_release.notified().await;
+                    released.await;
                 }
 
                 if let Some(next) = self.llm_queue.lock().unwrap().pop_front() {

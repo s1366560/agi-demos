@@ -152,9 +152,11 @@ pub async fn tool_bash_with_root_options(
     opts: BashExecOptions<'_>,
 ) -> CoreResult<String> {
     let args: BashArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid bash args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid bash args: {e}")))?;
     if args.command.trim().is_empty() {
-        return Err(CoreError::Tool("bash command must not be empty".into()));
+        return Err(CoreError::ToolRejected(
+            "bash command must not be empty".into(),
+        ));
     }
     let timeout_ms = args
         .timeout_ms
@@ -288,7 +290,7 @@ pub(crate) async fn tool_worktree_with_roots(
     subprocess: Option<&dyn SubprocessPort>,
 ) -> CoreResult<String> {
     let args: WorktreeArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid worktree args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid worktree args: {e}")))?;
     let labeled = crate::workspace_roots::workspace_root_labels(roots);
     let selected = match args.folder_root.as_deref() {
         Some(raw) => labeled
@@ -389,7 +391,7 @@ fn default_fetch_bytes() -> usize {
 /// IPv4-mapped IPv6, CGNAT, metadata IPs, DNS rebinding) and streaming with a hard byte cap.
 pub async fn tool_web_fetch(input_json: &str) -> CoreResult<String> {
     let args: WebFetchArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid web_fetch args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid web_fetch args: {e}")))?;
     let cap = args.max_bytes.clamp(1024, 256 * 1024);
     let policy = NetGuardPolicy::global_for(agistack_net_guard::NetworkPurpose::WebFetch)
         .with_timeout(Duration::from_secs(20))
@@ -682,9 +684,67 @@ mod tests {
                         err.to_string().contains("SSRF_DENIED"),
                         "expected SSRF_DENIED for {bad}, got {err}"
                     );
+                    assert!(
+                        matches!(err, CoreError::Tool(_)),
+                        "SSRF policy denial for {bad} must retain CoreError::Tool, got {err:?}"
+                    );
                 }
             },
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn local_input_errors_return_tool_rejected_while_security_checks_stay_tool_error() {
+        let missing_url = tool_web_fetch("{}").await.unwrap_err();
+        assert!(
+            matches!(missing_url, CoreError::ToolRejected(_)),
+            "expected ToolRejected for missing url, got {missing_url:?}"
+        );
+
+        let ws = tempfile::tempdir().unwrap();
+        let bad_bash = tool_bash_with_root_options(
+            &[ws.path().to_path_buf()],
+            "{}",
+            BashExecOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(bad_bash, CoreError::ToolRejected(_)));
+
+        let empty_bash = tool_bash_with_root_options(
+            &[ws.path().to_path_buf()],
+            r#"{"command":"   "}"#,
+            BashExecOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(empty_bash, CoreError::ToolRejected(_)));
+
+        let bad_docker_image = tool_bash_with_root_options(
+            &[ws.path().to_path_buf()],
+            r#"{"command":"echo ok"}"#,
+            BashExecOptions {
+                backend: SandboxBackendMode::Docker,
+                docker_image: "-malicious",
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(bad_docker_image, CoreError::Tool(_)),
+            "security check must stay CoreError::Tool, got {bad_docker_image:?}"
+        );
+
+        let bad_worktree = tool_worktree_with_roots(
+            &[ws.path().to_path_buf()],
+            "{}",
+            SandboxMode::WorkspaceWrite,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(bad_worktree, CoreError::ToolRejected(_)));
     }
 }

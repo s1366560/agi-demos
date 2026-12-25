@@ -91,7 +91,7 @@ pub async fn tool_memory_save(
     input_json: &str,
 ) -> CoreResult<String> {
     let args: MemorySaveArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid memory_save args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid memory_save args: {e}")))?;
     let text = format!("{}\n{}", args.title, args.content);
     let memory = Memory {
         id: format!("mem-{}", uuid::Uuid::new_v4()),
@@ -163,7 +163,7 @@ pub async fn tool_memory_search(
     input_json: &str,
 ) -> CoreResult<String> {
     let args: MemorySearchArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid memory_search args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid memory_search args: {e}")))?;
     let limit = args.limit.clamp(1, 50);
     let keyword_hits = repo
         .search_by_project(project_id, &args.query, limit.saturating_mul(2))
@@ -250,7 +250,7 @@ pub async fn tool_graph_query(
     input_json: &str,
 ) -> CoreResult<String> {
     let args: GraphQueryArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid graph_query args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid graph_query args: {e}")))?;
     let seeds = graph
         .search_entities(project_id, &args.query, args.limit.clamp(1, 20))
         .await?;
@@ -275,12 +275,12 @@ pub async fn tool_graph_upsert(
     input_json: &str,
 ) -> CoreResult<String> {
     let args: GraphUpsertArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid graph_upsert args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid graph_upsert args: {e}")))?;
     let src_name = args.source.trim();
     let dst_name = args.target.trim();
     let rel_name = args.relation.trim();
     if src_name.is_empty() || dst_name.is_empty() || rel_name.is_empty() {
-        return Err(CoreError::Tool(
+        return Err(CoreError::ToolRejected(
             "graph_upsert requires non-empty source, relation, and target".into(),
         ));
     }
@@ -350,4 +350,56 @@ fn fnv1a_32(bytes: &[u8]) -> u32 {
         hash = hash.wrapping_mul(0x01000193);
     }
     hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agistack_adapters_mem::{InMemoryGraphStore, InMemoryMemoryRepository};
+
+    #[tokio::test]
+    async fn invalid_memory_and_graph_args_return_tool_rejected_without_touching_storage() {
+        let repo: Arc<dyn MemoryRepository> = Arc::new(InMemoryMemoryRepository::new());
+        let graph: Arc<dyn GraphStore> = Arc::new(InMemoryGraphStore::new());
+
+        assert!(matches!(
+            tool_memory_save("default", &repo, None, None, "{}")
+                .await
+                .unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tool_memory_search("default", &repo, None, None, "{}")
+                .await
+                .unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tool_graph_query("default", &graph, "{}").await.unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tool_graph_upsert("default", &graph, "{}")
+                .await
+                .unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tool_graph_upsert(
+                "default",
+                &graph,
+                r#"{"source":" ","relation":"rel","target":"b"}"#
+            )
+            .await
+            .unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(repo
+            .list_by_project("default", 10, 0)
+            .await
+            .unwrap()
+            .is_empty());
+        let (entities, rels) = graph.project_slice("default").await.unwrap();
+        assert!(entities.is_empty() && rels.is_empty());
+    }
 }

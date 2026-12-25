@@ -26,19 +26,19 @@ const [turn] = assembleTimeline([
 ]);
 afterEach(cleanup);
 
-it('opens a notification directly on the corresponding execution and keeps evidence when switching steps', () => {
+it('opens a notification directly on the corresponding execution and switches focus between steps', () => {
   const fetch = vi.fn();
   render(<TimelineTurnView turn={turn} isLatestTurn={false}
     reviewTarget={{operationId:'child',callId:'reused',step:2,seq:6,token:'jump'}}
     toolReview={<ToolReview sessionId="s" operationId="child" routes={{fetch}}
       receipt={{...receipt,tool_reviews:results}} />} />);
-  expect(screen.getAllByRole('textbox')).toHaveLength(2);
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(screen.getAllByText('Stop tracking')).toHaveLength(2);
   const headers = screen.getAllByTestId('timeline-tool-reused').map(row=>row.querySelector('[role=button]'));
   expect(headers[1]).toHaveFocus();
-  fireEvent.change(screen.getAllByRole('textbox')[1],{target:{value:'draft'}});
   fireEvent.click(screen.getAllByText('View execution')[0]);
   expect(headers[0]).toHaveFocus();
-  expect(screen.getAllByRole('textbox')[1]).toHaveValue('draft');
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -47,7 +47,7 @@ it('prevents a legacy or mismatched receipt from picking one of two indistinguis
   const fetch = vi.fn().mockResolvedValue(mock);
   render(<TimelineTurnView turn={turn} isLatestTurn
     toolReview={<ToolReview sessionId="s" operationId="child" routes={{fetch}} />} />);
-  fireEvent.click(screen.getByText('Review evidence'));
+  fireEvent.click(screen.getByText('Inspect tool status'));
   await screen.findByRole('alert');
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(fetch.mock.calls).toEqual([['/operations/child?session_id=s']]);
@@ -65,4 +65,33 @@ it('keeps resolved items available without a new reminder or any execution actio
   expect(screen.getAllByText('View execution')).toHaveLength(2);
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('distinguishes proven non-execution from both historical unconfirmed and dispatched unknown outcomes', () => {
+  const mkTurn = (error: { code: string; name: string; effect?: 'none' | 'unknown' }) =>
+    assembleTimeline([
+      event(1, { type: 'turn_start', data: { turn: 1 } }),
+      event(2, { type: 'user_message', data: { message_id: 'op-1', source: { kind: 'user' }, content: [] } }),
+      event(3, { type: 'tool_call', data: { turn: 1, step: 1, call_id: 'c1', name: 'web_fetch', raw_arguments: '{}' } }),
+      event(4, { type: 'tool_result', data: { turn: 1, step: 1, call_id: 'c1', content: [], is_error: true, error } }),
+      event(5, { type: 'turn_end', data: { turn: 1, reason: 'error' } }),
+    ])[0];
+
+  const provenNone = mkTurn({ code: 'EXECUTION_FAILED', name: 'ToolError', effect: 'none' });
+  const { rerender } = render(
+    <TimelineTurnView turn={provenNone} isLatestTurn progress={<button>Resume</button>} onRetry={vi.fn()} />,
+  );
+  expect(screen.queryByText(/Tool outcome unconfirmed/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Resume' })).toBeInTheDocument();
+
+  const legacyUnconfirmed = mkTurn({ code: 'EXECUTION_FAILED', name: 'ToolError' });
+  rerender(<TimelineTurnView turn={legacyUnconfirmed} isLatestTurn progress={<button>Resume</button>} onRetry={vi.fn()} />);
+  expect(screen.getByText(/Tool outcome unconfirmed/)).toBeInTheDocument();
+  expect(screen.getByText(/paused safely without retrying/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Resume|Retry|Regenerate/ })).toBeNull();
+
+  const dispatchedUnknown = mkTurn({ code: 'EXECUTION_FAILED', name: 'ToolError', effect: 'unknown' });
+  rerender(<TimelineTurnView turn={dispatchedUnknown} isLatestTurn progress={<button>Resume</button>} onRetry={vi.fn()} />);
+  expect(screen.getByText(/Tool outcome unconfirmed/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Resume|Retry|Regenerate/ })).toBeNull();
 });

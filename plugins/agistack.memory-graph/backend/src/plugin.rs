@@ -179,10 +179,12 @@ impl ZeroPrivilegePlugin for MemoryGraphPlugin {
                             vectors: res.vectors_for_tenant(&tenant_id),
                             embedder: emb,
                         };
-                        let output = th
-                            .call(&name, &raw)
-                            .await
-                            .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                        let output = th.call(&name, &raw).await.map_err(|e| match e {
+                            agistack_core::ports::CoreError::ToolRejected(msg) => {
+                                env.reject_tool(msg)
+                            }
+                            other => RuntimeError::Other(other.to_string()),
+                        })?;
                         Ok(json!({ "output": output }))
                     })
                 }),
@@ -505,5 +507,25 @@ mod tests {
             host.tool_risk("unknown_memory_tool"),
             ToolRiskMetadata::fail_closed()
         );
+    }
+
+    #[tokio::test]
+    async fn memory_graph_invalid_args_return_tool_rejected() {
+        let store = agistack_storage_sqlite::SqliteStore::open_in_memory().unwrap();
+        let host = MemoryGraphToolHost {
+            project_id: "default".into(),
+            memories: Arc::new(store.memories()),
+            graph: Arc::new(store.graph()),
+            vectors: None,
+            embedder: None,
+        };
+        assert!(matches!(
+            host.call("memory_search", "{}").await.unwrap_err(),
+            agistack_core::ports::CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            host.call("graph_query", "{}").await.unwrap_err(),
+            agistack_core::ports::CoreError::ToolRejected(_)
+        ));
     }
 }

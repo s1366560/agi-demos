@@ -369,6 +369,27 @@ stateDiagram-v2
 1. **优先合入窗口**：在 `#256` 紧急修复与 `#253`/`#254` 按协调顺序合入并完成一次绿色发布后，再初始化 `market/release-state.json` 并开启严格门禁，避免中途强迫在途大 PR 返工。
 2. **若切换时仍有带手工版本号的旧分支**：PR 预检先运行 **Warn-Only（宽限期）** 提示将版本改动迁移为 `.changesets/*.json` 并还原版本文件，确认无未迁旧 PR 后再开启 Hard-Fail 门禁。
 
+### 7.4 Stage 4B 正式切换运行手册与旧分支迁移步骤
+
+Stage 4B 切换后，`market/release-state.json` 记录当前已签名发布的受审计基线，PR 与主线按以下闭环运行：
+
+1. **普通开发 PR（零版本编辑）**：
+   - 修改已有插件自有源码时，保持 `plugins/agistack.*/agistack-plugin.toml`、`backend/Cargo.toml`、`ui/package.json`、`Cargo.lock` 与 `origin/main` 一致，并新增独立 `.changesets/<unique-id>.json` 声明变更等级（`patch`/`minor`/`major`/`prerelease`/`graduate`）。
+   - `CI` 的 `pr-gate --pr-merge` 自动校验 changeset 合法性、禁止对已发布插件手工改版本、要求直接插件源码改动声明 changeset，并执行契约连续性审计（无签名密钥、不发包）。
+   - 已有手工预填版本号的旧分支迁移命令：
+     ```bash
+     git checkout origin/main -- plugins/<plugin-id>/agistack-plugin.toml plugins/<plugin-id>/backend/Cargo.toml plugins/<plugin-id>/ui/package.json Cargo.lock
+     # 新增 .changesets/<unique-id>.json 后本地校验：
+     node scripts/plugin-governance/cli.mjs pr-gate --base-ref origin/main
+     ```
+2. **统一 Release PR（唯一正式版本分配，计划与已发布状态严格分离）**：
+   - 基于最新绿色 `main` 运行 `plan` 生成计划（在 bootstrap 无历史摘要基线上必须显式传入 `--base-ref <ref>`、`--changed-files <list>` 或 Layer-2 payload 校验，缺变更影响证据时 fail-closed 阻断 `BLOCK_MISSING_CHANGE_IMPACT_EVIDENCE`，避免共享依赖修改被静默复用）；随后执行 `apply-plan --plan <file> --write` 事务式同步清单、`Cargo.lock`、归档已消费 changeset，并**仅写入 `market/release-plan.json`**；在真实签名发布并部署上线前，**绝不预修改 `market/release-state.json`** 或清空既有真实 `archive_sha256`/历史回执。
+   - `pr-gate --pr-merge` 与 `Plugin Market Index` 预检按 `HEAD^1:market/release-state.json` 及线上受信签名 `v2/index.json` + `.sig` 校验计划完整性、`content_digest`（在拼装生成 MCP 二进制前的干净检出树上）、版本一致性、计划/状态分离约束与 Client-First 门禁。
+3. **主线串行发布、未变复用与发布后账本刷新 PR**：
+   - 仅 `Plugin Market Index`（`main` 上）拥有官方插件发布归属；`plugin-release.yml` 硬拒绝绕过 `main` 抢发 `agistack.*` 官方插件。
+   - `plugin-programs.yml` 与 `plugin-market-index.yml` 共用同一份校验 `v2/index.json` + `v2/index.json.sig` 与 GitHub Releases 的 `publish-dispatch`：`INDEX_ONLY_REUSE_PUBLISHED` / `PLAN_ALREADY_FULFILLED_INDEX_ONLY`（`publish_targets = []`，不重打包、不覆写既有 Release，同时允许在不可变 GitHub Release 资产完好时仅修复索引）；`EXECUTE_RELEASE_PLAN` 仅打包签名尚未完成上线的计划项，并通过 Phase 1 `--same-payload-as` 全量验签后再执行 Phase 2 写入与原子双索引 Pages 部署。
+   - 发布上线后，通过独立**发布后账本刷新 PR**（仅更新 `market/release-state.json` 及可选移除已完成的 `market/release-plan.json`）执行 `init-release-state --v2-index ... --v2-sig ... --out market/release-state.json`：自动继承本次已完成计划中已发布包的 `content_digest`（不吞并发布后新合入开发 PR 的未发布源码改动），并原样保留未发布包的既有/空来源摘要与历史 `version_digests`；`pr-gate` 以 `ledger_refresh_pr` 路径校验已合入计划授权、未变包 `archive_sha256` 与历史来源摘要不可变，`Plugin Market Index` 预检则用真实 Ed25519 签名线上 `v2/index.json` 逐版本核对 `archive_sha256`/`version_digests`（含稳定版与预发布并存场景），未发布伪造摘要或错位版本均 fail-closed 阻断。
+
 ---
 
 ## 8. Stage 4 合成防御验收矩阵（规划）

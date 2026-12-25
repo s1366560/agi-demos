@@ -346,7 +346,7 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                         if name == "web_fetch" && roots.is_empty() {
                             let output = agistack_tools_builtin::exec_tools::tool_web_fetch(&raw)
                                 .await
-                                .map_err(|e| RuntimeError::Other(e.to_string()))?;
+                                .map_err(|e| map_tool_error(&env, e))?;
                             return Ok(json!({"output": selected.present(output)?}));
                         }
                         let guarded = matches!(
@@ -383,12 +383,7 @@ impl ZeroPrivilegePlugin for WorkspaceToolsPlugin {
                                 },
                             )
                             .await
-                            .map_err(|e| match e {
-                                agistack_core::ports::CoreError::ToolRejected(msg) => {
-                                    env.reject_tool(msg)
-                                }
-                                other => RuntimeError::Other(other.to_string()),
-                            })?;
+                            .map_err(|e| map_tool_error(&env, e))?;
                         Ok(json!({ "output": selected.present(output)? }))
                     })
                 }),
@@ -577,5 +572,42 @@ impl PluginFactory for WorkspaceToolsFactory {
                 .with_file_locks(self.locks.clone()),
         );
         Arc::new(plugin)
+    }
+}
+
+fn map_tool_error(
+    env: &agistack_plugin_sdk::native::EventEnvelope,
+    err: agistack_core::ports::CoreError,
+) -> RuntimeError {
+    match err {
+        agistack_core::ports::CoreError::ToolRejected(msg) => env.reject_tool(msg),
+        other => RuntimeError::Other(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod web_fetch_rejection_tests {
+    use super::*;
+    use agistack_core::ports::CoreError;
+    use agistack_plugin_sdk::native::EventEnvelope;
+
+    #[test]
+    fn map_tool_error_preserves_non_rejected_ssrf_and_forwards_rejection_reason() {
+        let env = EventEnvelope::new(
+            tool_invoke_topic("web_fetch"),
+            "agistack.agent-runtime",
+            &PrincipalContext::local_desktop(),
+            json!({"session_id": "s1", "arguments": {}}),
+        );
+        let rejected = map_tool_error(
+            &env,
+            CoreError::ToolRejected("invalid web_fetch args".into()),
+        );
+        assert!(rejected.to_string().contains("invalid web_fetch args"));
+        let ssrf = map_tool_error(
+            &env,
+            CoreError::Tool("SSRF_DENIED: disallowed URL scheme 'file'".into()),
+        );
+        assert!(matches!(ssrf, RuntimeError::Other(ref msg) if msg.contains("SSRF_DENIED")));
     }
 }
