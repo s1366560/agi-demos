@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "llm-router-local-provider-logos",
+  "summary": "Render bundled monochrome SVG provider and lab icons in ProviderLogo without blocked external image requests",
+  "changes": [
+    {
+      "plugin_id": "agistack.llm-router",
+      "bump": "patch",
+      "reason": "Replace external models.dev logo img requests blocked by plugin-frame CSP with bundled monochrome SVG icons and monogram fallback"
+    }
+  ]
+}
