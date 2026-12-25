@@ -40,16 +40,20 @@ pub enum ApprovalDecision {
     Answer { text: String },
 }
 
-struct WaiterEntry {
+pub(crate) fn decision_matches_kind(is_ask_user: bool, decision: &ApprovalDecision) -> bool {
+    matches!(decision, ApprovalDecision::Answer { .. }) == is_ask_user
+}
+
+pub(super) struct WaiterEntry {
     tenant_id: String,
     tool_name: String,
     tx: oneshot::Sender<ApprovalDecision>,
 }
 
 #[derive(Default)]
-struct LedgerState {
+pub(super) struct LedgerState {
     inline_broker_attached: bool,
-    pending: BTreeMap<(String, String), PendingApproval>,
+    pub(super) pending: BTreeMap<(String, String), PendingApproval>,
     /// Inline approval metadata staged by `PreExecutePolicy` while an attached
     /// `ApprovalBroker` finishes async tenant verification before atomically
     /// promoting into `pending` + `waiters`. Hidden from `list_pending()`.
@@ -58,14 +62,14 @@ struct LedgerState {
     /// Approved one-shot fingerprints `(session_id, canonical_fingerprint)` consumed on next call.
     once_fingerprints: BTreeMap<(String, String), usize>,
     /// Live inline suspended approval waiters keyed by `(session_id, call_id)`.
-    waiters: BTreeMap<(String, String), WaiterEntry>,
+    pub(super) waiters: BTreeMap<(String, String), WaiterEntry>,
 }
 
 /// Thread-safe HITL approval ledger shared between `PermissionPresetPolicy`,
 /// `ApprovalBroker`, `HarnessRuntime`, and HTTP/WS/ACP resolution endpoints.
 #[derive(Clone)]
 pub struct ApprovalLedger {
-    inner: Arc<RwLock<LedgerState>>,
+    pub(super) inner: Arc<RwLock<LedgerState>>,
     waiter_version_tx: Arc<watch::Sender<u64>>,
 }
 
@@ -84,7 +88,7 @@ impl ApprovalLedger {
         }
     }
 
-    fn notify_waiter_change(&self) {
+    pub(super) fn notify_waiter_change(&self) {
         self.waiter_version_tx
             .send_modify(|v| *v = v.wrapping_add(1));
     }
@@ -387,6 +391,13 @@ impl ApprovalLedger {
                             "session '{session_id}' tenant ownership changed"
                         )));
                     }
+                }
+                let is_ask_user = guard.pending.get(&key).map_or_else(
+                    || existing.tool_name == "ask_user",
+                    |p| p.kind == "ask_user",
+                );
+                if !decision_matches_kind(is_ask_user, &decision) {
+                    return Ok(false);
                 }
             } else {
                 return Ok(false);

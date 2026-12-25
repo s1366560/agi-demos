@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { ApprovalCard } from './ApprovalCard';
+import { ApprovalCard, type ResolveApprovalOutcome } from './ApprovalCard';
 import { ChatStatusCards } from './ChatStatusCards';
 import { ComposerDock } from './composer/ComposerDock';
 import { ComposerGate } from './composer/ComposerGate';
@@ -61,7 +61,11 @@ export interface ChatWorkbenchProps {
   onSteer: (message: string, turn?: number) => void | Promise<boolean | void>;
   onCancel: (turn?: number) => void;
   onFork: (atSeq?: number) => void;
-  onResolveApproval?: (callId: string, decision: string, text?: string) => void | Promise<void>;
+  onResolveApproval?: (
+    callId: string,
+    decision: string,
+    text?: string,
+  ) => void | ResolveApprovalOutcome | Promise<void | ResolveApprovalOutcome>;
   onOpenPermissionsSettings?: () => void;
   onChangeExecutionMode?: (mode: 'execute' | 'plan') => void;
   onApprovePlan?: (approve: boolean, feedback?: string) => void | Promise<void>;

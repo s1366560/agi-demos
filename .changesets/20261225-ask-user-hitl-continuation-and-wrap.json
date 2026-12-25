@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "20261225-ask-user-hitl-continuation-and-wrap",
+  "summary": "Fix ordinary ask_user HITL continuation after parking or restart and prevent long option overflow in Agent Runtime UI",
+  "changes": [
+    {
+      "plugin_id": "agistack.agent-runtime",
+      "bump": "patch",
+      "prerelease_tag": null,
+      "reason": "Restore fenced ordinary ask_user continuation and post-restart question/option hydration while preserving security approval and unknown-outcome fences, and wrap long option buttons cleanly inside the prompt card across narrow viewports"
+    }
+  ]
+}

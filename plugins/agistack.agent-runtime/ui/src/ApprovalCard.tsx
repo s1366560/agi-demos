@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CheckCheck, MessageCircleQuestion, ShieldAlert, X } from 'lucide-react';
 
 import { useI18n } from '@agistack/plugin-ui-sdk';
@@ -6,10 +6,21 @@ import { translateLocal } from './locale';
 
 import type { PendingApprovalDto } from '@agistack/plugin-contracts/generated/PendingApprovalDto';
 
+export interface ResolveApprovalOutcome {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  operationId?: string;
+}
+
 export interface ApprovalCardProps {
   approval: PendingApprovalDto;
   busy?: boolean;
-  onResolve: (callId: string, decision: string, text?: string) => void;
+  onResolve: (
+    callId: string,
+    decision: string,
+    text?: string,
+  ) => void | ResolveApprovalOutcome | Promise<void | ResolveApprovalOutcome>;
 }
 
 function formatApprovalArguments(toolName: string, rawArguments: string): string {
@@ -44,9 +55,30 @@ export function ApprovalCard({
   onResolve,
 }: ApprovalCardProps): React.JSX.Element {
   const { t, locale } = useI18n();
+  const zh = locale === 'zh-CN';
   const [reply, setReply] = useState('');
   const [denyReason, setDenyReason] = useState('');
+  const [localBusy, setLocalBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: 'status' | 'error'; text: string } | null>(null);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
   const isQuestion = approval.kind === 'ask_user';
+  const isBusy = busy || localBusy;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setReply('');
+    setDenyReason('');
+    setLocalBusy(false);
+    setFeedback(null);
+    inFlightRef.current = false;
+  }, [approval.call_id]);
 
   const formattedArgs = useMemo(
     () =>
@@ -56,59 +88,101 @@ export function ApprovalCard({
     [approval.raw_arguments, approval.tool_name, isQuestion],
   );
 
-  const submitAnswer = (): void => {
-    const trimmed = reply.trim();
-    if (busy || !trimmed) return;
-    onResolve(approval.call_id, 'answer', trimmed);
-    setReply('');
+  const submitQuestionAnswer = async (text: string, clearReplyOnSuccess: boolean): Promise<void> => {
+    const trimmed = text.trim();
+    if (isBusy || inFlightRef.current || !trimmed) return;
+    inFlightRef.current = true;
+    setLocalBusy(true);
+    setFeedback(null);
+    try {
+      const result = await onResolve(approval.call_id, 'answer', trimmed);
+      if (!mountedRef.current) return;
+      if (result && typeof result === 'object' && 'ok' in result) {
+        if (result.ok) {
+          if (clearReplyOnSuccess) setReply('');
+          setFeedback({
+            kind: 'status',
+            text:
+              result.message ||
+              (zh
+                ? '回复已接收，正在原会话继续处理。'
+                : 'Reply received; continuing in this session.'),
+          });
+        } else {
+          setFeedback({
+            kind: 'error',
+            text:
+              result.message ||
+              (zh
+                ? '回复未能提交，已保留当前草稿。'
+                : 'Reply could not be submitted. Your draft has been kept.'),
+          });
+        }
+      } else if (clearReplyOnSuccess) {
+        setReply('');
+      }
+    } catch {
+      if (!mountedRef.current) return;
+      setFeedback({
+        kind: 'error',
+        text: zh
+          ? '回复提交失败，已保留当前草稿。'
+          : 'Reply submission failed. Your draft has been kept.',
+      });
+    } finally {
+      inFlightRef.current = false;
+      if (mountedRef.current) setLocalBusy(false);
+    }
   };
 
   useEffect(() => {
-    if (isQuestion || busy) return undefined;
+    if (isQuestion || isBusy) return undefined;
     const handleKeyDown = (e: KeyboardEvent): void => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         const reason = denyReason.trim();
-        onResolve(approval.call_id, 'deny', reason || undefined);
+        void onResolve(approval.call_id, 'deny', reason || undefined);
         return;
       }
       if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
         e.preventDefault();
-        onResolve(approval.call_id, 'approve_once');
+        void onResolve(approval.call_id, 'approve_once');
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [approval.call_id, busy, denyReason, isQuestion, onResolve]);
+  }, [approval.call_id, denyReason, isBusy, isQuestion, onResolve]);
+
+  const cardLabel = isQuestion
+    ? t('hitl.agentQuestion')
+    : t('hitl.approvalRequired', { tool: approval.tool_name });
 
   return (
     <section
-      className={`hitl-banner ${busy ? 'busy' : ''}`.trim()}
-      role="alert"
+      className={`hitl-banner ${isBusy ? 'busy' : ''}`.trim()}
+      role={isQuestion ? 'region' : 'alert'}
+      aria-label={cardLabel}
+      aria-busy={isBusy || undefined}
       data-testid={`approval-card-${approval.call_id}`}
     >
       <div className="hitl-header">
         <div className="hitl-title-group">
-          <span className="pill warn caps">
-            {isQuestion
-              ? t('hitl.agentQuestion')
-              : t('hitl.approvalRequired', { tool: approval.tool_name })}
-          </span>
+          <span className="pill warn caps">{cardLabel}</span>
           {isQuestion ? (
-            <MessageCircleQuestion size={15} style={{ color: 'var(--warning-text)' }} />
+            <MessageCircleQuestion size={15} style={{ color: 'var(--warning-text)', flexShrink: 0 }} />
           ) : (
-            <ShieldAlert size={15} style={{ color: 'var(--warning-text)' }} />
+            <ShieldAlert size={15} style={{ color: 'var(--warning-text)', flexShrink: 0 }} />
           )}
-          <span className="mono" style={{ color: 'var(--text-muted)' }}>
+          <span className="mono hitl-call-id" style={{ color: 'var(--text-muted)' }}>
             {approval.call_id}
           </span>
         </div>
         <span className="hitl-status">
           <span className="status-dot warn" />
-          {busy ? t('hitl.resolving') : t('hitl.awaitingHuman')}
+          {isBusy ? t('hitl.resolving') : t('hitl.awaitingHuman')}
         </span>
       </div>
 
@@ -117,48 +191,61 @@ export function ApprovalCard({
       {formattedArgs && <pre className="code-well">{formattedArgs}</pre>}
 
       {isQuestion ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div className="hitl-question-body">
           {approval.options.length > 0 && (
-            <div className="hitl-actions">
-              {approval.options.map((opt) => (
+            <div className="hitl-question-options" role="group" aria-label={cardLabel}>
+              {approval.options.map((opt, idx) => (
                 <button
-                  key={opt}
+                  key={`${idx}-${opt}`}
                   type="button"
-                  className="btn"
-                  disabled={busy}
-                  onClick={() => onResolve(approval.call_id, 'answer', opt)}
+                  className="btn hitl-option-btn"
+                  disabled={isBusy}
+                  onClick={() => void submitQuestionAnswer(opt, false)}
                 >
                   {opt}
                 </button>
               ))}
             </div>
           )}
-          <div className="hitl-actions">
+          <form
+            className="hitl-question-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitQuestionAnswer(reply, true);
+            }}
+          >
             <input
               type="text"
-              className="text-input"
-              style={{ flex: 1, minWidth: 200 }}
+              className="text-input hitl-question-input"
+              aria-label={t('hitl.answerPlaceholder')}
               placeholder={t('hitl.answerPlaceholder')}
               value={reply}
-              disabled={busy}
+              disabled={isBusy}
               onChange={(e) => setReply(e.target.value)}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Enter') {
+                if ((e.nativeEvent.isComposing || e.keyCode === 229) && e.key === 'Enter') {
                   e.preventDefault();
-                  submitAnswer();
                 }
               }}
             />
             <button
-              type="button"
-              className="btn primary"
-              disabled={busy || !reply.trim()}
-              onClick={submitAnswer}
+              type="submit"
+              className="btn primary hitl-submit-btn"
+              disabled={isBusy || !reply.trim()}
             >
-              {busy ? t('hitl.resolving') : t('hitl.submitAnswer')}
+              {isBusy ? t('hitl.resolving') : t('hitl.submitAnswer')}
             </button>
-          </div>
+          </form>
+          {feedback && (
+            <div
+              className={`hitl-feedback ${feedback.kind}`}
+              role={feedback.kind === 'error' ? 'alert' : 'status'}
+              aria-live={feedback.kind === 'error' ? 'assertive' : 'polite'}
+              data-testid="hitl-question-feedback"
+            >
+              {feedback.text}
+            </div>
+          )}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -166,8 +253,8 @@ export function ApprovalCard({
             <button
               type="button"
               className="btn primary"
-              disabled={busy}
-              onClick={() => onResolve(approval.call_id, 'approve_once')}
+              disabled={isBusy}
+              onClick={() => void onResolve(approval.call_id, 'approve_once')}
             >
               <Check size={14} />
               {t('hitl.approveOnce')}
@@ -175,8 +262,8 @@ export function ApprovalCard({
             <button
               type="button"
               className="btn"
-              disabled={busy}
-              onClick={() => onResolve(approval.call_id, 'approve_session')}
+              disabled={isBusy}
+              onClick={() => void onResolve(approval.call_id, 'approve_session')}
             >
               <CheckCheck size={14} />
               {t('hitl.approveSession')}
@@ -184,20 +271,20 @@ export function ApprovalCard({
             <input
               type="text"
               className="text-input"
-              style={{ flex: 1, minWidth: 180 }}
+              style={{ flex: '1 1 160px', minWidth: 0, maxWidth: '100%' }}
               aria-label={translateLocal('hitl.denyReasonPlaceholder', locale, t)}
               placeholder={translateLocal('hitl.denyReasonPlaceholder', locale, t)}
               value={denyReason}
-              disabled={busy}
+              disabled={isBusy}
               onChange={(e) => setDenyReason(e.target.value)}
             />
             <button
               type="button"
               className="btn danger"
-              disabled={busy}
+              disabled={isBusy}
               onClick={() => {
                 const reason = denyReason.trim();
-                onResolve(approval.call_id, 'deny', reason || undefined);
+                void onResolve(approval.call_id, 'deny', reason || undefined);
               }}
             >
               <X size={14} />
@@ -212,3 +299,4 @@ export function ApprovalCard({
     </section>
   );
 }
+

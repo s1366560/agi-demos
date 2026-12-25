@@ -17,6 +17,16 @@ use crate::runtime::HarnessRuntime;
 use crate::session_ops::normalize_tenant_id;
 use crate::subagent_tools::{SubagentSpawnOutcome, SubagentSpawnRequest};
 
+/// Fenced parameters for resuming a parked or post-restart ordinary `ask_user` prompt.
+pub struct ParkedAskUserReply<'a> {
+    pub session_id: &'a str,
+    pub expected_tenant: &'a str,
+    pub call_id: &'a str,
+    pub expected_turn: u32,
+    pub expected_approval_ms: i64,
+    pub text: &'a str,
+}
+
 impl HarnessRuntime {
     /// Capture the exact live token. A later turn receives a different
     /// token, so a delayed cancel cannot abort it or clear its approvals.
@@ -243,6 +253,15 @@ impl HarnessRuntime {
                     "no pending approval '{call_id}' for session '{session_id}'"
                 ))
             })?;
+        if !crate::runtime::approval_broker::decision_matches_kind(
+            pending.kind == "ask_user",
+            &decision,
+        ) {
+            self.approvals.record_pending(pending);
+            return Err(CoreError::Tool(format!(
+                "decision does not match pending approval kind for '{call_id}'"
+            )));
+        }
         let ttl_ms = i64::try_from(self.config.approval_ttl_ms).unwrap_or(i64::MAX);
         if ttl_ms > 0
             && pending.created_at_ms > 1_000_000_000_000

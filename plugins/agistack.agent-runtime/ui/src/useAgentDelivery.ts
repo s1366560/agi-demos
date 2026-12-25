@@ -120,11 +120,15 @@ export function useAgentDelivery(sdk: PluginUiSdk, client: AgentRuntimeClient,
       // routing finishes. A matching local frame cancels this timer.
       return retry(Math.min(1500 * 2 ** attempt, 15000));
     } else if (receipt && receipt.operation_id === op.id && receipt.session_id === sid &&
+        ['cancel','approval'].includes(op.kind) && receipt.status === 'rejected') {
+      state().clearPendingInput(sid, op.id);
+      return storage.forget(op.id);
+    } else if (receipt && receipt.operation_id === op.id && receipt.session_id === sid &&
         ['accepted','running','completed','cancelled','failed','awaiting_user'].includes(receipt.status)) {
       await refresh(sid);
       if (!currentRun()) return;
       if (resolved() || (['cancel','approval'].includes(op.kind) &&
-          ['failed','cancelled','completed'].includes(receipt.status))) {
+          ['failed','cancelled','completed','awaiting_user'].includes(receipt.status))) {
         state().clearPendingInput(sid, op.id);
         return storage.forget(op.id);
       }

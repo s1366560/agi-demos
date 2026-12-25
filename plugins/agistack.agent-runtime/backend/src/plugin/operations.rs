@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::auth::{authorize_existing_session, ensure_or_authorize_session};
 use super::{parse_approval_decision, policy};
 use serde_json::json;
+mod approval;
 mod attempts;
 mod automation;
 mod endpoints;
@@ -249,7 +250,11 @@ impl Operations {
         }
         let mut receipt = OperationReceipt::new(id, Status::Accepted);
         receipt.session_id = Some(sid.into());
-        if send || matches!(&cmd, Command::Steer { .. }) {
+        let is_answer = matches!(
+            &cmd,
+            Command::ResolveApproval { decision, .. } if decision.eq_ignore_ascii_case("answer")
+        );
+        if send || matches!(&cmd, Command::Steer { .. }) || is_answer {
             receipt.message_id = Some(format!("op-{id}"));
         }
         let snapshot = self
@@ -485,30 +490,23 @@ impl Operations {
                 expected_approval_ms: Some(ms),
                 ..
             } => {
-                let Some(decision) = parse_approval_decision(decision, text.as_deref()) else {
-                    return Status::Rejected;
-                };
-                let Some(token) = self
-                    .rt
-                    .active_turn_token_for_tenant(sid, owner, *turn)
-                    .await
-                else {
-                    return Status::Rejected;
-                };
-                if token.is_cancelled() || !store.authorized() {
-                    return Status::Rejected;
-                }
-                match self.rt.approvals().resolve_waiter_at(
-                    sid,
-                    Some(owner),
-                    call_id,
-                    decision,
-                    Some(*ms),
-                ) {
-                    Ok(true) => Status::Completed,
-                    Ok(false) => Status::Rejected,
-                    Err(_) => Status::Unknown,
-                }
+                let admission = fence.admission;
+                self.resolve_approval(
+                    store,
+                    record,
+                    approval::ApprovalResolution {
+                        sid,
+                        owner,
+                        call_id,
+                        decision,
+                        text: text.as_deref(),
+                        expected_turn: *turn,
+                        expected_approval_ms: *ms,
+                        sender,
+                        admission,
+                    },
+                )
+                .await
             }
             _ => Status::Rejected,
         }
