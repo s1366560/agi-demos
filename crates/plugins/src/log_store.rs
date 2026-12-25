@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const MAX_LOG_ENTRIES: usize = 2_000;
+const MAX_LOG_FILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LOG_MESSAGE_BYTES: usize = 2_048;
+const MAX_LOG_DETAIL_STRING_BYTES: usize = 1_024;
 
 /// Single structured JSONL operation log entry persisted in `plugin-hub.log`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38,11 +41,50 @@ pub struct PluginLogQuery {
 /// Thread-safe JSONL operation log backed by `<profile_dir>/plugin-hub.log`.
 pub struct PluginLogStore {
     path: PathBuf,
-    entries: RwLock<Vec<PluginLogEntry>>,
+    max_entries: usize,
+    max_file_bytes: usize,
+    entries: RwLock<Vec<(PluginLogEntry, usize)>>,
 }
+
+fn serialize_log_line(entry: &PluginLogEntry) -> Option<String> {
+    serde_json::to_string(entry).ok()
+}
+
+fn trim_to_bounds(
+    entries: &mut Vec<(PluginLogEntry, usize)>,
+    max_entries: usize,
+    max_file_bytes: usize,
+) -> bool {
+    let mut trimmed = false;
+    if entries.len() > max_entries {
+        let drain = entries.len() - max_entries;
+        entries.drain(..drain);
+        trimmed = true;
+    }
+    let mut total_bytes: usize = entries.iter().map(|(_, len)| *len).sum();
+    while entries.len() > 1 && total_bytes > max_file_bytes {
+        let (_, removed_bytes) = entries.remove(0);
+        total_bytes = total_bytes.saturating_sub(removed_bytes);
+        trimmed = true;
+    }
+    trimmed
+}
+
+#[cfg(unix)]
+fn restrict_log_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn restrict_log_permissions(_path: &Path) {}
 
 impl PluginLogStore {
     pub fn open(path: PathBuf) -> Self {
+        Self::open_with_limits(path, MAX_LOG_ENTRIES, MAX_LOG_FILE_BYTES)
+    }
+
+    fn open_with_limits(path: PathBuf, max_entries: usize, max_file_bytes: usize) -> Self {
         let mut loaded = Vec::new();
         if let Ok(raw) = std::fs::read_to_string(&path) {
             for line in raw.lines() {
@@ -51,16 +93,16 @@ impl PluginLogStore {
                     continue;
                 }
                 if let Ok(entry) = serde_json::from_str::<PluginLogEntry>(trimmed) {
-                    loaded.push(entry);
+                    let bytes = trimmed.len().saturating_add(1);
+                    loaded.push((entry, bytes));
                 }
             }
         }
-        if loaded.len() > MAX_LOG_ENTRIES {
-            let drain = loaded.len() - MAX_LOG_ENTRIES;
-            loaded.drain(..drain);
-        }
+        trim_to_bounds(&mut loaded, max_entries.max(1), max_file_bytes.max(1));
         Self {
             path,
+            max_entries: max_entries.max(1),
+            max_file_bytes: max_file_bytes.max(1),
             entries: RwLock::new(loaded),
         }
     }
@@ -74,24 +116,37 @@ impl PluginLogStore {
         message: impl Into<String>,
         details: Value,
     ) {
+        let raw_message = message.into();
         let entry = PluginLogEntry {
             timestamp_ms: Utc::now().timestamp_millis(),
             level: level.to_string(),
             category: category.to_string(),
             plugin_id: plugin_id.map(str::to_string),
             task_id: task_id.map(str::to_string),
-            message: message.into(),
-            details,
+            message: crate::log_redact::sanitize_and_bound_line(
+                &raw_message,
+                MAX_LOG_MESSAGE_BYTES,
+            )
+            .trim_end_matches('\n')
+            .to_owned(),
+            details: crate::log_redact::redact_json_value(&details, MAX_LOG_DETAIL_STRING_BYTES),
         };
+        let Some(serialized) = serialize_log_line(&entry) else {
+            return;
+        };
+        let line_bytes = serialized.len().saturating_add(1);
         let snapshot_to_rewrite = {
             let Ok(mut guard) = self.entries.write() else {
                 return;
             };
-            guard.push(entry.clone());
-            if guard.len() > MAX_LOG_ENTRIES {
-                let drain = guard.len() - MAX_LOG_ENTRIES;
-                guard.drain(..drain);
-                Some(guard.clone())
+            guard.push((entry, line_bytes));
+            if trim_to_bounds(&mut guard, self.max_entries, self.max_file_bytes) {
+                Some(
+                    guard
+                        .iter()
+                        .map(|(item, _)| item.clone())
+                        .collect::<Vec<_>>(),
+                )
             } else {
                 None
             }
@@ -103,20 +158,23 @@ impl PluginLogStore {
         if let Some(all) = snapshot_to_rewrite {
             let mut buf = String::new();
             for item in &all {
-                if let Ok(line) = serde_json::to_string(item) {
+                if let Some(line) = serialize_log_line(item) {
                     buf.push_str(&line);
                     buf.push('\n');
                 }
             }
-            let _ = std::fs::write(&self.path, buf);
-        } else if let Ok(line) = serde_json::to_string(&entry) {
+            if crate::agipkg::write_atomic(&self.path, buf.as_bytes()).is_ok() {
+                restrict_log_permissions(&self.path);
+            }
+        } else {
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(&self.path)
             {
-                let _ = writeln!(f, "{line}");
+                let _ = writeln!(f, "{serialized}");
+                restrict_log_permissions(&self.path);
             }
         }
     }
@@ -133,6 +191,7 @@ impl PluginLogStore {
         guard
             .iter()
             .rev()
+            .map(|(entry, _)| entry)
             .filter(|e| {
                 filter
                     .category
@@ -160,7 +219,9 @@ impl PluginLogStore {
         if let Ok(mut guard) = self.entries.write() {
             guard.clear();
         }
-        let _ = std::fs::write(&self.path, "");
+        if crate::agipkg::write_atomic(&self.path, b"").is_ok() {
+            restrict_log_permissions(&self.path);
+        }
     }
 }
 
@@ -224,4 +285,87 @@ pub struct PendingRestartItem {
     pub needs_restart: bool,
     pub needs_reload: bool,
     pub recorded_at_ms: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn record_redacts_secrets_bounds_messages_and_persists_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plugin-hub.log");
+        let store = PluginLogStore::open(path.clone());
+
+        let long_msg = format!(
+            "install failed Authorization: Bearer synthetic_tok_987654321 \
+             url=https://user:pw_secret_42@registry.local/pkg\nforged_line {}",
+            "x".repeat(3_000)
+        );
+        store.record(
+            "warn",
+            "install",
+            Some("acme.demo"),
+            Some("task-1"),
+            long_msg,
+            json!({
+                "api_key": "as_sk_synthetic_secret_1",
+                "error": "dial postgres://u:db_pw_77@db.local/app failed",
+                "usage": { "prompt_tokens": 120 }
+            }),
+        );
+
+        let entries = store.query(&PluginLogQuery::default());
+        assert_eq!(entries.len(), 1);
+        let item = &entries[0];
+        assert!(!item.message.contains("synthetic_tok_987654321"));
+        assert!(!item.message.contains("pw_secret_42"));
+        assert!(!item.message.contains('\n'));
+        assert!(item.message.len() <= MAX_LOG_MESSAGE_BYTES);
+        assert_eq!(item.details["api_key"], "[REDACTED]");
+        assert!(!item.details["error"].as_str().unwrap().contains("db_pw_77"));
+        assert_eq!(item.details["usage"]["prompt_tokens"], 120);
+
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(!on_disk.contains("synthetic_tok_987654321"));
+        assert!(!on_disk.contains("pw_secret_42"));
+        assert!(!on_disk.contains("as_sk_synthetic_secret_1"));
+        assert!(!on_disk.contains("db_pw_77"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[test]
+    fn enforces_both_entry_count_and_total_byte_caps_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plugin-hub.log");
+        let store = PluginLogStore::open_with_limits(path.clone(), 50, 700);
+
+        for idx in 0..20 {
+            store.record(
+                "info",
+                "lifecycle",
+                Some("acme.demo"),
+                None,
+                format!("event-{idx:02} {}", "m".repeat(80)),
+                json!({ "seq": idx }),
+            );
+        }
+
+        let file_len = std::fs::metadata(&path).unwrap().len() as usize;
+        assert!(
+            file_len <= 700,
+            "persisted log exceeded byte cap: {file_len} > 700"
+        );
+        let reloaded = PluginLogStore::open_with_limits(path, 50, 700);
+        let entries = reloaded.query(&PluginLogQuery::default());
+        assert!(!entries.is_empty());
+        assert!(entries.len() < 20);
+        assert_eq!(entries[0].details["seq"], 19);
+    }
 }
