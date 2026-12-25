@@ -267,15 +267,21 @@ impl PluginManager {
             .into_iter()
             .filter(|v| matches(v.renderer, &v.entry))
         {
+            let full_view_id = format!("{id}:{}", view.id);
+            if manifest.runtime.is_process() {
+                assembly.on_demand_views.push(full_view_id.clone());
+            }
             assembly.views.push(UiAssemblyView {
                 plugin_id: id.clone(),
                 plugin_name: manifest.name.clone(),
-                full_view_id: format!("{id}:{}", view.id),
+                full_view_id,
                 module_url: Some(module_url(&lease.entry)),
                 asset_url: None,
                 view,
             });
         }
+        assembly.on_demand_views.sort();
+        assembly.on_demand_views.dedup();
         for slot in slots {
             assembly.slots.push(UiAssemblySlot {
                 plugin_id: id.clone(),

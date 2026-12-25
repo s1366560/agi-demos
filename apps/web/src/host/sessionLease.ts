@@ -244,37 +244,68 @@ class SessionLease {
   };
 }
 
+/** Use the same renewal, account invalidation and unload rules for fixed
+ * providers and for a variable number of pages discovered in the assembly. */
+export function watchUiLease(plugin: string, owner: string | undefined, entry: string, update: (value: Result) => void) {
+  let missing = false;
+  let closed = false;
+  const create = () => new SessionLease(plugin, owner, entry, value => {
+    missing = value.missing === true;
+    update(value);
+  });
+  let item = create();
+  const stop = () => {
+    closed = true;
+    item.stop();
+  };
+  const remove = onHostAuthTokenChange(() => {
+    stop();
+    update({});
+  });
+  const leave = (event: PageTransitionEvent) => { if (!event.persisted) stop(); };
+  window.addEventListener('pagehide', leave);
+  queueMicrotask(() => void item.refresh());
+  return {
+    retry: () => {
+      if (closed) return;
+      // A missing ticket may refer to a deleted session or a new incarnation.
+      // Only an explicit retry starts a fresh scope against the latest publication.
+      if (missing) {
+        item.stop();
+        missing = false;
+        update({});
+        item = create();
+      }
+      void item.refresh();
+    },
+    publication: (url: string) => {
+      entry = url;
+      item.publication(url);
+    },
+    stop: () => {
+      remove();
+      window.removeEventListener('pagehide', leave);
+      stop();
+    },
+  };
+}
+
 export function useSessionLease(plugin:string, entry:string|undefined, session:string|null, authority?:string, page=false) {
-  const [attempt,restart] = useState(0);
   const owner = page ? undefined : session;
   const enabled = !!entry && (!!owner || page);
-  const key = useMemo(() => ({plugin,owner,enabled,authority,attempt}),[plugin,owner,enabled,authority,attempt]);
+  const key = useMemo(() => ({plugin,owner,enabled,authority}),[plugin,owner,enabled,authority]);
   const [result,set] = useState<{key:typeof key; value:Result}>();
-  const current = useRef<SessionLease | undefined>(undefined);
+  const current = useRef<ReturnType<typeof watchUiLease> | undefined>(undefined);
   useLayoutEffect(() => {
     if (!enabled || !entry) return;
-    const item = new SessionLease(plugin,owner ?? undefined,entry,value => set({key,value}));
+    const item = watchUiLease(plugin,owner ?? undefined,entry,value => set({key,value}));
     current.current = item;
-    const remove = onHostAuthTokenChange(() => {
-      item.stop();
-      set(undefined);
-    });
-    const leave = (event:PageTransitionEvent) => { if (!event.persisted) item.stop(); };
-    window.addEventListener('pagehide',leave);
-    queueMicrotask(() => void item.refresh());
     return () => {
-      remove();
-      window.removeEventListener('pagehide',leave);
       item.stop();
       current.current = undefined;
     };
   }, [key]);
   useLayoutEffect(() => { if (entry) current.current?.publication(entry); }, [entry]);
   const state = result?.key === key ? result.value : undefined;
-  return { ...state, retry: () => {
-    // A missing ticket may mean a deleted session or a new incarnation.
-    // Starting a fresh scope is an explicit action and carries no prior data.
-    if (state?.missing) restart(n => n + 1);
-    else void current.current?.refresh();
-  }};
+  return { ...state, retry: () => current.current?.retry() };
 }

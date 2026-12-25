@@ -123,6 +123,7 @@ async fn recorded_process_lifecycle_and_concurrent_cold_start() {
         .views
         .iter()
         .any(|v| v.plugin_id == ID && v.module_url.is_some()));
+    assert_eq!(assembly.on_demand_views, [format!("{ID}:observability")]);
     assert!(assembly.commands.iter().any(|c| c.plugin_id == ID));
     record.push(snapshot(&manager, "restarted_with_visible_contributions").await);
 

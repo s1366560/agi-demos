@@ -115,6 +115,9 @@ pub struct UiAssemblyDto {
     pub notification_policies: Option<std::collections::BTreeMap<String, UiNotificationPolicyDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub on_demand_views: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub parallel_plugins: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -153,6 +156,7 @@ impl From<UiAssemblySnapshot> for UiAssemblyDto {
                     })
                     .collect(),
             ),
+            on_demand_views: (!s.on_demand_views.is_empty()).then_some(s.on_demand_views),
             host_access: None,
             parallel_plugins: None,
             session_plugins: None,
@@ -234,4 +238,26 @@ pub struct UiLeaseBatchRenewItemDto {
 )]
 pub struct UiLeaseBatchRenewResponseDto {
     pub results: Vec<UiLeaseBatchRenewItemDto>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_assemblies_omit_view_activation_hints_and_new_ones_keep_full_ids() {
+        let mut snapshot = UiAssemblySnapshot::default();
+        let old = serde_json::to_value(UiAssemblyDto::from(snapshot.clone())).unwrap();
+        assert!(old.get("on_demand_views").is_none());
+        let restored: UiAssemblyDto = serde_json::from_value(old).unwrap();
+        assert!(restored.on_demand_views.is_none());
+        snapshot
+            .on_demand_views
+            .push("example.audit:records".into());
+        let wire = serde_json::to_value(UiAssemblyDto::from(snapshot)).unwrap();
+        assert_eq!(
+            wire["on_demand_views"],
+            serde_json::json!(["example.audit:records"])
+        );
+    }
 }

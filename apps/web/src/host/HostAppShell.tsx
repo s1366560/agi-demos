@@ -293,12 +293,11 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   }, [applyAssembly, canInspectHostEvents, handleClientSlotsFrame, handleSessionPluginFrame, handleStatusFrame, principal?.tenant_id, refreshAssembly]);
 
   const principalKey = JSON.stringify([principal?.tenant_id, principal?.project_id, principal?.user_id, grants]);
-  const composition = usePackageComposition(assembly, activeScopeKey, principalKey, activeViewId);
-  usePendingNotifications(assembly, paused ? null : principal, notices, setActiveViewId,
-    composition.pageUpdates, health?.profile);
   // A header action can be ready before its page module. Keep the selection
   // pending until the view and its SDK can share the authorized page lease.
   const overlay = assembly.views.find(v => v.full_view_id === overlayId && isStandalone(v));
+  const composition = usePackageComposition(assembly, activeScopeKey, principalKey, activeViewId, overlay?.full_view_id);
+  usePendingNotifications(assembly, paused ? null : principal, notices, setActiveViewId, composition.pageUpdates, health?.profile);
   const showPalette = useCallback(() => setPaletteOpen(true), []);
   const showSettings = useCallback(() => openSettings('general'), [openSettings]);
   const { register, isViewActive } = useViewCommands(
@@ -402,7 +401,8 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   );
 
   const makeSdk = useHostPluginSdk(assembly.active_plugins, principal, setActiveViewId, showNotice,
-    refreshAssembly, assembly.plugin_generations, composition.sources, read, composition.pages, composition.bindings.messages, notices);
+    refreshAssembly, assembly.plugin_generations, composition.sources, read, composition.pages,
+    composition.bindings.messages, notices, composition.bindings.viewPages);
   const runtimes = useMemo(() => new Map(activeProviders.map(({ pluginId }) => {
     const runtime: HostRuntimeBridgeApi = {
       setConnectionStatus: setRuntimeConnected, onReconnect,
@@ -550,13 +550,14 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const providerConfigured = hasConfiguredModelProvider(composition.sections);
   const showOnboarding = hasModelsSection && !providerConfigured && !activeScopeKey;
 
-  const unavailable = (id?: string) => {
-    const item = composition.unavailable.find(row => row.id === id);
+  const unavailable = (view?: UiAssemblyViewDto) => {
+    const item = composition.unavailable.find(row => row.id === view?.plugin_id &&
+      (!('fullViewId' in row) || row.fullViewId === view.full_view_id));
     return item && 'blockedBy' in item
       ? composition.unavailable.find(row => row.id === item.blockedBy) ?? item : item;
   };
-  const pending = unavailable(activePluginView?.plugin_id);
-  const blockedOverlay = unavailable(overlay?.plugin_id);
+  const pending = unavailable(activePluginView);
+  const blockedOverlay = unavailable(overlay);
   const retry = (item: typeof pending) => item?.loaded?.retry ?? (item?.denied ? refreshAssembly : undefined);
   const pausedUi = (item: typeof pending) => item?.loaded?.error instanceof IncompatibleUi
     ? <PausedPlugin id={item.id} assembly={assembly} open={() => selectPluginTab('installed')} /> : undefined;
@@ -762,7 +763,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
     <NotificationCenter store={notices} assembly={assembly} status={composition.status} owner={owner}
       view={!settingsOpen && !rightIsFullscreen ? overlay?.full_view_id ?? activeViewId : undefined}
       overlaySource={overlay?.plugin_id} closeOverlay={closeOverlay}
-      session={activeScopeKey} localIssue={overlay ? blockedOverlay?.id : pending?.id}
+      session={activeScopeKey} localIssue={overlay ? (blockedOverlay && 'fullViewId' in blockedOverlay ? blockedOverlay.fullViewId : blockedOverlay?.id) : (pending && 'fullViewId' in pending ? pending.fullViewId : pending?.id)}
       runtime={runtimeError && assembly.active_plugins.includes(runtimeError) ? runtimeError : null}
       openPlugins={() => selectPluginTab('installed')} stale={stale} refresh={refreshAssembly} origin={origin} onOpen={setOrigin}>
     <PanelFeedback store={notices} assembly={assembly} openSettings={openSettings} select={selectPluginTab}>

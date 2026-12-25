@@ -150,10 +150,17 @@ impl PluginManager {
                 };
                 let module_url =
                     self.compute_client_module_url(&pid, view.renderer, view.entry.as_deref());
+                let full_view_id = format!("{pid}:{}", view.id);
+                if manifest.runtime.is_process()
+                    && view.renderer == PluginUiRenderer::ClientModule
+                    && view.entry.is_some()
+                {
+                    snapshot.on_demand_views.push(full_view_id.clone());
+                }
                 views.push(UiAssemblyView {
                     plugin_id: pid.clone(),
                     plugin_name: manifest.name.clone(),
-                    full_view_id: format!("{pid}:{}", view.id),
+                    full_view_id,
                     view: view.clone(),
                     asset_url,
                     module_url,
@@ -243,6 +250,8 @@ impl PluginManager {
 
         views.sort_by_key(|v| (v.view.order, v.full_view_id.clone()));
         slots.sort_by_key(|s| (s.slot.order, s.slot.id.clone()));
+        snapshot.on_demand_views.sort();
+        snapshot.on_demand_views.dedup();
 
         UiAssemblySnapshot {
             views,
@@ -334,5 +343,92 @@ mod tests {
                 visible
             );
         }
+    }
+
+    #[tokio::test]
+    async fn on_demand_views_marks_only_process_client_module_entries() {
+        use agistack_runtime::{RuntimeResult, ScopedHostApi, ZeroPrivilegePlugin};
+        use async_trait::async_trait;
+
+        struct StubPlugin(agistack_runtime::manifest::PluginManifestV2);
+        #[async_trait]
+        impl ZeroPrivilegePlugin for StubPlugin {
+            fn manifest(&self) -> agistack_runtime::manifest::PluginManifestV2 {
+                self.0.clone()
+            }
+            async fn activate(&self, _host: &ScopedHostApi) -> RuntimeResult<()> {
+                Ok(())
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let pm = PluginManager::new(
+            "cloud",
+            root.path(),
+            HostKernel::new("cloud"),
+            Arc::new(WasmtimePtcRuntime::new()),
+        );
+        let process_manifest = crate::parse_manifest_value(serde_json::json!({
+            "schema_version": "2.2",
+            "id": "vendor.process-views",
+            "name": "Process Views",
+            "version": "1.0.0",
+            "runtime": {
+                "kind": "wasm_module",
+                "entry": "backend/plugin.wasm",
+                "parallel": true,
+                "execution": "process",
+                "activation": "on_request"
+            },
+            "permissions": {
+                "required": ["route:register:/summary", "ui:view", "ui:client_module"],
+                "optional": []
+            },
+            "routes": [
+                { "method": "GET", "path": "/summary", "auth": "required" }
+            ],
+            "ui": {
+                "isolation": "sandbox",
+                "views": [
+                    { "id": "zeta", "title": "Zeta", "renderer": "client_module", "entry": "ui/zeta.mjs" },
+                    { "id": "alpha", "title": "Alpha", "renderer": "client_module", "entry": "ui/alpha.mjs" },
+                    { "id": "inline", "title": "Inline", "renderer": "declarative" },
+                    { "id": "frame", "title": "Frame", "renderer": "sandbox_iframe", "entry": "ui/frame.html" }
+                ]
+            }
+        }))
+        .unwrap();
+        let in_process_manifest = crate::parse_manifest_value(serde_json::json!({
+            "schema_version": "2.1",
+            "id": "vendor.in-process-views",
+            "name": "In-Process Views",
+            "version": "1.0.0",
+            "runtime": { "kind": "declarative" },
+            "permissions": { "required": [], "optional": [] },
+            "ui": {
+                "views": [
+                    { "id": "main", "title": "Main", "renderer": "client_module", "entry": "ui/main.mjs" }
+                ]
+            }
+        }))
+        .unwrap();
+
+        pm.kernel
+            .mount_plugin(Arc::new(StubPlugin(process_manifest)), None, None)
+            .await
+            .unwrap();
+        pm.kernel
+            .mount_plugin(Arc::new(StubPlugin(in_process_manifest)), None, None)
+            .await
+            .unwrap();
+
+        let snapshot = pm.ui_assembly().await;
+        assert_eq!(
+            snapshot.on_demand_views,
+            vec![
+                "vendor.process-views:alpha".to_string(),
+                "vendor.process-views:zeta".to_string(),
+            ]
+        );
     }
 }

@@ -17,6 +17,7 @@ import { hostApiClient, type ConfigSnapshot } from '@/services/hostApiClient';
 import { SlotEntryBoundary } from '@/slots/SlotRegistry';
 import type { PrincipalDto } from '@/generated/PrincipalDto';
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
+import type { UiLeaseDto } from '@/generated/UiLeaseDto';
 
 export interface UnifiedSettingsAssemblerProps extends
   Pick<PluginSettingsViewProps, 'initialTarget' | 'onClose' | 'canManageConfig'> {
@@ -30,10 +31,18 @@ export interface UnifiedSettingsAssemblerProps extends
   onRefreshAssembly: () => Promise<void>;
 }
 
+function settingsPageLease(section: UiAssemblySettingsSectionDto, pages?: ReadonlyMap<string, UiLeaseDto>) {
+  if (!settingsModuleUrl(section)) return undefined;
+  const page = pages?.get(section.plugin_id);
+  const entry = section.settings_view?.entry?.replace(/^\/+/, '');
+  if (!page || !entry) return undefined;
+  return page.entry.split('?', 1)[0].endsWith('/' + entry) ? page : undefined;
+}
+
 /** A single editor owns one versioned instance. Changing its identity destroys its draft. */
 export function UnifiedSettingsAssembler(props: UnifiedSettingsAssemblerProps) {
   const { principal: p, section: s, canManageConfig, inactive } = props;
-  const page = usePackageBindings().pages?.get(s.plugin_id);
+  const page = settingsPageLease(s, usePackageBindings().pages);
   const key = JSON.stringify([p?.tenant_id, p?.project_id, p?.user_id, s.plugin_id,
     p?.role, p?.permissions.slice().sort(), s.settings_view?.id, page?.entry ?? s.settings_module_url,
     page?.entry ?? s.settings_asset_url, inactive, canManageConfig]);
@@ -48,7 +57,7 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
   const { t } = useI18n();
   const view = section.settings_view;
   const {pages} = usePackageBindings();
-  const page = pages?.get(id);
+  const page = settingsPageLease(section, pages);
   const moduleUrl = inactive ? undefined : page?.entry ?? settingsModuleUrl(section);
   const loaded = useClientModule(id, moduleUrl, view?.id, undefined, 'settings', page?.generation, page);
   const latest = useRef(props);
@@ -58,7 +67,7 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
       .catch(() => latest.current.onNotify(t('settings.refreshFailed')));
   };
   // Inactive instances never execute plugin code. Embedded editors own their fallback SDK.
-  const shared = !inactive && makeSdk ? makeSdk(id) : undefined;
+  const shared = !inactive && makeSdk && (page || !pages?.has(id)) ? makeSdk(id) : undefined;
   const sdk = useMemo(() => inactive ? null : shared ? forSettingsEditor(shared) : createPluginUiSdk(id, {
     getPrincipal: () => latest.current.principal,
     navigate: view => latest.current.onNavigateView(view),
@@ -86,11 +95,11 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
     current.current = true;
     return () => {
       current.current = false;
-      if (!makeSdk && sdk) queueMicrotask(() => {
+      if (!shared && sdk) queueMicrotask(() => {
         if (!current.current) disposePluginUiSdk(sdk);
       });
     };
-  }, [makeSdk, sdk]);
+  }, [shared, sdk]);
   useEffect(() => registerCloseGuard?.(() => !writing.current), [registerCloseGuard]);
 
   useEffect(() => {
