@@ -36,6 +36,7 @@ export function CloudSandboxSettingsView({
   const [sandboxes, setSandboxes] = useState<CloudSandboxInstanceDto[]>([]);
   const [activeProvider, setActiveProvider] = useState('cubesandbox');
   const [lifecycle, setLifecycle] = useState('per_session');
+  const [persistenceMode, setPersistenceMode] = useState('ephemeral_local_dev');
   const [idleTimeout, setIdleTimeout] = useState(600);
   const [allowInternet, setAllowInternet] = useState(false);
   const [cubeApiUrl, setCubeApiUrl] = useState('http://127.0.0.1:3000');
@@ -80,6 +81,7 @@ export function CloudSandboxSettingsView({
       setStatus(st);
       setActiveProvider(st.active_provider);
       setLifecycle(st.lifecycle);
+      setPersistenceMode(st.persistence_mode || 'ephemeral_local_dev');
       setIdleTimeout(Number(st.idle_timeout_secs));
       setAllowInternet(st.allow_internet_access);
       setCubeApiUrl(st.cubesandbox_api_url);
@@ -114,7 +116,8 @@ export function CloudSandboxSettingsView({
     try {
       const payload: Record<string, unknown> = {
         active_provider: activeProvider,
-        lifecycle,
+        lifecycle: persistenceMode === 'durable_volume' ? 'per_session' : lifecycle,
+        persistence_mode: persistenceMode,
         idle_timeout_secs: Number(idleTimeout) || 600,
         allow_internet_access: allowInternet,
         cubesandbox_api_url: cubeApiUrl,
@@ -249,6 +252,14 @@ export function CloudSandboxSettingsView({
                   : tr('cloudSandbox.fallbackDisabled')}
               </strong>
             </span>
+            <span>
+              {tr('cloudSandbox.persistenceStatusLabel')}:{' '}
+              <strong>
+                {status.durable_workspace_supported
+                  ? tr('cloudSandbox.persistenceDurableBadge')
+                  : tr('cloudSandbox.persistenceEphemeralBadge')}
+              </strong>
+            </span>
           </div>
           {status.degraded && (
             <div
@@ -301,11 +312,30 @@ export function CloudSandboxSettingsView({
           <span>{tr('cloudSandbox.lifecycleLabel')}</span>
           <select
             className="select-input"
-            value={lifecycle}
+            value={persistenceMode === 'durable_volume' ? 'per_session' : lifecycle}
+            disabled={persistenceMode === 'durable_volume'}
             onChange={(e) => setLifecycle(e.target.value)}
           >
             <option value="per_session">{tr('cloudSandbox.lifecyclePerSession')}</option>
             <option value="ephemeral">{tr('cloudSandbox.lifecycleEphemeral')}</option>
+          </select>
+        </label>
+
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4, gridColumn: '1 / -1' }}>
+          <span>{tr('cloudSandbox.persistenceModeLabel')}</span>
+          <select
+            className="select-input"
+            value={persistenceMode}
+            onChange={(e) => {
+              const nextMode = e.target.value;
+              setPersistenceMode(nextMode);
+              if (nextMode === 'durable_volume') {
+                setLifecycle('per_session');
+              }
+            }}
+          >
+            <option value="ephemeral_local_dev">{tr('cloudSandbox.persistenceEphemeral')}</option>
+            <option value="durable_volume">{tr('cloudSandbox.persistenceDurable')}</option>
           </select>
         </label>
       </div>

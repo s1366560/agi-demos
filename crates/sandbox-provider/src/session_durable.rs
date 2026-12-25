@@ -80,6 +80,7 @@ impl SessionSandboxManager {
             writable_volume_owners: RwLock::new(HashMap::new()),
             durable_epoch: AtomicI64::new(1),
             session_locks: Mutex::new(HashMap::new()),
+            mode_transition_lock: tokio::sync::RwLock::new(()),
             circuit: RwLock::new(FallbackCircuitState::default()),
             on_degraded: RwLock::new(None),
             persistence_mode: RwLock::new(WorkspacePersistenceMode::DurableVolume),
@@ -277,14 +278,9 @@ impl SessionSandboxManager {
                     "cannot enable DurableVolume mode while SandboxLifecycleMode::Ephemeral is configured; switch to PerSession first".into(),
                 ));
             }
-            if *guard != WorkspacePersistenceMode::DurableVolume {
-                let active_leases = self.leases.read().map(|g| g.len()).unwrap_or(0);
-                if active_leases > 0 {
-                    return Err(SandboxProviderError::DurabilityViolation(format!(
-                        "cannot enable DurableVolume mode while {active_leases} pre-existing session lease(s) are active; destroy or detach them first"
-                    )));
-                }
-            }
+        }
+        self.check_mode_transition_blockers(*guard, mode, false)?;
+        if mode == WorkspacePersistenceMode::DurableVolume {
             if let Ok(mut cfg) = self.config.write() {
                 cfg.fallback_enabled = false;
                 cfg.fallback_provider = None;
@@ -395,6 +391,7 @@ impl SessionSandboxManager {
         session_id: &str,
         provider_enforced_fencing: bool,
     ) -> SandboxProviderResult<WorkspaceReconcileOutcome> {
+        let _mode_guard = self.mode_transition_lock.read().await;
         let key = (tenant_id.to_string(), session_id.to_string());
         let lock = self.session_lock(&key).await;
         let _guard = lock.lock().await;
@@ -409,6 +406,7 @@ impl SessionSandboxManager {
         tenant_id: &str,
         session_id: &str,
     ) -> bool {
+        let _mode_guard = self.mode_transition_lock.read().await;
         let key = (tenant_id.to_string(), session_id.to_string());
         let lock = self.session_lock(&key).await;
         let _guard = lock.lock().await;
