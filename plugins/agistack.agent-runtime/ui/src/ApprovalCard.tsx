@@ -75,6 +75,7 @@ export function ApprovalCard({
   const [denyReason, setDenyReason] = useState('');
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const generationRef = useRef(0);
   const inputId = useId();
   const feedbackId = useId();
   const isQuestion = approval.kind === 'ask_user';
@@ -99,11 +100,14 @@ export function ApprovalCard({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      generationRef.current += 1;
     };
   }, []);
 
-  // Reset local state when a standalone caller swaps approval identity without changing key (P1-3).
+  // Reset local state and invalidate any stale in-flight promise when a standalone
+  // caller swaps approval identity without changing key (P1-3 / P2-2).
   useEffect(() => {
+    generationRef.current += 1;
     inFlightRef.current = false;
     setLocalBusy(false);
     setUncontrolledReply('');
@@ -125,12 +129,13 @@ export function ApprovalCard({
   ): Promise<void> => {
     const trimmed = text.trim();
     if (!trimmed || effectiveBusy || inFlightRef.current) return;
+    const gen = generationRef.current;
     inFlightRef.current = true;
     setLocalBusy(true);
     if (!isFeedbackControlled) setUncontrolledFeedback(null);
     try {
       const outcome = await onResolve(approval.call_id, 'answer', trimmed);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || generationRef.current !== gen) return;
       if (isResolveApprovalOutcome(outcome)) {
         if (outcome.status === 'submitted') {
           if (clearCustomDraftOnSuccess && draft === undefined) setUncontrolledReply('');
@@ -149,14 +154,16 @@ export function ApprovalCard({
         setUncontrolledReply('');
       }
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || generationRef.current !== gen) return;
       if (!isFeedbackControlled) {
         const classified = classifyAskUserResolveError(err, locale);
         setUncontrolledFeedback({ tone: 'error', text: classified.message ?? copy.unconfirmed });
       }
     } finally {
-      inFlightRef.current = false;
-      if (mountedRef.current) setLocalBusy(false);
+      if (generationRef.current === gen) {
+        inFlightRef.current = false;
+        if (mountedRef.current) setLocalBusy(false);
+      }
     }
   };
 

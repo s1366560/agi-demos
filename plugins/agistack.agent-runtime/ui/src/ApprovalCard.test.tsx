@@ -287,6 +287,39 @@ describe('ApprovalCard', () => {
     });
     expect(onFeedbackChange).not.toHaveBeenCalled();
   });
+
+  it('ignores stale in-flight resolution if standalone approval identity changes mid-flight', async () => {
+    let settleFirst!: (v: ResolveApprovalOutcome) => void;
+    const onResolve = vi.fn(
+      () =>
+        new Promise<ResolveApprovalOutcome>((resolve) => {
+          settleFirst = resolve;
+        }),
+    );
+
+    const { rerender } = render(<ApprovalCard approval={sampleQuestion} onResolve={onResolve} />);
+    const input = screen.getByLabelText('Your reply');
+    fireEvent.change(input, { target: { value: 'Q1 reply' } });
+    fireEvent.click(screen.getByRole('button', { name: /hitl\.submitAnswer|Submit Answer/ }));
+
+    // Swap approval identity while Q1 promise is still pending, then type Q2 draft.
+    rerender(
+      <ApprovalCard
+        approval={{ ...sampleQuestion, call_id: 'ask-synthetic-2' }}
+        onResolve={onResolve}
+      />,
+    );
+    const input2 = screen.getByLabelText('Your reply');
+    fireEvent.change(input2, { target: { value: 'Q2 draft' } });
+
+    await act(async () => {
+      settleFirst({ status: 'submitted', message: askUserCopy('en').received });
+    });
+
+    // Q1 settling must not wipe Q2's draft or inject Q1's feedback into Q2.
+    expect(input2).toHaveValue('Q2 draft');
+    expect(screen.queryByTestId('hitl-question-feedback')).not.toBeInTheDocument();
+  });
 });
 
 describe('classifyAskUserResolveError', () => {

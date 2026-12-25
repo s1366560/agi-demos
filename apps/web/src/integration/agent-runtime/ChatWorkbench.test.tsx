@@ -671,6 +671,61 @@ describe('ChatWorkbench', () => {
     expect(input).toHaveValue('Do not wipe me');
   });
 
+  it('does not show a stuck receipt notice when session events already advance before resolveApproval settles', async () => {
+    const store = useSessionStore.getState();
+    store.setActiveSession('sess-ask-durable');
+    store.setApprovals('sess-ask-durable', [
+      {
+        call_id: 'c-ask-dur',
+        session_id: 'sess-ask-durable',
+        tool_name: 'ask_user',
+        kind: 'ask_user',
+        reason: 'Confirm durable resume',
+        raw_arguments: '{}',
+        options: [],
+        created_at_ms: 1700000000900,
+      },
+    ]);
+
+    const onResolveApproval = vi.fn(async () => {
+      const s = useSessionStore.getState();
+      s.hydrateSession(
+        'sess-ask-durable',
+        [{ seq: 1, timestamp_ms: 300, event_type: 'user_message', text: 'Done', payload: { type: 'user_message', data: { message_id: 'm-dur', source: { kind: 'user' }, content: [{ kind: 'text', text: 'Done' }] } } }],
+        {
+          session_id: 'sess-ask-durable', event_count: 1, plugin_projections: {}, active_surface_count: 1,
+          current_turn: 2, total_usage: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 },
+          tool_cards: [], team_tasks: [], pending_inbox_next_turn: 0, pending_inbox_next_step: 0,
+          pending_hitl_calls: [], last_turn_end_reason: 'completed',
+        },
+      );
+      s.setApprovals('sess-ask-durable', []);
+      return {
+        status: 'submitted' as const,
+        message: 'Reply received. Waiting for the session to continue; receipt alone does not mean the task is complete.',
+      };
+    });
+
+    render(
+      <ChatWorkbench
+        onSend={vi.fn()}
+        onSteer={vi.fn()}
+        onCancel={vi.fn()}
+        onFork={vi.fn()}
+        onResolveApproval={onResolveApproval}
+      />,
+    );
+
+    const input = screen.getByLabelText('Your reply');
+    fireEvent.change(input, { target: { value: 'Done' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit Answer/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('approval-card-c-ask-dur')).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('hitl-question-receipt')).not.toBeInTheDocument();
+  });
+
   it('keeps Stop and Steer active during tool execution, preserves per-session drafts, and respects IME composition', async () => {
     const onSend = vi.fn();
     const onSteer = vi.fn();

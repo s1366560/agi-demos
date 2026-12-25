@@ -152,17 +152,6 @@
   outline-offset: 2px;
 }
 
-.hitl-receipt-notice {
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: var(--bg-elevated-card);
-  border: 1px solid var(--border-subtle);
-  max-width: 740px;
-  width: 100%;
-  margin: 0 auto;
-  box-sizing: border-box;
-}
-
 .hitl-feedback-row {
   display: flex;
   flex-wrap: wrap;
@@ -171,6 +160,17 @@
   gap: 8px;
   min-width: 0;
   max-width: 100%;
+}
+
+.hitl-feedback-row.hitl-receipt-notice {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--bg-elevated-card);
+  border: 1px solid var(--border-subtle);
+  max-width: 740px;
+  width: 100%;
+  margin: 0 auto;
+  box-sizing: border-box;
 }
 
 .hitl-feedback {

@@ -121,14 +121,14 @@ export function useAskUserUiState(
     return extras.length > 0 ? [...base, ...extras] : base;
   }, [activeSessionId, approvals, resolvingIds, retained]);
 
-  // Surface standalone receipt notice after a consumed ask_user card unmounts (P1-4).
+  // Surface standalone receipt notice after a consumed ask_user card unmounts (P1-4 / P1-1).
   const receiptNotice = useMemo<AskUserReceiptNotice | null>(() => {
     if (!activeSessionId) return null;
     const entry = receiptsBySession[activeSessionId];
-    if (!entry) return null;
+    if (!entry || eventCount > entry.atEventCount) return null;
     if (visibleApprovals.some((ap) => ap.call_id === entry.callId)) return null;
     return { callId: entry.callId, text: entry.text };
-  }, [activeSessionId, receiptsBySession, visibleApprovals]);
+  }, [activeSessionId, eventCount, receiptsBySession, visibleApprovals]);
 
   const dismissReceiptNotice = useCallback((): void => {
     if (!activeSessionId) return;
@@ -221,6 +221,10 @@ export function useAskUserUiState(
         return { status: 'not_submitted' };
       }
 
+      // Snapshot the submitting session's event count BEFORE awaiting so durable
+      // resumes and mid-flight session switches cannot leave a stuck or mis-scoped notice (P1-1).
+      const startEventCount = eventCountRef.current;
+
       inflightRef.current.add(k);
       setInflight((prev) => ({ ...prev, [k]: true }));
       setRetained((prev) => ({ ...prev, [k]: approval }));
@@ -240,7 +244,7 @@ export function useAskUserUiState(
               [sid]: {
                 callId: approval.call_id,
                 text: receiptText,
-                atEventCount: eventCountRef.current,
+                atEventCount: startEventCount,
               },
             }));
             setRetained((prev) => {
