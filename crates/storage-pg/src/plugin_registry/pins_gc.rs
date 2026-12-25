@@ -150,8 +150,21 @@ impl PgPluginRegistryStore {
                AND NOT EXISTS (
                    SELECT 1 FROM client_ui_leases l
                    WHERE l.project_id = a.project_id
-                     AND l.plugin_id = a.plugin_id
                      AND l.expires_at_ms >= $2
+                     AND (
+                         jsonb_typeof(l.payload_json) IS DISTINCT FROM 'object'
+                         OR jsonb_typeof(l.payload_json->'pins') IS DISTINCT FROM 'object'
+                         OR (
+                             (l.payload_json->'pins')->a.plugin_id IS NOT NULL
+                             AND (
+                                 jsonb_typeof((l.payload_json->'pins')->a.plugin_id) IS DISTINCT FROM 'object'
+                                 OR jsonb_typeof(((l.payload_json->'pins')->a.plugin_id)->'artifact') IS DISTINCT FROM 'string'
+                                 OR ((l.payload_json->'pins')->a.plugin_id)->>'artifact' = ''
+                                 OR ((l.payload_json->'pins')->a.plugin_id)->>'artifact' = a.dir_sha256
+                                 OR ((l.payload_json->'pins')->a.plugin_id)->>'artifact' = a.archive_sha256
+                             )
+                         )
+                     )
                )
                AND NOT EXISTS (
                    SELECT 1 FROM plugin_journal_state s
