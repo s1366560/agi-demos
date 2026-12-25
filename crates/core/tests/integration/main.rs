@@ -1,0 +1,13 @@
+mod agent_inbox_contract;
+mod dispatch_fence;
+mod knowledge_similarity;
+mod m2c_loop_tests;
+mod model_retry;
+mod project_schema_cloud_rpc;
+mod project_schema_contract;
+mod project_schema_projection;
+mod recorded_session_replay;
+mod session_future_event_wire;
+mod session_replace_replay;
+mod team_task_board;
+mod v2_invariants;

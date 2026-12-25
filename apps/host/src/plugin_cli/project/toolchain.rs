@@ -33,21 +33,77 @@ fn compiler(program: &str, dir: &Path) -> Command {
     command
 }
 
-pub(super) fn rust(dir: &Path) -> Result<Vec<u8>, String> {
-    let backend = dir.join("backend");
-    let mut cargo = compiler("cargo", &backend);
-    let sdk = sdk_root()?;
-    // Share wasm dependencies only for sources inside this SDK workspace.
-    let workspace = sdk
-        .as_ref()
-        .filter(|root| dir.parent() == Some(root.join("plugins").as_path()));
-    let target = workspace.map_or_else(
-        || backend.join("target"),
+fn shared_wasm_target_dir() -> Result<Option<PathBuf>, String> {
+    let Some(configured) = std::env::var_os("AGISTACK_PLUGIN_WASM_TARGET_DIR") else {
+        return Ok(None);
+    };
+    if configured.is_empty() {
+        return Ok(None);
+    }
+    let path = PathBuf::from(configured);
+    if path.is_absolute() {
+        Ok(Some(path))
+    } else {
+        std::env::current_dir()
+            .map(|cwd| Some(cwd.join(path)))
+            .map_err(io)
+    }
+}
+
+struct RustBuildSpec {
+    subcommand: &'static str,
+    target_dir: PathBuf,
+    encoded_rustflags: String,
+    rustc_args: Vec<String>,
+}
+
+fn rust_build_spec(
+    dir: &Path,
+    backend: &Path,
+    sdk: Option<&Path>,
+    shared_target: Option<PathBuf>,
+) -> RustBuildSpec {
+    // Share wasm dependencies for sources inside this SDK workspace, or when
+    // explicitly opted in via AGISTACK_PLUGIN_WASM_TARGET_DIR (e.g. CI staged upgrades).
+    let workspace = sdk.filter(|root| dir.parent() == Some(root.join("plugins").as_path()));
+    let use_shared_staged = workspace.is_none() && shared_target.is_some();
+    let target_dir = workspace.map_or_else(
+        || shared_target.unwrap_or_else(|| backend.join("target")),
         |root| root.join("target/plugin-wasm"),
     );
+    let mut flags = Vec::new();
+    let mut rustc_args = Vec::new();
+    if workspace.is_none() {
+        let remap = format!("--remap-path-prefix={}=/plugin", dir.display());
+        if use_shared_staged {
+            // Apply per-staging-dir remapping only to the final plugin cdylib so
+            // dependency crates keep identical CARGO_ENCODED_RUSTFLAGS across builds.
+            rustc_args.push(remap);
+        } else {
+            flags.push(remap);
+        }
+    }
+    if let Some(sdk) = sdk {
+        flags.push(format!("--remap-path-prefix={}=/sdk", sdk.display()));
+    }
+    RustBuildSpec {
+        subcommand: if use_shared_staged { "rustc" } else { "build" },
+        target_dir,
+        encoded_rustflags: flags.join("\x1f"),
+        rustc_args,
+    }
+}
+
+pub(super) fn rust(dir: &Path) -> Result<Vec<u8>, String> {
+    let backend = dir.join("backend");
+    // Read opt-in shared target dir before compiler() strips AGISTACK_* env vars.
+    let shared_target = shared_wasm_target_dir()?;
+    let mut cargo = compiler("cargo", &backend);
+    let sdk = sdk_root()?;
+    let spec = rust_build_spec(dir, &backend, sdk.as_deref(), shared_target);
     cargo
         .args([
-            "build",
+            spec.subcommand,
             "--lib",
             "--release",
             "--no-default-features",
@@ -56,11 +112,7 @@ pub(super) fn rust(dir: &Path) -> Result<Vec<u8>, String> {
             "--message-format=json-render-diagnostics",
             "--target-dir",
         ])
-        .arg(target);
-    let mut flags = Vec::new();
-    if workspace.is_none() {
-        flags.push(format!("--remap-path-prefix={}=/plugin", dir.display()));
-    }
+        .arg(&spec.target_dir);
     if let Some(sdk) = sdk {
         // The generated crate is a separate Cargo workspace and needs no source edits
         // to switch between an installed SDK and the local, pre-publication version.
@@ -69,10 +121,12 @@ pub(super) fn rust(dir: &Path) -> Result<Vec<u8>, String> {
             "--config",
             &format!("patch.crates-io.agistack-plugin-sdk.path={path}"),
         ]);
-        flags.push(format!("--remap-path-prefix={}=/sdk", sdk.display()));
+    }
+    if !spec.rustc_args.is_empty() {
+        cargo.arg("--").args(&spec.rustc_args);
     }
     let output = cargo
-        .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
+        .env("CARGO_ENCODED_RUSTFLAGS", &spec.encoded_rustflags)
         .output()
         .map_err(io)?;
     if !output.status.success() {
@@ -129,4 +183,78 @@ pub(super) fn node(
         return Err(format!("{part} compilation failed"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_plugin_ignores_staged_override_and_uses_build() {
+        let sdk = Path::new("/repo");
+        let dir = sdk.join("plugins/agistack.plan-todo");
+        let backend = dir.join("backend");
+        let spec = rust_build_spec(
+            &dir,
+            &backend,
+            Some(sdk),
+            Some(PathBuf::from("/repo/target/plugin-wasm-staged")),
+        );
+        assert_eq!(spec.subcommand, "build");
+        assert_eq!(spec.target_dir, PathBuf::from("/repo/target/plugin-wasm"));
+        assert_eq!(spec.encoded_rustflags, "--remap-path-prefix=/repo=/sdk");
+        assert!(spec.rustc_args.is_empty());
+    }
+
+    #[test]
+    fn external_plugin_without_override_preserves_local_target_and_build() {
+        let sdk = Path::new("/repo");
+        let dir = Path::new("/tmp/custom-plugin");
+        let backend = dir.join("backend");
+        let spec = rust_build_spec(dir, &backend, Some(sdk), None);
+        assert_eq!(spec.subcommand, "build");
+        assert_eq!(
+            spec.target_dir,
+            PathBuf::from("/tmp/custom-plugin/backend/target")
+        );
+        assert_eq!(
+            spec.encoded_rustflags,
+            "--remap-path-prefix=/tmp/custom-plugin=/plugin\x1f--remap-path-prefix=/repo=/sdk"
+        );
+        assert!(spec.rustc_args.is_empty());
+    }
+
+    #[test]
+    fn staged_plugins_with_shared_override_keep_identical_dep_rustflags_and_remap_root() {
+        let sdk = Path::new("/repo");
+        let shared = PathBuf::from("/repo/target/plugin-wasm-staged");
+        let dir_a = Path::new("/tmp/agistack-package-aaa/release");
+        let dir_b = Path::new("/tmp/agistack-package-bbb/release");
+        let spec_a = rust_build_spec(
+            dir_a,
+            &dir_a.join("backend"),
+            Some(sdk),
+            Some(shared.clone()),
+        );
+        let spec_b = rust_build_spec(
+            dir_b,
+            &dir_b.join("backend"),
+            Some(sdk),
+            Some(shared.clone()),
+        );
+        assert_eq!(spec_a.subcommand, "rustc");
+        assert_eq!(spec_b.subcommand, "rustc");
+        assert_eq!(spec_a.target_dir, shared);
+        assert_eq!(spec_b.target_dir, shared);
+        assert_eq!(spec_a.encoded_rustflags, "--remap-path-prefix=/repo=/sdk");
+        assert_eq!(spec_a.encoded_rustflags, spec_b.encoded_rustflags);
+        assert_eq!(
+            spec_a.rustc_args,
+            vec!["--remap-path-prefix=/tmp/agistack-package-aaa/release=/plugin"]
+        );
+        assert_eq!(
+            spec_b.rustc_args,
+            vec!["--remap-path-prefix=/tmp/agistack-package-bbb/release=/plugin"]
+        );
+    }
 }
