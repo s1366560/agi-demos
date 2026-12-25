@@ -61,9 +61,65 @@ const NAMED_SECRET_KEYS: &[&str] = &[
     "token",
 ];
 
+/// Return true when a structured log field name denotes sensitive credential material.
+///
+/// Explicitly preserves non-secret telemetry counters such as `prompt_tokens` and
+/// `completion_tokens`.
+pub fn is_sensitive_field_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    NAMED_SECRET_KEYS
+        .iter()
+        .any(|key| trimmed.eq_ignore_ascii_case(key))
+}
+
+/// Strip complete ANSI CSI (`ESC [ ...`) and OSC (`ESC ] ... BEL/ST`) escape sequences
+/// so terminal styling can never split a field name from its separator prior to redaction.
+pub fn strip_ansi_escapes(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'[' => {
+                    i += 2;
+                    while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        i += 1;
+                    }
+                    continue;
+                }
+                b']' => {
+                    i += 2;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let ch = input[i..].chars().next().expect("valid utf8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// Redact known secret patterns from free-form operational log text.
 pub fn redact_log_text(input: &str) -> String {
-    let s = redact_uri_credentials(input);
+    let s = strip_ansi_escapes(input);
+    let s = redact_uri_credentials(&s);
     let s = redact_auth_schemes(&s);
     let s = redact_prefixed_tokens(&s);
     let s = redact_query_secrets(&s);
@@ -482,5 +538,52 @@ mod tests {
         assert!(!safe["error"].as_str().unwrap().contains("tok_987654321"));
         assert_eq!(safe["usage"]["prompt_tokens"], 500);
         assert_eq!(safe["usage"]["completion_tokens"], 120);
+    }
+
+    #[test]
+    fn sensitive_field_classifier_distinguishes_credentials_from_telemetry() {
+        for sensitive in [
+            "api_key",
+            "API_KEY",
+            "password",
+            "token",
+            "client_secret",
+            "X-API-Key",
+            "X-AgiStack-IPC-Secret",
+        ] {
+            assert!(
+                is_sensitive_field_name(sensitive),
+                "expected '{sensitive}' to be classified sensitive"
+            );
+        }
+        for telemetry in [
+            "prompt_tokens",
+            "completion_tokens",
+            "cached_tokens",
+            "latency_ms",
+            "status",
+            "trace_id",
+            "message",
+        ] {
+            assert!(
+                !is_sensitive_field_name(telemetry),
+                "expected '{telemetry}' to remain non-sensitive"
+            );
+        }
+    }
+
+    #[test]
+    fn strips_ansi_escapes_before_redacting_styled_structured_fields() {
+        let styled = "\x1b[2m2026-12-25T00:00:00Z\x1b[0m \x1b[33mWARN\x1b[0m \
+            \x1b[3mapi_key\x1b[0m\x1b[2m=\x1b[0m\"opaque_styled_key\" \
+            \x1b[3mpassword\x1b[0m\x1b[2m=\x1b[0m\"opaque_styled_pw\" \
+            \x1b[3mprompt_tokens\x1b[0m\x1b[2m=\x1b[0m1200";
+        let safe = redact_log_text(styled);
+        assert!(!safe.contains('\x1b'));
+        assert!(!safe.contains("opaque_styled_key"));
+        assert!(!safe.contains("opaque_styled_pw"));
+        assert!(safe.contains("api_key=\"[REDACTED]\""));
+        assert!(safe.contains("password=\"[REDACTED]\""));
+        assert!(safe.contains("prompt_tokens=1200"));
     }
 }

@@ -11,6 +11,7 @@ use serde_json::Value;
 
 const MAX_LOG_ENTRIES: usize = 2_000;
 const MAX_LOG_FILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LOG_ENTRY_BYTES: usize = 16 * 1024;
 const MAX_LOG_MESSAGE_BYTES: usize = 2_048;
 const MAX_LOG_DETAIL_STRING_BYTES: usize = 1_024;
 
@@ -38,16 +39,71 @@ pub struct PluginLogQuery {
     pub limit: usize,
 }
 
+struct LogStoreInner {
+    entries: Vec<(PluginLogEntry, usize)>,
+    needs_rewrite: bool,
+}
+
 /// Thread-safe JSONL operation log backed by `<profile_dir>/plugin-hub.log`.
 pub struct PluginLogStore {
     path: PathBuf,
     max_entries: usize,
     max_file_bytes: usize,
-    entries: RwLock<Vec<(PluginLogEntry, usize)>>,
+    inner: RwLock<LogStoreInner>,
 }
 
 fn serialize_log_line(entry: &PluginLogEntry) -> Option<String> {
     serde_json::to_string(entry).ok()
+}
+
+fn serialized_line_bytes(line: &str) -> usize {
+    line.len().saturating_add(1)
+}
+
+/// Ensure a single serialized JSONL record strictly fits within `max_entry_bytes`
+/// (including trailing newline), summarizing oversized `details` and shrinking
+/// `message` if needed, or rejecting the entry if even minimal metadata exceeds the cap.
+fn bound_serialized_entry(
+    mut entry: PluginLogEntry,
+    max_entry_bytes: usize,
+) -> Option<(PluginLogEntry, String)> {
+    if let Some(line) = serialize_log_line(&entry) {
+        if serialized_line_bytes(&line) <= max_entry_bytes {
+            return Some((entry, line));
+        }
+    }
+
+    // 1. Replace oversized structured details (e.g. wide arrays/objects) with a compact marker.
+    entry.details = serde_json::json!({ "truncated": true });
+    if let Some(line) = serialize_log_line(&entry) {
+        if serialized_line_bytes(&line) <= max_entry_bytes {
+            return Some((entry, line));
+        }
+    }
+
+    // 2. Under tight byte budgets, drop details and shrink message so serialized bytes fit strictly.
+    entry.details = Value::Null;
+    let original_msg = std::mem::take(&mut entry.message);
+    let empty_line = serialize_log_line(&entry)?;
+    let overhead = serialized_line_bytes(&empty_line);
+    if overhead > max_entry_bytes {
+        return None;
+    }
+    let mut budget = max_entry_bytes - overhead;
+    loop {
+        entry.message = crate::log_redact::sanitize_and_bound_line(&original_msg, budget)
+            .trim_end_matches('\n')
+            .to_owned();
+        if let Some(line) = serialize_log_line(&entry) {
+            if serialized_line_bytes(&line) <= max_entry_bytes {
+                return Some((entry, line));
+            }
+        }
+        if budget == 0 {
+            return None;
+        }
+        budget /= 2;
+    }
 }
 
 fn trim_to_bounds(
@@ -62,7 +118,7 @@ fn trim_to_bounds(
         trimmed = true;
     }
     let mut total_bytes: usize = entries.iter().map(|(_, len)| *len).sum();
-    while entries.len() > 1 && total_bytes > max_file_bytes {
+    while !entries.is_empty() && total_bytes > max_file_bytes {
         let (_, removed_bytes) = entries.remove(0);
         total_bytes = total_bytes.saturating_sub(removed_bytes);
         trimmed = true;
@@ -85,25 +141,38 @@ impl PluginLogStore {
     }
 
     fn open_with_limits(path: PathBuf, max_entries: usize, max_file_bytes: usize) -> Self {
+        let max_entries = max_entries.max(1);
+        let max_file_bytes = max_file_bytes.max(1);
         let mut loaded = Vec::new();
+        let mut needs_rewrite = false;
         if let Ok(raw) = std::fs::read_to_string(&path) {
+            if raw.len() > max_file_bytes {
+                needs_rewrite = true;
+            }
             for line in raw.lines() {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
                 if let Ok(entry) = serde_json::from_str::<PluginLogEntry>(trimmed) {
-                    let bytes = trimmed.len().saturating_add(1);
+                    let bytes = serialized_line_bytes(trimmed);
                     loaded.push((entry, bytes));
+                } else {
+                    needs_rewrite = true;
                 }
             }
         }
-        trim_to_bounds(&mut loaded, max_entries.max(1), max_file_bytes.max(1));
+        if trim_to_bounds(&mut loaded, max_entries, max_file_bytes) {
+            needs_rewrite = true;
+        }
         Self {
             path,
-            max_entries: max_entries.max(1),
-            max_file_bytes: max_file_bytes.max(1),
-            entries: RwLock::new(loaded),
+            max_entries,
+            max_file_bytes,
+            inner: RwLock::new(LogStoreInner {
+                entries: loaded,
+                needs_rewrite,
+            }),
         }
     }
 
@@ -131,18 +200,22 @@ impl PluginLogStore {
             .to_owned(),
             details: crate::log_redact::redact_json_value(&details, MAX_LOG_DETAIL_STRING_BYTES),
         };
-        let Some(serialized) = serialize_log_line(&entry) else {
+        let entry_cap = self.max_file_bytes.min(MAX_LOG_ENTRY_BYTES);
+        let Some((entry, serialized)) = bound_serialized_entry(entry, entry_cap) else {
             return;
         };
-        let line_bytes = serialized.len().saturating_add(1);
+        let line_bytes = serialized_line_bytes(&serialized);
         let snapshot_to_rewrite = {
-            let Ok(mut guard) = self.entries.write() else {
+            let Ok(mut guard) = self.inner.write() else {
                 return;
             };
-            guard.push((entry, line_bytes));
-            if trim_to_bounds(&mut guard, self.max_entries, self.max_file_bytes) {
+            guard.entries.push((entry, line_bytes));
+            let trimmed = trim_to_bounds(&mut guard.entries, self.max_entries, self.max_file_bytes);
+            if trimmed || guard.needs_rewrite {
+                guard.needs_rewrite = false;
                 Some(
                     guard
+                        .entries
                         .iter()
                         .map(|(item, _)| item.clone())
                         .collect::<Vec<_>>(),
@@ -185,10 +258,11 @@ impl PluginLogStore {
         } else {
             filter.limit.clamp(1, 500)
         };
-        let Ok(guard) = self.entries.read() else {
+        let Ok(guard) = self.inner.read() else {
             return Vec::new();
         };
         guard
+            .entries
             .iter()
             .rev()
             .map(|(entry, _)| entry)
@@ -216,8 +290,9 @@ impl PluginLogStore {
     }
 
     pub fn clear(&self) {
-        if let Ok(mut guard) = self.entries.write() {
-            guard.clear();
+        if let Ok(mut guard) = self.inner.write() {
+            guard.entries.clear();
+            guard.needs_rewrite = false;
         }
         if crate::agipkg::write_atomic(&self.path, b"").is_ok() {
             restrict_log_permissions(&self.path);
@@ -367,5 +442,64 @@ mod tests {
         assert!(!entries.is_empty());
         assert!(entries.len() < 20);
         assert_eq!(entries[0].details["seq"], 19);
+    }
+
+    #[test]
+    fn single_oversized_entry_is_bounded_or_rejected_within_max_file_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plugin-hub.log");
+        let cap = 512usize;
+        let store = PluginLogStore::open_with_limits(path.clone(), 50, cap);
+
+        // Wide details array whose serialized JSON alone exceeds `cap`.
+        let wide_items: Vec<Value> = (0..120)
+            .map(|idx| json!({ "idx": idx, "status": "ok", "note": "ordinary_entry_value" }))
+            .collect();
+        store.record(
+            "info",
+            "lifecycle",
+            Some("acme.demo"),
+            Some("task-wide"),
+            "wide operational summary",
+            json!({ "items": wide_items }),
+        );
+
+        let file_len = std::fs::metadata(&path).unwrap().len() as usize;
+        assert!(
+            file_len <= cap,
+            "single oversized entry exceeded byte cap: {file_len} > {cap}"
+        );
+        let entries = store.query(&PluginLogQuery::default());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].details["truncated"], true);
+
+        // Even a single entry with both huge message and wide details stays <= cap.
+        store.record(
+            "warn",
+            "lifecycle",
+            Some("acme.demo"),
+            None,
+            "m".repeat(1_800),
+            json!({ "items": (0..200).collect::<Vec<_>>() }),
+        );
+        let file_len_after = std::fs::metadata(&path).unwrap().len() as usize;
+        assert!(
+            file_len_after <= cap,
+            "oversized message + details exceeded byte cap: {file_len_after} > {cap}"
+        );
+
+        // When cap is smaller than even minimal metadata overhead, entry is rejected cleanly.
+        let tiny_path = dir.path().join("tiny.log");
+        let tiny = PluginLogStore::open_with_limits(tiny_path.clone(), 10, 32);
+        tiny.record(
+            "info",
+            "lifecycle",
+            Some("acme.demo"),
+            None,
+            "cannot fit",
+            json!({}),
+        );
+        assert!(tiny.query(&PluginLogQuery::default()).is_empty());
+        assert!(!tiny_path.exists());
     }
 }

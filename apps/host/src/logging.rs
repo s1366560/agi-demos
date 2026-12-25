@@ -1,13 +1,150 @@
-//! Operational `tracing` stderr writer with deterministic secret redaction,
-//! bounded single-line output, and TTY-aware ANSI readability.
+//! Operational `tracing` stderr subscriber that redacts structured fields before
+//! formatting, disables ANSI escape styling for clean redaction and readability,
+//! and bounds every emitted line to a fixed byte ceiling.
 //!
 //! Performs strictly local formatting on `stderr` with zero additional user data
 //! collection, remote transmission, or extra filesystem permissions.
 
-use std::io::{self, IsTerminal, Write};
+use std::fmt::{self, Write as _};
+use std::io::{self, Write};
 
-use agistack_plugins::log_redact::{sanitize_and_bound_line, DEFAULT_MAX_LOG_LINE_BYTES};
-use tracing_subscriber::fmt::MakeWriter;
+use agistack_plugins::log_redact::{
+    is_sensitive_field_name, redact_log_text, sanitize_and_bound_line, DEFAULT_MAX_LOG_LINE_BYTES,
+    REDACTED,
+};
+use tracing::field::{Field, Visit};
+use tracing_subscriber::field::RecordFields;
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::{FormatFields, MakeWriter};
+
+/// Structured `tracing` field formatter that redacts sensitive fields before
+/// any styling or serialization occurs while preserving normal scalar telemetry.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RedactingFields;
+
+struct RedactingFieldVisitor<'a, 'writer> {
+    writer: &'a mut Writer<'writer>,
+    has_fields: bool,
+    result: fmt::Result,
+}
+
+impl<'a, 'writer> RedactingFieldVisitor<'a, 'writer> {
+    fn new(writer: &'a mut Writer<'writer>) -> Self {
+        Self {
+            writer,
+            has_fields: false,
+            result: Ok(()),
+        }
+    }
+
+    fn write_separator(&mut self) -> fmt::Result {
+        if self.has_fields {
+            self.writer.write_char(' ')?;
+        }
+        self.has_fields = true;
+        Ok(())
+    }
+
+    fn write_scalar(&mut self, field: &Field, value: fmt::Arguments<'_>) {
+        if self.result.is_err() {
+            return;
+        }
+        self.result = (|| {
+            self.write_separator()?;
+            if is_sensitive_field_name(field.name()) {
+                write!(self.writer, "{}={REDACTED}", field.name())
+            } else if field.name() == "message" {
+                let mut rendered = String::new();
+                let _ = rendered.write_fmt(value);
+                self.writer.write_str(&redact_log_text(&rendered))
+            } else {
+                write!(self.writer, "{}={value}", field.name())
+            }
+        })();
+    }
+
+    fn write_redacted_text(&mut self, field: &Field, raw: &str) {
+        if self.result.is_err() {
+            return;
+        }
+        self.result = (|| {
+            self.write_separator()?;
+            if is_sensitive_field_name(field.name()) {
+                write!(self.writer, "{}={REDACTED}", field.name())
+            } else {
+                let safe = redact_log_text(raw);
+                if field.name() == "message" {
+                    self.writer.write_str(&safe)
+                } else {
+                    write!(self.writer, "{}={safe}", field.name())
+                }
+            }
+        })();
+    }
+}
+
+impl Visit for RedactingFieldVisitor<'_, '_> {
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.write_scalar(field, format_args!("{value}"));
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.write_scalar(field, format_args!("{value}"));
+    }
+
+    fn record_i128(&mut self, field: &Field, value: i128) {
+        self.write_scalar(field, format_args!("{value}"));
+    }
+
+    fn record_u128(&mut self, field: &Field, value: u128) {
+        self.write_scalar(field, format_args!("{value}"));
+    }
+
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        self.write_scalar(field, format_args!("{value}"));
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.write_scalar(field, format_args!("{value}"));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if is_sensitive_field_name(field.name()) {
+            self.write_redacted_text(field, "");
+        } else {
+            self.write_redacted_text(field, value);
+        }
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        if is_sensitive_field_name(field.name()) {
+            self.write_redacted_text(field, "");
+        } else {
+            self.write_redacted_text(field, &value.to_string());
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        if is_sensitive_field_name(field.name()) {
+            self.write_redacted_text(field, "");
+        } else {
+            let rendered = format!("{value:?}");
+            self.write_redacted_text(field, &rendered);
+        }
+    }
+}
+
+impl<'writer> FormatFields<'writer> for RedactingFields {
+    fn format_fields<R: RecordFields>(
+        &self,
+        mut writer: Writer<'writer>,
+        fields: R,
+    ) -> fmt::Result {
+        let mut visitor = RedactingFieldVisitor::new(&mut writer);
+        fields.record(&mut visitor);
+        visitor.result
+    }
+}
 
 /// Line-buffered writer that redacts secrets and bounds each emitted log line.
 pub(crate) struct RedactingLineWriter<W: Write> {
@@ -43,8 +180,8 @@ impl<W: Write> RedactingLineWriter<W> {
 
 impl<W: Write> Write for RedactingLineWriter<W> {
     fn write(&mut self, input: &[u8]) -> io::Result<usize> {
-        // Keep enough lookahead past `max_line_bytes` so secrets straddling the
-        // truncation edge are still redacted before the line is truncated.
+        // Keep lookahead past `max_line_bytes` so secrets straddling the
+        // truncation boundary are still redacted before the line is truncated.
         let overflow_limit = self.max_line_bytes.saturating_add(2_048);
         let mut idx = 0usize;
         while idx < input.len() {
@@ -111,14 +248,14 @@ impl<'a> MakeWriter<'a> for RedactingStderrMakeWriter {
 }
 
 /// Initialize the Host's operational `tracing` subscriber on `stderr` with
-/// secret redaction, bounded line length, and non-TTY plain-text readability.
+/// structured-field pre-redaction, bounded line length, and plain-text readability.
 pub(crate) fn init_host_logging() {
     let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "agistack=info,warn".to_string());
-    let ansi = io::stderr().is_terminal();
     tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_ansi(ansi)
+        .with_ansi(false)
         .with_target(true)
+        .fmt_fields(RedactingFields)
         .with_writer(RedactingStderrMakeWriter::default())
         .init();
 }
@@ -160,60 +297,62 @@ mod tests {
     }
 
     #[test]
-    fn tracing_subscriber_redacts_secrets_and_bounds_oversized_lines() {
-        let sink = SharedBuf::default();
-        let make = SharedMakeWriter {
-            buf: sink.clone(),
-            max_line_bytes: 280,
-        };
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_target(true)
-            .with_writer(make)
-            .finish();
+    fn structured_fields_are_redacted_before_formatting_for_plain_and_styled_subscribers() {
+        for ansi in [false, true] {
+            let sink = SharedBuf::default();
+            let make = SharedMakeWriter {
+                buf: sink.clone(),
+                max_line_bytes: 320,
+            };
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(ansi)
+                .with_target(true)
+                .fmt_fields(RedactingFields)
+                .with_writer(make)
+                .finish();
 
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::warn!(
-                uri = "postgres://admin:very_secret_pw@db.local:5432/agi",
-                auth = "Bearer synthetic_jwt_token_9999",
-                api_key = "as_sk_synthetic_key_1234",
-                prompt_tokens = 1200u64,
-                "connection check failed"
-            );
-            let huge = format!(
-                "overflow {} AGISTACK_IPC_SECRET=ipc_secret_888",
-                "a".repeat(600)
-            );
-            tracing::info!(payload = %huge, "bounded operational event");
-        });
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::warn!(
+                    uri = "postgres://admin:opaque_db_placeholder@db.local:5432/agi",
+                    api_key = "opaque_key_placeholder",
+                    password = "opaque_pw_placeholder",
+                    prompt_tokens = 1200u64,
+                    latency_ms = 14u64,
+                    "connection check failed"
+                );
+                let huge = format!("overflow {} token=opaque_tail_placeholder", "a".repeat(600));
+                tracing::info!(payload = %huge, "bounded operational event");
+            });
 
-        let output = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
-        assert!(
-            !output.contains("very_secret_pw"),
-            "leaked db password: {output}"
-        );
-        assert!(
-            !output.contains("synthetic_jwt_token_9999"),
-            "leaked bearer token: {output}"
-        );
-        assert!(
-            !output.contains("as_sk_synthetic_key_1234"),
-            "leaked api key: {output}"
-        );
-        assert!(
-            !output.contains("ipc_secret_888"),
-            "leaked ipc secret: {output}"
-        );
-        assert!(output.contains("[REDACTED]"));
-        assert!(output.contains("prompt_tokens=1200"));
-        assert!(output.contains("connection check failed"));
-        assert!(output.contains("...[truncated]"));
-        for line in output.lines() {
+            let output = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+            for placeholder in [
+                "opaque_db_placeholder",
+                "opaque_key_placeholder",
+                "opaque_pw_placeholder",
+                "opaque_tail_placeholder",
+            ] {
+                assert!(
+                    !output.contains(placeholder),
+                    "ansi={ansi}: placeholder '{placeholder}' remained in output: {output}"
+                );
+            }
             assert!(
-                line.len() <= 280,
-                "line exceeded bound ({} > 280): {line}",
-                line.len()
+                !output.contains('\x1b'),
+                "ansi={ansi}: raw escape remained: {output}"
             );
+            assert!(output.contains("api_key=[REDACTED]"));
+            assert!(output.contains("password=[REDACTED]"));
+            assert!(output.contains("prompt_tokens=1200"));
+            assert!(output.contains("latency_ms=14"));
+            assert!(output.contains("connection check failed"));
+            assert!(output.contains("...[truncated]"));
+            for line in output.lines() {
+                assert!(
+                    line.len() <= 320,
+                    "ansi={ansi}: line exceeded bound ({} > 320): {line}",
+                    line.len()
+                );
+            }
         }
     }
 }
