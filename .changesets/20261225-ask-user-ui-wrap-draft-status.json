@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "20261225-ask-user-ui-wrap-draft-status",
+  "summary": "Fix ask_user long-option wrapping, keyboard accessibility, draft preservation, and honest submission status notices in Agent Runtime UI",
+  "changes": [
+    {
+      "plugin_id": "agistack.agent-runtime",
+      "bump": "patch",
+      "prerelease_tag": null,
+      "reason": "Wrap long English and Chinese ask_user options cleanly down to 320px, use a semantic IME-safe form, preserve unsubmitted drafts on failed or unconfirmed submissions, and report honest receipt status without changing shared approvals, recovery, or backend runtime paths"
+    }
+  ]
+}
