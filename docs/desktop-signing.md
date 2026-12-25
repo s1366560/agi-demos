@@ -7,7 +7,8 @@ The release pipeline uses a **per-platform** signing model:
 
 - **macOS (`darwin-x64`, `darwin-arm64`)**: Supports official **Apple Developer ID
   Application** code signing and **App Store Connect API Key** notarization + stapling for
-  both `AGI Stack.app` (including embedded `agistack-host`) and the `.dmg` installer.
+  both `AGI Stack.app` (including embedded `agistack-host` and `agistack-plugin-host`) and
+  the `.dmg` installer.
   - When all 5 Apple credentials are configured (`apple_signed=true`), macOS builds write
     `osSigned: true` in `build-meta.json`, enabling full Squirrel.Mac differential
     auto-updates (`capability: 'auto'`) and passing Gatekeeper (`spctl`).
@@ -54,8 +55,9 @@ Windows runners never receive Apple secrets.
 ## 2. Apple Developer ID & App Store Connect Setup (macOS `x64` & `arm64`)
 
 `electron-builder` signs, notarizes, and staples `AGI Stack.app` (including embedded
-`Contents/Resources/agistack-host` with Hardened Runtime and `--timestamp`), then builds the
-Squirrel.Mac `.zip` (with `.zip.blockmap`) and an unsigned `.dmg`. Immediately afterward,
+`Contents/Resources/agistack-host` and `Contents/Resources/agistack-plugin-host` with
+Hardened Runtime and `--timestamp`), then builds the Squirrel.Mac `.zip` (with
+`.zip.blockmap`) and an unsigned `.dmg`. Immediately afterward,
 `scripts/desktop-mac-notarize-dmg.mjs` signs the `.dmg` with `--force --timestamp` using an
 ephemeral keychain, submits it via `xcrun notarytool submit --wait`, and runs
 `xcrun stapler staple`.
@@ -161,11 +163,12 @@ codesign -dvv "$DMG"
 xcrun stapler validate "$DMG"
 spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG"
 
-# Mount and inspect AGI Stack.app and embedded agistack-host.
+# Mount and inspect AGI Stack.app and embedded agistack-host / agistack-plugin-host.
 hdiutil attach "$DMG" -nobrowse
 APP="/Volumes/AGI Stack/AGI Stack.app"
 codesign --verify --deep --strict --verbose=2 "$APP"
 codesign -dvv "$APP/Contents/Resources/agistack-host"
+codesign -dvv "$APP/Contents/Resources/agistack-plugin-host"
 xcrun stapler validate "$APP"
 spctl --assess --type execute --verbose=4 "$APP"
 hdiutil detach "/Volumes/AGI Stack"
@@ -173,7 +176,7 @@ hdiutil detach "/Volumes/AGI Stack"
 
 Confirm:
 - Every `spctl` command prints `accepted` with `source=Notarized Developer ID`.
-- Both `codesign -dvv` outputs show `Authority=Developer ID Application:...` and a non-`none`
+- All `codesign -dvv` outputs show `Authority=Developer ID Application:...` and a non-`none`
   `Timestamp=...`.
 - Both `xcrun stapler validate` commands report `The validate action worked!`.
 - Double-clicking the quarantined `.dmg`, dragging `AGI Stack.app` to `/Applications`, and
@@ -184,9 +187,9 @@ Confirm:
 On Windows 11 x64 and/or Windows 11 ARM64:
 1. Run `AGI-Stack-Setup-<version>-<arch>.exe` (accept the initial SmartScreen prompt via
    **More info -> Run anyway** for unsigned installers).
-2. Confirm `AGI Stack.exe`, `resources/agistack-host.exe`, `Uninstall AGI Stack.exe`,
-   `resources/build-meta.json` (`osSigned: false`), and `resources/app-update.yml` (no
-   `publisherName`) are present in `%LOCALAPPDATA%\Programs\AGI Stack`.
+2. Confirm `AGI Stack.exe`, `resources/agistack-host.exe`, `resources/agistack-plugin-host.exe`,
+   `Uninstall AGI Stack.exe`, `resources/build-meta.json` (`osSigned: false`), and
+   `resources/app-update.yml` (no `publisherName`) are present in `%LOCALAPPDATA%\Programs\AGI Stack`.
 3. Verify update checks report `capability: 'auto'`, validate `latest.yml.sig` /
    `latest-arm64.yml.sig`, and install version N+1 cleanly via `.exe.blockmap` differential
    download without UAC prompts.
@@ -217,3 +220,63 @@ signs `host-contracts.json.sig` with `DESKTOP_UPDATE_SIGNING_KEY_B64`, records a
 `SHA256SUMS.txt` (25 total release assets), and enforces all release-readiness gates (beta cannot
 unlock stable, missing platform / signature mismatch / unsupported platform / unknown contract /
 same-version content drift all fail closed).
+
+## 6. Packaged OS Permissions & Entitlements Inventory
+
+This section records the exact OS permissions, entitlements, and Electron renderer permission
+boundaries declared by packaged Desktop releases (`apps/desktop/electron-builder.yml`,
+`apps/desktop/build/entitlements.mac.plist`, and `apps/desktop/electron/main.ts`). Any change
+to OS entitlements, macOS TCC usage descriptions, installer privilege level, or code-signing /
+notarization policy requires an explicit human security decision before editing packaging files
+or release workflows.
+
+### 6.1 macOS Entitlements & TCC Declarations
+
+- **App Sandbox (`com.apple.security.app-sandbox`)**: Not declared. Packaged macOS releases
+  distribute outside the Mac App Store under Developer ID Application + Hardened Runtime
+  (`hardenedRuntime: true`, `minimumSystemVersion: "14.0"`).
+- **Hardened Runtime code-signing entitlements** (`apps/desktop/build/entitlements.mac.plist`,
+  applied via both `mac.entitlements` and `mac.entitlementsInherit` to `AGI Stack.app`,
+  `Contents/Resources/agistack-host`, and `Contents/Resources/agistack-plugin-host`):
+  - `com.apple.security.cs.allow-jit`: Required for Electron V8 JIT and embedded Wasmtime JIT.
+  - `com.apple.security.cs.allow-unsigned-executable-memory`: Declared in the current packaged
+    baseline; any removal or tightening requires real-machine macOS runtime verification and
+    human security approval.
+  - `com.apple.security.cs.disable-library-validation`: Declared in the current packaged
+    baseline (used when loading unsigned/third-party native modules or plugins); any tightening
+    requires human security approval.
+- **App Sandbox network entitlements** (`apps/desktop/build/entitlements.mac.plist`):
+  - `com.apple.security.network.client` and `com.apple.security.network.server`: Declared in the
+    current baseline plist; they are no-op declarations while `com.apple.security.app-sandbox` is
+    absent on Developer ID builds and remain unchanged pending human security review.
+- **macOS TCC `Info.plist` usage descriptions (`mac.extendInfo`)**: None declared. Packaged
+  `electron-builder.yml` intentionally omits `NSCameraUsageDescription`,
+  `NSMicrophoneUsageDescription`, `NSScreenCaptureUsageDescription`, and
+  `NSAppleEventsUsageDescription`. Local macOS CUA (`agistack-cua-helper`, compiled on demand
+  via `make dev-desktop LOCAL_MARKET=1 CUA=1`) is a local development workflow only and is not
+  bundled in packaged Desktop releases.
+
+### 6.2 Electron Renderer & Desktop Shell Boundaries
+
+- **Session permission handlers** (`apps/desktop/electron/main.ts`): Both
+  `setPermissionCheckHandler` and `setPermissionRequestHandler` default-deny all web
+  permissions (including OS notifications, camera, microphone, geolocation, and screen capture).
+  The sole permitted permission is `clipboard-sanitized-write`, restricted strictly to the live
+  `mainWindow` main frame on a trusted loopback host origin.
+- **External file opening (`desktop:open-in-app`)**: Opens validated, non-executable files
+  inside active authorized workspace roots using the OS default application only
+  (`shell.openPath`). Selecting a specific external editor or application via non-empty
+  `appName` is unsupported and fails closed (`false`) rather than silently falling back or
+  spawning external binaries.
+- **Local credentials**: Stored exclusively in `ApplicationCredentialVault` under the local app
+  data directory; no OS keychain (`keyring` / Keychain / Secret Service) access is requested.
+
+### 6.3 Windows & Linux Packaging Privileges
+
+- **Windows (`win32-x64`, `win32-arm64`)**: Per-user NSIS installer (`perMachine: false`, no
+  UAC elevation prompt) bundling `agistack-host.exe` and `agistack-plugin-host.exe`. Releases
+  currently publish unsigned NSIS installers (`windows_signed=false`) with Ed25519 manifest
+  signatures and SHA-512 payload verification.
+- **Linux (`linux-x64`, `linux-arm64`)**: Unprivileged user-space AppImage built with
+  `toolsets.appimage: "1.0.3"` (static-pie runtime requiring no `libfuse2` or elevated
+  privileges), verified via Ed25519 detached `.sig` manifests and `SHA256SUMS.txt`.

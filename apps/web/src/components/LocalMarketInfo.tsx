@@ -46,8 +46,18 @@ export function LocalBuildInfo({ item }: { item: MarketPluginSummaryDto }) {
           {t('plugin.buildSignedAt', { time: new Date(signedAt).toLocaleString(locale) })}
         </time>
       )}
-      {digest && <span>{t('plugin.archiveDigest')} <code title={digest}>{digest.slice(0, 16)}</code></span>}
-      {key && <span>{t('plugin.publisherKey')} <code title={key}>{key.slice(0, 16)}</code></span>}
+      {digest && (
+        <span>
+          {t('plugin.archiveDigest')}{' '}
+          <code title={digest}>{digest.length > 16 ? `${digest.slice(0, 16)}…` : digest}</code>
+        </span>
+      )}
+      {key && (
+        <span>
+          {t('plugin.publisherKey')}{' '}
+          <code title={key}>{key.length > 16 ? `${key.slice(0, 16)}…` : key}</code>
+        </span>
+      )}
     </div>
   );
 }

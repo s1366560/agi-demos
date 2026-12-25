@@ -46,8 +46,24 @@ pub fn resolve_replica_id() -> String {
         .unwrap_or_else(|| format!("replica-{}", uuid::Uuid::new_v4()))
 }
 
+const MIGRATE_HELP: &str = "\
+Usage: agistack-host migrate [OPTIONS]
+
+Run Cloud PostgreSQL schema migrations for pre-rollout Jobs.
+
+Environment:
+  DATABASE_URL                  Required PostgreSQL connection string
+  AGISTACK_MIGRATE_TIMEOUT_SECS Migration timeout in seconds (10-1800, default: 120)
+
+Options:
+  -h, --help                    Print help information and exit";
+
 /// Standalone `agistack-host migrate` CLI entrypoint for pre-rollout migration Jobs.
-pub async fn run_migrate_cli() -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run_migrate_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        println!("{MIGRATE_HELP}");
+        return Ok(());
+    }
     let database_url = std::env::var("DATABASE_URL")
         .ok()
         .map(|s| s.trim().to_string())

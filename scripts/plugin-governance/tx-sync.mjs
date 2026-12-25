@@ -425,6 +425,12 @@ export function buildUpdatedReleaseState({
       const pre = isPrerelease(pub.version);
       const prevExported = Array.isArray(prev?.exported_versions) ? prev.exported_versions : [];
       const exported = [...new Set([...prevExported, pub.version])];
+      const nextVersionDigests = plugin.origin === 'curated'
+        ? {
+          ...(prev?.version_digests && typeof prev.version_digests === 'object' ? prev.version_digests : {}),
+          ...(pub.archive_sha256 ? { [pub.version]: pub.archive_sha256 } : {}),
+        }
+        : null;
       packages[plugin.id] = {
         kind: plugin.origin,
         latest_stable_version: pre ? (prev?.latest_stable_version ?? null) : pub.version,
@@ -434,10 +440,16 @@ export function buildUpdatedReleaseState({
         input_digest: node.inputDigest,
         content_digest: node.contentDigest,
         checksums_sha256: pub.checksums_sha256 ?? null,
+        archive_sha256: pub.archive_sha256 ?? null,
+        published_at: pub.published_at ?? null,
+        ...(nextVersionDigests && Object.keys(nextVersionDigests).length > 0
+          ? { version_digests: nextVersionDigests }
+          : {}),
         variant_digests: pub.variant_digests ?? null,
         signer_key_id: pub.signer_key_id ?? trustedSigner,
         trusted: true,
         corrupted: false,
+        release_tag: `${plugin.id}@${pub.version}`,
         ...(plugin.contractFingerprint ? { contract_fingerprint: plugin.contractFingerprint } : {}),
         ...(plugin.serviceContracts && Object.keys(plugin.serviceContracts).length > 0
           ? { service_contracts: { ...plugin.serviceContracts } }
@@ -462,6 +474,7 @@ export function buildUpdatedReleaseState({
 
   return {
     schema_version: 1,
+    last_release_source_sha: plan.base_source_sha ?? prevState?.last_release_source_sha ?? null,
     plan_id: plan.plan_id,
     plan_sha256: plan.plan_sha256,
     trusted_publisher_key_id: trustedSigner,
