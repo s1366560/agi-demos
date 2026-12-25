@@ -61,13 +61,23 @@ jobs:
               source=build
             fi
           elif [[ "$REUSE" == true ]]; then
-            # Hourly refreshes still repair missing releases. Rebuild the full
-            # matrix if even one of the current signed assets is unavailable.
+            # Reuse verified published MCP releases unless an active market/release-plan.json
+            # schedules a publish for browser/lsp or a published asset is missing.
             source=published
             for dir in "${programs[@]}"; do
               id="$(basename "$dir")"
-              version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$dir/agistack-plugin.toml" | head -n 1)"
-              if ! gh release view "$id@$version" --json assets --jq '.assets[].name' | grep -Fxq "$id-$version.agipkg"; then
+              planned_ver=""
+              if [[ -f market/release-plan.json ]]; then
+                planned_ver="$(jq -r --arg id "$id" '.items[]? | select(.plugin_id == $id and .action == "publish") | .to_version' market/release-plan.json | head -n 1)"
+              fi
+              if [[ -n "$planned_ver" ]]; then
+                version="$planned_ver"
+              elif [[ -f market/release-state.json ]]; then
+                version="$(jq -r --arg id "$id" '.packages[$id] | (.latest_stable_version // .latest_prerelease_version // "")' market/release-state.json)"
+              else
+                version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$dir/agistack-plugin.toml" | head -n 1)"
+              fi
+              if [[ -z "$version" ]] || ! gh release view "$id@$version" --json assets --jq '.assets[].name' | grep -Fxq "$id-$version.agipkg"; then
                 source=build
                 break
               fi

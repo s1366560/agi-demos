@@ -176,6 +176,45 @@ export function parseGitReleaseSources(sourcesYamlText) {
   return repos;
 }
 
+export function readPublishedReleasesFromState(repoRoot, releaseStatePath) {
+  const state = JSON.parse(readFileSync(releaseStatePath, 'utf8'));
+  if (!state || typeof state !== 'object' || state.schema_version !== 1 || !state.packages || typeof state.packages !== 'object') {
+    throw new Error(`Invalid market release state at ${releaseStatePath}`);
+  }
+  const workspaceOfficial = new Set(readOfficialPluginManifests(path.join(repoRoot, 'plugins')).map((p) => p.id));
+  const workspaceCurated = new Map(readCuratedPluginManifests(repoRoot).map((c) => [c.id, c]));
+  const officialReleases = [];
+  const curatedReleases = [];
+  for (const id of Object.keys(state.packages).sort()) {
+    const pkg = state.packages[id];
+    if (!pkg || typeof pkg !== 'object') throw new Error(`Malformed release-state entry for ${id}`);
+    const activeVersion = pkg.latest_stable_version ?? pkg.latest_prerelease_version;
+    if (typeof activeVersion !== 'string' || !activeVersion) {
+      throw new Error(`Release-state entry for ${id} has no active version`);
+    }
+    if (pkg.kind === 'official') {
+      if (!workspaceOfficial.has(id)) {
+        throw new Error(`Published official plugin '${id}' in ${releaseStatePath} is missing from plugins/`);
+      }
+      officialReleases.push({ id, version: activeVersion });
+    } else if (pkg.kind === 'curated') {
+      const ws = workspaceCurated.get(id);
+      if (!ws) throw new Error(`Published curated plugin '${id}' in ${releaseStatePath} is missing from builtin_catalog.rs`);
+      const exported = Array.isArray(pkg.exported_versions) && pkg.exported_versions.length > 0
+        ? [...pkg.exported_versions]
+        : [...ws.exportedVersions];
+      curatedReleases.push({
+        id,
+        version: activeVersion,
+        exportedVersions: exported,
+        versionParityErrors: [...(ws.versionParityErrors ?? [])],
+      });
+    }
+  }
+  if (officialReleases.length === 0) throw new Error(`No published official plugins found in ${releaseStatePath}`);
+  return { officialReleases, curatedReleases };
+}
+
 export function evaluateMarketDrift({
   v1Bytes,
   v1SigBytes,
@@ -186,6 +225,7 @@ export function evaluateMarketDrift({
   officialReleases,
   curatedReleases = [],
   githubReleases,
+  releasePlan = null,
 }) {
   const v1Sig = verifyDetachedIndexSignature(v1Bytes, v1SigBytes, trustedKeys);
   const v2Sig = verifyDetachedIndexSignature(v2Bytes, v2SigBytes, trustedKeys);
@@ -216,6 +256,28 @@ export function evaluateMarketDrift({
       publishedUrls.set(url, { tag, name, updatedAt: asset.updated_at ?? rel.published_at ?? null });
       if (!publishedByTag.has(tag)) publishedByTag.set(tag, new Set());
       publishedByTag.get(tag).add(name);
+    }
+  }
+
+  // If a checked-in market/release-plan.json has unfulfilled publish items, trigger publish repair.
+  if (releasePlan && typeof releasePlan === 'object' && Array.isArray(releasePlan.items)) {
+    const v2PkgMap = new Map((v2.packages ?? []).map((pkg) => [pkg.id, pkg]));
+    const pending = [];
+    for (const item of releasePlan.items) {
+      if (item?.action !== 'publish') continue;
+      const tag = `${item.plugin_id}@${item.to_version}`;
+      const expectedAsset = `${item.plugin_id}-${item.to_version}.agipkg`;
+      const inReleases = Boolean(publishedByTag.get(tag)?.has(expectedAsset));
+      const inV2 = Boolean(v2PkgMap.get(item.plugin_id)?.versions?.some((v) => v.version === item.to_version));
+      if (!inReleases || !inV2) {
+        pending.push(tag);
+      }
+    }
+    if (pending.length > 0) {
+      return {
+        needsPublish: true,
+        reason: `Unfulfilled release plan ${String(releasePlan.plan_id ?? 'unknown')} has pending publish item(s): ${pending.join(', ')}`,
+      };
     }
   }
 
@@ -409,8 +471,17 @@ async function runCli() {
     const repos = parseGitReleaseSources(readFileSync(path.join(root, 'market/sources.yaml'), 'utf8'));
     const trustedKeys = loadTrustedPublisherKeys(path.join(root, 'market/trusted-publishers.json'));
     const policy = loadCompatibilityPolicy(path.join(root, 'market/host-compatibility.json'));
-    const officialReleases = readOfficialPluginManifests(path.join(root, 'plugins'));
-    const curatedReleases = readCuratedPluginManifests(root);
+    const releaseStatePath = path.join(root, 'market/release-state.json');
+    const releasePlanPath = path.join(root, 'market/release-plan.json');
+    const { officialReleases, curatedReleases } = existsSync(releaseStatePath)
+      ? readPublishedReleasesFromState(root, releaseStatePath)
+      : {
+        officialReleases: readOfficialPluginManifests(path.join(root, 'plugins')),
+        curatedReleases: readCuratedPluginManifests(root),
+      };
+    const releasePlan = existsSync(releasePlanPath)
+      ? JSON.parse(readFileSync(releasePlanPath, 'utf8'))
+      : null;
 
     const [v1Bytes, v1SigBytes, v2Bytes, v2SigBytes] = await Promise.all([
       fetchBytes(`${baseUrl}/index.json`),
@@ -430,6 +501,7 @@ async function runCli() {
       officialReleases,
       curatedReleases,
       githubReleases,
+      releasePlan,
     });
   } catch (error) {
     result = {

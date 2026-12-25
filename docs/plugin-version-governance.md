@@ -369,6 +369,26 @@ stateDiagram-v2
 1. **优先合入窗口**：在 `#256` 紧急修复与 `#253`/`#254` 按协调顺序合入并完成一次绿色发布后，再初始化 `market/release-state.json` 并开启严格门禁，避免中途强迫在途大 PR 返工。
 2. **若切换时仍有带手工版本号的旧分支**：PR 预检先运行 **Warn-Only（宽限期）** 提示将版本改动迁移为 `.changesets/*.json` 并还原版本文件，确认无未迁旧 PR 后再开启 Hard-Fail 门禁。
 
+### 7.4 Stage 4B 正式切换运行手册与旧分支迁移步骤
+
+Stage 4B 切换后，`market/release-state.json` 记录当前已签名发布的受审计基线，PR 与主线按以下闭环运行：
+
+1. **普通开发 PR（零版本编辑）**：
+   - 修改已有插件自有源码时，保持 `plugins/agistack.*/agistack-plugin.toml`、`backend/Cargo.toml`、`ui/package.json`、`Cargo.lock` 与 `origin/main` 一致，并新增独立 `.changesets/<unique-id>.json` 声明变更等级（`patch`/`minor`/`major`/`prerelease`/`graduate`）。
+   - `CI` 的 `pr-gate --pr-merge` 自动校验 changeset 合法性、禁止对已发布插件手工改版本、要求直接插件源码改动声明 changeset，并执行契约连续性审计（无签名密钥、不发包）。
+   - 已有手工预填版本号的旧分支迁移命令：
+     ```bash
+     git checkout origin/main -- plugins/<plugin-id>/agistack-plugin.toml plugins/<plugin-id>/backend/Cargo.toml plugins/<plugin-id>/ui/package.json Cargo.lock
+     # 新增 .changesets/<unique-id>.json 后本地校验：
+     node scripts/plugin-governance/cli.mjs pr-gate --base-ref origin/main
+     ```
+2. **统一 Release PR（唯一正式版本分配）**：
+   - 基于最新绿色 `main` 运行 `plan` 生成计划，随后 `apply-plan --plan <file> --sync-release-state --write` 事务式同步清单、`Cargo.lock`、归档已消费 changeset，并写入 `market/release-plan.json` 与同步后的 `market/release-state.json`。
+   - `pr-gate --pr-merge` 与 `Plugin Market Index` 预检按 `HEAD^1:market/release-state.json` 及线上受信签名 `v2/index.json` 校验计划完整性、`content_digest`、版本一致性和 Client-First 门禁。
+3. **主线串行发布与未变复用**：
+   - 仅 `Plugin Market Index`（`main` 上）拥有官方插件发布归属；`plugin-release.yml` 硬拒绝绕过 `main` 抢发 `agistack.*` 官方插件。
+   - `publish-dispatch` 在无未完成发布计划时进入 `INDEX_ONLY_REUSE_PUBLISHED` / `PLAN_ALREADY_FULFILLED_INDEX_ONLY`（`publish_targets = []`，不重打包、不覆写既有 Release）；存在未完成计划时进入 `EXECUTE_RELEASE_PLAN`，仅打包签名计划内 `publish` 项并通过 Phase 1 `--same-payload-as` 全量验签后再执行 Phase 2 写入与原子双索引 Pages 部署。
+
 ---
 
 ## 8. Stage 4 合成防御验收矩阵（规划）

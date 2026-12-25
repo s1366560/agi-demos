@@ -46,6 +46,32 @@ export function officialPlugins(plugins) {
   });
 }
 
+export function publishedOfficialPlugins(plugins, releaseStatePath = null) {
+  if (releaseStatePath && existsSync(releaseStatePath)) {
+    const state = JSON.parse(readFileSync(releaseStatePath, 'utf8'));
+    if (!isPlainObject(state) || state.schema_version !== 1 || !isPlainObject(state.packages)) {
+      throw new Error(`Invalid release state at ${releaseStatePath}: expected schema_version 1`);
+    }
+    const workspaceById = new Map(officialPlugins(plugins).map(item => [item.id, item]));
+    const published = [];
+    for (const id of Object.keys(state.packages).sort()) {
+      const entry = state.packages[id];
+      if (!isPlainObject(entry) || entry.kind !== 'official') continue;
+      if (!workspaceById.has(id)) {
+        throw new Error(`Published plugin '${id}' in ${releaseStatePath} is missing from ${plugins}`);
+      }
+      const version = entry.latest_stable_version ?? entry.latest_prerelease_version;
+      if (typeof version !== 'string' || !version) {
+        throw new Error(`Published plugin '${id}' in ${releaseStatePath} has no active version`);
+      }
+      published.push({ id, version });
+    }
+    if (!published.length) throw new Error(`No published official plugins found in ${releaseStatePath}`);
+    return published;
+  }
+  return officialPlugins(plugins);
+}
+
 export function loadCompatibilityPolicy(policyPath) {
   const raw = JSON.parse(readFileSync(policyPath, 'utf8'));
   if (!isPlainObject(raw) || raw.schema_version !== 1) {
@@ -522,6 +548,7 @@ export function verifyDualIndexPublication({
   policy: policyPath,
   keys,
   plugins,
+  releaseState = null,
   requireSignatures = true,
   requireWorkspaceReleases = true,
 }) {
@@ -559,7 +586,7 @@ export function verifyDualIndexPublication({
     }
   }
   const policy = loadCompatibilityPolicy(policyPath);
-  const releases = requireWorkspaceReleases ? officialPlugins(plugins) : null;
+  const releases = requireWorkspaceReleases ? publishedOfficialPlugins(plugins, releaseState) : null;
   checkDualIndexPublication({ v1, v2, policy, releases });
 }
 
@@ -573,7 +600,10 @@ export function verifyPublication(options) {
     return;
   }
   execFileSync(options.host, ['plugin', 'index-verify', options.index, '--trusted-keys', options.keys], { stdio: 'pipe' });
-  checkVersions(JSON.parse(readFileSync(options.index, 'utf8')), officialPlugins(options.plugins));
+  checkVersions(
+    JSON.parse(readFileSync(options.index, 'utf8')),
+    publishedOfficialPlugins(options.plugins, options.releaseState ?? null),
+  );
 }
 
 export function verifyPreviewPublication(options) {
@@ -597,6 +627,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         policy: 'market/host-compatibility.json',
         keys: 'market/trusted-publishers.json',
         plugins: 'plugins',
+        releaseState: existsSync('market/release-state.json') ? 'market/release-state.json' : null,
       });
       break;
     case 'verify-preview':

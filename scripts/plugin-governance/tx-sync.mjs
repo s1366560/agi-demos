@@ -117,7 +117,14 @@ function updateCuratedCatalogVersion(content, pluginId, nextVersion, relPath) {
   return out;
 }
 
-function stageTransaction({ repoRoot, plan, inventory, planPath }) {
+function stageTransaction({
+  repoRoot,
+  plan,
+  inventory,
+  planPath,
+  syncReleaseState = false,
+  releaseStatePath = 'market/release-state.json',
+}) {
   const freshInventory = loadWorkspaceInventory(repoRoot);
   const currentGraph = resolvePluginGraph(repoRoot, freshInventory);
   const planItemIds = new Set(plan.items.map((item) => item.plugin_id));
@@ -305,6 +312,31 @@ function stageTransaction({ repoRoot, plan, inventory, planPath }) {
   };
   writes.set(planPath, `${JSON.stringify(planDoc, null, 2)}\n`);
 
+  if (syncReleaseState) {
+    const absStatePath = path.join(repoRoot, releaseStatePath);
+    const prevState = existsSync(absStatePath) ? JSON.parse(readCurrent(releaseStatePath)) : null;
+    const trustedSigner = prevState?.trusted_publisher_key_id ?? activeInventory.trustedPublisherKeyIds[0] ?? null;
+    const publishedMap = new Map();
+    for (const item of plan.items) {
+      if (item.action === 'publish') {
+        publishedMap.set(item.plugin_id, {
+          version: item.to_version,
+          signer_key_id: trustedSigner,
+          checksums_sha256: item.expected_checksums_sha256 ?? null,
+          variant_digests: null,
+        });
+      }
+    }
+    const nextState = buildUpdatedReleaseState({
+      prevState,
+      plan: planDoc,
+      inventory: activeInventory,
+      graph: currentGraph,
+      publishedMap,
+    });
+    writes.set(releaseStatePath, `${JSON.stringify(nextState, null, 2)}\n`);
+  }
+
   return { writes, deletes };
 }
 
@@ -313,6 +345,8 @@ export function applyReleasePlanTransaction({
   plan,
   inventory,
   planPath = 'market/release-plan.json',
+  syncReleaseState = false,
+  releaseStatePath = 'market/release-state.json',
   dryRun = false,
   fsOps = null,
 }) {
@@ -330,6 +364,8 @@ export function applyReleasePlanTransaction({
     plan,
     inventory,
     planPath,
+    syncReleaseState,
+    releaseStatePath,
   });
   const plannedWrites = [...writes.keys()].sort();
   const plannedDeletes = [...deletes].sort();
@@ -438,6 +474,7 @@ export function buildUpdatedReleaseState({
         signer_key_id: pub.signer_key_id ?? trustedSigner,
         trusted: true,
         corrupted: false,
+        release_tag: `${plugin.id}@${pub.version}`,
         ...(plugin.contractFingerprint ? { contract_fingerprint: plugin.contractFingerprint } : {}),
         ...(plugin.serviceContracts && Object.keys(plugin.serviceContracts).length > 0
           ? { service_contracts: { ...plugin.serviceContracts } }
@@ -462,6 +499,7 @@ export function buildUpdatedReleaseState({
 
   return {
     schema_version: 1,
+    last_release_source_sha: plan.base_source_sha ?? prevState?.last_release_source_sha ?? null,
     plan_id: plan.plan_id,
     plan_sha256: plan.plan_sha256,
     trusted_publisher_key_id: trustedSigner,

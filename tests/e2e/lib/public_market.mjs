@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { checkVersions, officialPlugins } from '../../../scripts/check-market-publication.mjs';
+import { checkVersions, publishedOfficialPlugins } from '../../../scripts/check-market-publication.mjs';
 import { pgFixture } from './plan_pg.mjs';
 import { REPO_ROOT, assertBinaryExists, createEphemeralDirs } from './env.mjs';
 
@@ -87,7 +87,7 @@ export async function publicReleases() {
   const dirs = await createEphemeralDirs('public-index-');
   try {
     const packages = await verifiedIndex(dirs.rootDir);
-    checkVersions({packages}, officialPlugins(join(REPO_ROOT, 'plugins')));
+    checkVersions({packages}, publishedOfficialPlugins(join(REPO_ROOT, 'plugins'), join(REPO_ROOT, 'market/release-state.json')));
     return new Map(packages.map(pkg=>[pkg.id, pkg.versions.find(v=>v.version===pkg.version)]));
   } finally {
     await dirs.cleanup();

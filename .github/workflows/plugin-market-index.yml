@@ -7,29 +7,15 @@ on:
       - market/sources.yaml
       - market/trusted-publishers.json
       - market/host-compatibility.json
-      - crates/plugins/src/builtin_catalog.rs
-      - crates/plugins/examples/export_curated.rs
-      - apps/*-mcp/**
+      - market/release-state.json
+      - market/release-plan.json
       - apps/host/src/plugin_cli/**
-      - crates/adapters-browser/**
-      - crates/adapters-cua/**
-      - crates/lsp/**
-      - crates/core/**
       - crates/plugins/src/program.rs
       - crates/plugins/src/market_index/**
-      - Cargo.lock
-      - Cargo.toml
-      - rust-toolchain.toml
-      - .node-version
       - scripts/plugin-programs.mjs
       - scripts/lib/plugin-programs.test.mjs
       - .github/workflows/plugin-programs.yml
       - .github/workflows/plugin-release.yml
-      - plugins/agistack.*/**
-      - crates/plugin-abi/**
-      - crates/plugin-sdk/**
-      - crates/plugin-sdk-macros/**
-      - packages/**
       - scripts/check-market-publication.mjs
       - scripts/lib/check-market-publication.test.mjs
       - scripts/check-market-drift.mjs
@@ -55,6 +41,9 @@ on:
       - market/sources.yaml
       - market/trusted-publishers.json
       - market/host-compatibility.json
+      - market/release-state.json
+      - market/release-plan.json
+      - .changesets/**
       - scripts/check-market-publication.mjs
       - scripts/lib/check-market-publication.test.mjs
       - scripts/check-market-drift.mjs
@@ -127,7 +116,7 @@ jobs:
     permissions:
       contents: read
     with:
-      reuse_published: ${{ github.event_name == 'schedule' || github.event_name == 'repository_dispatch' }}
+      reuse_published: ${{ github.event_name != 'pull_request' }}
       changed_only: ${{ github.event_name == 'pull_request' }}
 
   build-and-verify:
@@ -207,6 +196,12 @@ jobs:
             --policy market/host-compatibility.json \
             --trusted-client-keys apps/desktop/update-trusted-keys.json \
             --desktop-release-repo "$DESKTOP_RELEASE_REPO"
+          if [ "$PUBLISH" != true ] && [ -f market/release-state.json ]; then
+            node scripts/plugin-governance/cli.mjs publish-dispatch \
+              --v2-index "$LIVE_V2_DIR/index.json" \
+              --policy market/host-compatibility.json \
+              --out "$RUNNER_TEMP/preview-dispatch.json"
+          fi
 
       - uses: actions/download-artifact@v8
         if: needs.programs.outputs.source == 'build'
@@ -237,10 +232,32 @@ jobs:
           KEY="$RUNNER_TEMP/publisher.key"
           SRC="$RUNNER_TEMP/curated-src"
           DIST="$RUNNER_TEMP/curated-dist"
-          rm -rf "$SRC" "$DIST"
+          DISPATCH="$RUNNER_TEMP/dispatch.json"
+          GH_RELEASES="$RUNNER_TEMP/gh-releases.json"
+          rm -rf "$SRC" "$DIST" "$DISPATCH" "$GH_RELEASES"
           mkdir -p "$DIST"
 
           trap 'rm -f "$KEY"' EXIT
+
+          # Stage 4B plan-driven dispatch: verify live GitHub Releases + signed v2 index
+          # against market/release-state.json and optional market/release-plan.json.
+          # Only planned action=publish targets are packed/signed; unchanged packages are reused.
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | jq 'add // []' > "$GH_RELEASES"
+          node scripts/plugin-governance/cli.mjs publish-dispatch \
+            --v2-index "$RUNNER_TEMP/live-v2/index.json" \
+            --policy market/host-compatibility.json \
+            --github-releases "$GH_RELEASES" \
+            --out "$DISPATCH"
+
+          DISPATCH_MODE="$(jq -r '.mode' "$DISPATCH")"
+          PUBLISH_COUNT="$(jq -r '.publish_targets | length' "$DISPATCH")"
+          echo "Stage 4B publish dispatch: mode=${DISPATCH_MODE}, publish_targets=${PUBLISH_COUNT}"
+
+          if [ "$PUBLISH_COUNT" -eq 0 ]; then
+            echo "Zero planned plugin releases; reusing all verified published releases."
+            exit 0
+          fi
+
           umask 077
           printf '%s' "$PLUGIN_SIGNING_KEY_B64" | base64 -d > "$KEY"
           unset PLUGIN_SIGNING_KEY_B64
@@ -251,8 +268,8 @@ jobs:
           PENDING_VERS=()
           PENDING_ACTIONS=()
 
-          # Phase 1: verify every package against trusted keys and immutable published releases
-          # before creating or uploading any GitHub Release (zero partial writes on collision).
+          # Phase 1: verify every planned package against trusted keys and immutable published
+          # releases before creating or uploading any GitHub Release (zero partial writes).
           stage_release() {
             local tag="$1"
             local pkg_file="$2"
@@ -301,32 +318,19 @@ jobs:
             done
           }
 
-          ./target/debug/examples/export_curated "$SRC"
+          CURATED_COUNT="$(jq -r '[.publish_targets[] | select(.origin == "curated")] | length' "$DISPATCH")"
+          if [ "$CURATED_COUNT" -gt 0 ]; then
+            ./target/debug/examples/export_curated "$SRC"
+          fi
 
-          for dir in "$SRC"/*; do
-            tag="$(basename "$dir")"
-            pkg_id="${tag%@*}"
-            pkg_ver="${tag#*@}"
-            pkg_file="${pkg_id}-${pkg_ver}.agipkg"
-
-            "$HOST" plugin pack "$dir" --prebuilt --out-dir "$DIST"
-            "$HOST" plugin sign "$DIST/$pkg_file" --key "$KEY"
-            "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
-            stage_release "$tag" "$pkg_file" "$pkg_ver"
-          done
-
-          for manifest in plugins/agistack.*/agistack-plugin.toml; do
-            dir="$(dirname "$manifest")"
-            pkg_id="$(basename "$dir")"
-            pkg_ver="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$dir/agistack-plugin.toml" | head -n 1)"
-            tag="${pkg_id}@${pkg_ver}"
-            pkg_file="${pkg_id}-${pkg_ver}.agipkg"
-
-            if [[ "$pkg_id" =~ ^agistack\.(browser|lsp)$ ]]; then
-              if [[ "$PROGRAM_SOURCE" == published ]]; then
-                gh release download "$tag" --pattern "$pkg_file" --dir "$DIST" --clobber
-                "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
-                continue
+          while IFS=$'\t' read -r pkg_id origin pkg_ver tag pkg_file dir is_mcp; do
+            if [ "$origin" = "curated" ]; then
+              test -d "$SRC/$tag" || { echo "Missing exported curated directory $SRC/$tag" >&2; exit 1; }
+              "$HOST" plugin pack "$SRC/$tag" --prebuilt --out-dir "$DIST"
+            elif [ "$is_mcp" = "true" ]; then
+              if [ "$PROGRAM_SOURCE" != "build" ]; then
+                echo "Planned MCP release $tag requires 6-platform program artifacts (got source=$PROGRAM_SOURCE)" >&2
+                exit 1
               fi
               mv "$RUNNER_TEMP/program-check/$pkg_file" "$DIST/"
             else
@@ -336,11 +340,11 @@ jobs:
             "$HOST" plugin sign "$DIST/$pkg_file" --key "$KEY"
             "$HOST" plugin verify "$DIST/$pkg_file" --trusted-keys market/trusted-publishers.json
             stage_release "$tag" "$pkg_file" "$pkg_ver"
-          done
+          done < <(jq -r '.publish_targets[] | [.plugin_id, .origin, .version, .tag, .pkg_file, (.dir // ""), (.is_mcp | tostring)] | @tsv' "$DISPATCH")
 
           rm -f "$KEY"
 
-          # Phase 2: publish only after all curated and official packages passed Phase 1 checks.
+          # Phase 2: publish only after all planned packages passed Phase 1 checks.
           flush_staged_releases
 
       - name: Generate and verify static market index
