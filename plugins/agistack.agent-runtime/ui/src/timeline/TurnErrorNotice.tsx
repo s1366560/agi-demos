@@ -65,7 +65,7 @@ export function TurnErrorNotice({
     : item?.reason === 'max_steps' ? tr('timeline.maxStepsTitle')
     : item ? tr('timeline.maxTokensTitle') : undefined;
   const reviewTitle = prevented ? (zh ? '已阻止重复执行，请核对原操作' : 'Repeat blocked. Check the original action.')
-    : pending ? (zh ? '工具执行结果待核实' : 'Tool outcome unconfirmed')
+    : pending ? (zh ? '工具执行结果未确认' : 'Tool outcome unconfirmed')
     : uncertain && !item ? (zh ? '工具执行记录' : 'Tool execution record') : undefined;
 
   function executeRetry() {
@@ -132,8 +132,7 @@ export function TurnErrorNotice({
         {tr(networkReason(network.code))}
       </div>}
       {pending && !toolReview && <div className="turn-result-detail">
-        {zh ? '请核对执行记录及实际文件或服务状态，避免重复操作。'
-          : 'Check the execution record and affected files or service before acting again.'}
+        {tr('toolReview.pausedDetail')}
       </div>}
       {diagnostic && (
         <details className="turn-result-detail">

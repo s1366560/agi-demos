@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "20261225-b2-agent-runtime-readonly-tool-review-ui",
+  "summary": "Replace non-recovering manual tool review write form with read-only status, execution log jump, and safe next-step guidance in Agent Runtime UI",
+  "changes": [
+    {
+      "plugin_id": "agistack.agent-runtime",
+      "bump": "patch",
+      "prerelease_tag": null,
+      "reason": "Retire dead-end manual tool review write form in Agent Runtime UI while preserving unknown-outcome pauses, Host reminders, stop-tracking, and read-only historical review evidence"
+    }
+  ]
+}
