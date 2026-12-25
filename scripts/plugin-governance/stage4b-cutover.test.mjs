@@ -266,7 +266,8 @@ test('Stage 4B S2: full lifecycle — parallel dev PRs -> Release PR -> plan-dri
   );
   assert.ok(dExec.reuse_targets.some((r) => r.tag === 'agistack.lsp@0.3.6'));
 
-  // 5) Partial publish resume: agent-runtime@0.3.15 published, bot@0.4.1 not yet -> still EXECUTE_RELEASE_PLAN (resumable!)
+  // 5) Partial publish resume: agent-runtime@0.3.15 already published & live-indexed, bot@0.4.1 pending
+  //    -> only unfulfilled bot@0.4.1 remains in publish_targets; fulfilled agent-runtime@0.3.15 moves to reuse_targets
   const partialV2 = makeLiveV2Index(fx, {
     overrides: {
       'agistack.agent-runtime': { topVersion: '0.3.15', versions: ['0.3.15', '0.3.14'] },
@@ -280,8 +281,55 @@ test('Stage 4B S2: full lifecycle — parallel dev PRs -> Release PR -> plan-dri
   });
   assert.equal(dResume.status, 'READY', JSON.stringify(dResume.blockers));
   assert.equal(dResume.mode, DISPATCH_MODE.EXECUTE_RELEASE_PLAN);
-  assert.equal(dResume.publish_targets.find((p) => p.plugin_id === 'agistack.agent-runtime').already_in_live_v2, true);
-  assert.equal(dResume.publish_targets.find((p) => p.plugin_id === 'agistack.bot').already_in_live_v2, false);
+  assert.deepEqual(
+    dResume.publish_targets.map((p) => `${p.plugin_id}@${p.version}`),
+    ['agistack.bot@0.4.1'],
+  );
+  assert.ok(dResume.reuse_targets.some((r) => r.tag === 'agistack.agent-runtime@0.3.15' && r.fulfilled_from_plan === true));
+
+  // 5b) Partial publish resume with a fulfilled MCP target (lsp@0.3.7 in both GitHub Releases & live v2)
+  //     alongside an unfulfilled non-MCP target (bot@0.4.1): lsp is reused without forcing a 6-platform MCP rebuild
+  const fxMcp = createSyntheticWorkspace(t, { agentVersion: '0.3.14', botVersion: '0.4.0', lspVersion: '0.3.6' });
+  const mcpBaseV2 = makeLiveV2Index(fxMcp);
+  const mcpInitState = buildReleaseStateFromLiveIndex({
+    repoRoot: fxMcp.root,
+    v2Index: mcpBaseV2,
+    sourceSha: 'base0000',
+    requireSignature: false,
+  });
+  fxMcp.write('market/release-state.json', `${JSON.stringify(mcpInitState, null, 2)}\n`);
+  fxMcp.write('crates/lsp/src/lib.rs', 'pub fn lsp_v2() -> u32 { 2 }\n');
+  fxMcp.write('plugins/agistack.bot/backend/src/lib.rs', 'pub fn run_bot() -> u32 { 203 }\n');
+  fxMcp.writeChangeset('mcp-and-bot.json', {
+    schema_version: 1,
+    id: 'mcp-and-bot',
+    summary: 'Bump lsp and bot together',
+    changes: [
+      { plugin_id: 'agistack.lsp', bump: 'patch' },
+      { plugin_id: 'agistack.bot', bump: 'patch' },
+    ],
+  });
+  const { inventory: mcpInv, plan: mcpPlan } = planWithState(fxMcp.root, mcpInitState);
+  applyReleasePlanTransaction({ repoRoot: fxMcp.root, plan: mcpPlan, inventory: mcpInv, syncReleaseState: true });
+  const mcpPartialV2 = makeLiveV2Index(fxMcp, {
+    overrides: {
+      'agistack.lsp': { topVersion: '0.3.7', versions: ['0.3.7', '0.3.6'] },
+      'agistack.bot': { topVersion: '0.4.0', versions: ['0.4.0'] },
+    },
+  });
+  const dMcpResume = evaluatePublishDispatch({
+    repoRoot: fxMcp.root,
+    liveV2Index: mcpPartialV2,
+    githubReleases: makeGithubReleasesFromV2(mcpPartialV2),
+  });
+  assert.equal(dMcpResume.status, 'READY', JSON.stringify(dMcpResume.blockers));
+  assert.equal(dMcpResume.mode, DISPATCH_MODE.EXECUTE_RELEASE_PLAN);
+  assert.equal(dMcpResume.needs_mcp_build, false);
+  assert.deepEqual(
+    dMcpResume.publish_targets.map((p) => `${p.plugin_id}@${p.version}`),
+    ['agistack.bot@0.4.1'],
+  );
+  assert.ok(dMcpResume.reuse_targets.some((r) => r.tag === 'agistack.lsp@0.3.7' && r.fulfilled_from_plan === true));
 
   // 6) After both published: repeated run AND subsequent ordinary dev PR both enter PLAN_ALREADY_FULFILLED_INDEX_ONLY
   const postV2 = makeLiveV2Index(fx, {

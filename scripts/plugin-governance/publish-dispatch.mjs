@@ -258,7 +258,7 @@ export function evaluatePublishDispatch({
     };
   }
 
-  const publishTargets = plannedPublishItems.map((item) => {
+  const publishTargets = unfulfilledPublishItems.map((item) => {
     const plugin = inventory.byId.get(item.plugin_id);
     return {
       plugin_id: item.plugin_id,
@@ -270,11 +270,25 @@ export function evaluatePublishDispatch({
       dir: plugin?.dir ?? null,
       prerelease: item.prerelease === true,
       is_mcp: MCP_PLUGIN_IDS.has(item.plugin_id),
-      already_in_live_v2: !unfulfilledPublishItems.some((u) => u.plugin_id === item.plugin_id),
+      already_in_live_v2: false,
     };
   });
 
+  const fulfilledPublishItems = plannedPublishItems.filter(
+    (item) => !unfulfilledPublishItems.some((u) => u.plugin_id === item.plugin_id),
+  );
+
   const reuseTargets = [];
+  for (const item of fulfilledPublishItems) {
+    reuseTargets.push({
+      plugin_id: item.plugin_id,
+      origin: item.origin,
+      version: item.to_version,
+      tag: `${item.plugin_id}@${item.to_version}`,
+      pkg_file: `${item.plugin_id}-${item.to_version}.agipkg`,
+      fulfilled_from_plan: true,
+    });
+  }
   for (const item of plan.items.sort((a, b) => a.plugin_id.localeCompare(b.plugin_id))) {
     if (item.action === 'reuse' || (item.action === 'deferred_waiting_for_client' && item.from_version !== null)) {
       const statePkg = releaseState.packages[item.plugin_id];
@@ -292,6 +306,7 @@ export function evaluatePublishDispatch({
       }
     }
   }
+  reuseTargets.sort((a, b) => a.plugin_id.localeCompare(b.plugin_id) || compareSemver(b.version, a.version));
 
   const missingReuse = verifyReuseTargetsLive(reuseTargets, liveBaseline, publishedAssetsByTag, trustedKeyIds);
   if (missingReuse.length > 0) {
