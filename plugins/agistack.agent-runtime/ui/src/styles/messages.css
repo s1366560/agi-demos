@@ -95,7 +95,7 @@
   max-width: 100%;
 }
 
-.hitl-option-btn {
+.btn.hitl-option-btn {
   height: auto;
   min-block-size: 32px;
   padding: 6px 12px;
@@ -127,7 +127,7 @@
   box-sizing: border-box;
 }
 
-.hitl-submit-btn {
+.btn.primary.hitl-submit-btn {
   flex: 0 0 auto;
   max-width: 100%;
   height: auto;
@@ -138,18 +138,29 @@
 }
 
 @media (pointer: coarse) {
-  .hitl-option-btn,
+  .btn.hitl-option-btn,
   .hitl-question-input,
-  .hitl-submit-btn {
+  .btn.primary.hitl-submit-btn {
     min-block-size: 44px;
   }
 }
 
-.hitl-option-btn:focus-visible,
-.hitl-submit-btn:focus-visible,
+.btn.hitl-option-btn:focus-visible,
+.btn.primary.hitl-submit-btn:focus-visible,
 .hitl-question-input:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+.hitl-receipt-notice {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--bg-elevated-card);
+  border: 1px solid var(--border-subtle);
+  max-width: 740px;
+  width: 100%;
+  margin: 0 auto;
+  box-sizing: border-box;
 }
 
 .hitl-feedback-row {

@@ -10,6 +10,7 @@ export interface AskUserCopy {
   readonly answerPlaceholder: string;
   readonly awaitingReply: string;
   readonly submitting: string;
+  readonly receivedStatus: string;
   readonly received: string;
   readonly notSubmittedStale: string;
   readonly notSubmittedDenied: string;
@@ -23,6 +24,7 @@ const EN_COPY: AskUserCopy = {
   answerPlaceholder: 'Type your reply...',
   awaitingReply: 'Awaiting your reply',
   submitting: 'Submitting reply...',
+  receivedStatus: 'Reply received',
   received:
     'Reply received. Waiting for the session to continue; receipt alone does not mean the task is complete.',
   notSubmittedStale:
@@ -41,6 +43,7 @@ const ZH_COPY: AskUserCopy = {
   answerPlaceholder: '输入你的回复...',
   awaitingReply: '等待你的回复',
   submitting: '正在提交回复...',
+  receivedStatus: '已收到回复',
   received: '已收到回复，等待会话继续；收到回执不代表任务已完成。',
   notSubmittedStale: '提问状态已变化或已失效，本次回复未提交，草稿已保留并已刷新状态。',
   notSubmittedDenied: '权限校验未通过，本次回复未提交，草稿已保留。',

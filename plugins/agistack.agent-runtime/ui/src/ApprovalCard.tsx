@@ -82,6 +82,8 @@ export function ApprovalCard({
   const effectiveBusy = busy || localBusy;
   const currentReply = draft !== undefined ? draft : uncontrolledReply;
   const activeFeedback = feedback !== undefined ? feedback : uncontrolledFeedback;
+  const isFeedbackControlled = feedback !== undefined;
+  const isQuestionReceived = isQuestion && activeFeedback?.tone === 'status';
 
   const updateReply = (next: string): void => {
     if (draft === undefined) setUncontrolledReply(next);
@@ -89,7 +91,7 @@ export function ApprovalCard({
   };
 
   const updateFeedback = (next: ApprovalCardFeedback | null): void => {
-    if (feedback === undefined) setUncontrolledFeedback(next);
+    if (!isFeedbackControlled) setUncontrolledFeedback(next);
     onFeedbackChange?.(next);
   };
 
@@ -99,6 +101,15 @@ export function ApprovalCard({
       mountedRef.current = false;
     };
   }, []);
+
+  // Reset local state when a standalone caller swaps approval identity without changing key (P1-3).
+  useEffect(() => {
+    inFlightRef.current = false;
+    setLocalBusy(false);
+    setUncontrolledReply('');
+    setUncontrolledFeedback(null);
+    setDenyReason('');
+  }, [approval.session_id, approval.call_id]);
 
   const formattedArgs = useMemo(
     () =>
@@ -116,29 +127,33 @@ export function ApprovalCard({
     if (!trimmed || effectiveBusy || inFlightRef.current) return;
     inFlightRef.current = true;
     setLocalBusy(true);
-    updateFeedback(null);
+    if (!isFeedbackControlled) setUncontrolledFeedback(null);
     try {
       const outcome = await onResolve(approval.call_id, 'answer', trimmed);
       if (!mountedRef.current) return;
       if (isResolveApprovalOutcome(outcome)) {
         if (outcome.status === 'submitted') {
-          if (clearCustomDraftOnSuccess) updateReply('');
-          updateFeedback({ tone: 'status', text: outcome.message ?? copy.received });
-        } else {
-          updateFeedback({
+          if (clearCustomDraftOnSuccess && draft === undefined) setUncontrolledReply('');
+          if (!isFeedbackControlled) {
+            setUncontrolledFeedback({ tone: 'status', text: outcome.message ?? copy.received });
+          }
+        } else if (!isFeedbackControlled) {
+          setUncontrolledFeedback({
             tone: 'error',
             text:
               outcome.message ??
               (outcome.status === 'unconfirmed' ? copy.unconfirmed : copy.notSubmittedStale),
           });
         }
-      } else if (clearCustomDraftOnSuccess) {
-        updateReply('');
+      } else if (clearCustomDraftOnSuccess && draft === undefined) {
+        setUncontrolledReply('');
       }
     } catch (err) {
       if (!mountedRef.current) return;
-      const classified = classifyAskUserResolveError(err, locale);
-      updateFeedback({ tone: 'error', text: classified.message ?? copy.unconfirmed });
+      if (!isFeedbackControlled) {
+        const classified = classifyAskUserResolveError(err, locale);
+        setUncontrolledFeedback({ tone: 'error', text: classified.message ?? copy.unconfirmed });
+      }
     } finally {
       inFlightRef.current = false;
       if (mountedRef.current) setLocalBusy(false);
@@ -206,9 +221,11 @@ export function ApprovalCard({
         <span className="hitl-status">
           <span className="status-dot warn" />
           {isQuestion
-            ? effectiveBusy
-              ? copy.submitting
-              : copy.awaitingReply
+            ? isQuestionReceived
+              ? copy.receivedStatus
+              : effectiveBusy
+                ? copy.submitting
+                : copy.awaitingReply
             : busy
               ? t('hitl.resolving')
               : t('hitl.awaitingHuman')}
@@ -253,7 +270,7 @@ export function ApprovalCard({
               aria-describedby={activeFeedback ? feedbackId : undefined}
               onChange={(e) => {
                 updateReply(e.target.value);
-                if (activeFeedback?.tone === 'error') updateFeedback(null);
+                if (activeFeedback) updateFeedback(null);
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
@@ -268,7 +285,11 @@ export function ApprovalCard({
               className="btn primary hitl-submit-btn"
               disabled={effectiveBusy || !currentReply.trim()}
             >
-              {effectiveBusy ? copy.submitting : t('hitl.submitAnswer')}
+              {isQuestionReceived
+                ? copy.receivedStatus
+                : effectiveBusy
+                  ? copy.submitting
+                  : t('hitl.submitAnswer')}
             </button>
           </form>
           {(activeFeedback || (onDismiss && !effectiveBusy)) && (

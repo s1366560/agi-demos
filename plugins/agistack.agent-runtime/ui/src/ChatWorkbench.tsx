@@ -188,6 +188,7 @@ export function ChatWorkbench({
     activeSessionId,
     approvals,
     resolvingIds,
+    events.length,
     locale,
     onResolveApproval,
   );
@@ -462,6 +463,23 @@ export function ChatWorkbench({
       props={{ sessionId: activeSessionId, isStreaming: isTurnActivelyRunning }}
     >
       <div className={`composer-takeover-stack ${isWelcomeEmpty ? 'centered' : ''}`}>
+        {askUserUi.receiptNotice && (
+          <div
+            className="hitl-feedback-row hitl-receipt-notice"
+            data-testid="hitl-question-receipt"
+          >
+            <p className="hitl-feedback info" role="status">
+              {askUserUi.receiptNotice.text}
+            </p>
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={askUserUi.dismissReceiptNotice}
+            >
+              {locale === 'zh-CN' ? '关闭提示' : 'Dismiss'}
+            </button>
+          </div>
+        )}
         {needsReview && activeSessionId && !unresolvedHitlCalls.length && operationId && !lastTurn?.uncertainTool ? (
           <SupervisionPanel
             key={reviewKey}
@@ -479,9 +497,9 @@ export function ChatWorkbench({
               const isAsk = ap.kind === 'ask_user';
               return (
                 <ApprovalCard
-                  key={ap.call_id}
+                  key={`${activeSessionId ?? ap.session_id}:${ap.call_id}`}
                   approval={ap}
-                  busy={Boolean(resolvingApprovals[ap.call_id])}
+                  busy={Boolean(resolvingApprovals[ap.call_id]) || (isAsk && askUserUi.isBusy(ap.call_id))}
                   draft={isAsk ? askUserUi.draftFor(ap.call_id) : undefined}
                   onDraftChange={isAsk ? (v) => askUserUi.setDraftFor(ap.call_id, v) : undefined}
                   feedback={isAsk ? askUserUi.feedbackFor(ap.call_id) : undefined}

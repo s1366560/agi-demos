@@ -230,6 +230,63 @@ describe('ApprovalCard', () => {
       askUserCopy('en').unconfirmed,
     );
   });
+
+  it('resets uncontrolled state when approval identity changes without remounting', () => {
+    const onResolve = vi.fn();
+    const { rerender } = render(<ApprovalCard approval={sampleQuestion} onResolve={onResolve} />);
+
+    const input = screen.getByLabelText('Your reply');
+    fireEvent.change(input, { target: { value: 'Session 1 draft' } });
+    expect(input).toHaveValue('Session 1 draft');
+
+    rerender(
+      <ApprovalCard
+        approval={{ ...sampleQuestion, session_id: 'sess-2', call_id: 'ask-synthetic-2' }}
+        onResolve={onResolve}
+      />,
+    );
+    expect(screen.getByLabelText('Your reply')).toHaveValue('');
+  });
+
+  it('shows Reply received instead of Submitting when status feedback is already confirmed', () => {
+    render(
+      <ApprovalCard
+        approval={sampleQuestion}
+        busy
+        feedback={{ tone: 'status', text: askUserCopy('en').received }}
+        onResolve={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId('approval-card-ask-synthetic-1');
+    expect(card).toHaveTextContent('Reply received');
+    expect(card).not.toHaveTextContent('Submitting reply...');
+  });
+
+  it('avoids duplicate feedback updates when feedback is controlled by parent', async () => {
+    const onFeedbackChange = vi.fn();
+    const onResolve = vi.fn().mockResolvedValue({
+      status: 'not_submitted',
+      message: askUserCopy('en').notSubmittedStale,
+    } satisfies ResolveApprovalOutcome);
+
+    render(
+      <ApprovalCard
+        approval={sampleQuestion}
+        draft="Controlled draft"
+        onDraftChange={vi.fn()}
+        feedback={null}
+        onFeedbackChange={onFeedbackChange}
+        onResolve={onResolve}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /hitl\.submitAnswer|Submit Answer/ }));
+    await waitFor(() => {
+      expect(onResolve).toHaveBeenCalledTimes(1);
+    });
+    expect(onFeedbackChange).not.toHaveBeenCalled();
+  });
 });
 
 describe('classifyAskUserResolveError', () => {

@@ -540,6 +540,137 @@ describe('ChatWorkbench', () => {
     expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument();
   });
 
+  it('surfaces post-unmount honest receipt notice until new events arrive and keeps retained card across mid-flight refreshes', async () => {
+    const store = useSessionStore.getState();
+    store.setActiveSession('sess-ask-race');
+    const askApproval = {
+      call_id: 'shared-call-1',
+      session_id: 'sess-ask-race',
+      tool_name: 'ask_user',
+      kind: 'ask_user',
+      reason: 'Confirm read-only scope',
+      raw_arguments: '{}',
+      options: [],
+      created_at_ms: 1700000000700,
+    };
+    store.setApprovals('sess-ask-race', [askApproval]);
+
+    let settleFirst!: (v: { status: 'not_submitted'; message: string }) => void;
+    let attempt = 0;
+    const onResolveApproval = vi.fn(() => {
+      attempt += 1;
+      if (attempt === 1) {
+        useSessionStore.getState().markApprovalResolving('sess-ask-race', 'shared-call-1', 'ask_user', 'answer', 'Race draft');
+        return new Promise<{ status: 'not_submitted'; message: string }>((resolve) => {
+          settleFirst = resolve;
+        });
+      }
+      useSessionStore.getState().setApprovals('sess-ask-race', []);
+      return Promise.resolve({
+        status: 'submitted' as const,
+        message: 'Reply received. Waiting for the session to continue; receipt alone does not mean the task is complete.',
+      });
+    });
+
+    render(
+      <ChatWorkbench
+        onSend={vi.fn()}
+        onSteer={vi.fn()}
+        onCancel={vi.fn()}
+        onFork={vi.fn()}
+        onResolveApproval={onResolveApproval}
+      />,
+    );
+
+    const input = screen.getByLabelText('Your reply');
+    fireEvent.change(input, { target: { value: 'Race draft' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit Answer/i }));
+
+    // Mid-flight live refresh returns the approval and then clears it before reject settles (P1-2).
+    act(() => {
+      useSessionStore.getState().setApprovals('sess-ask-race', [askApproval]);
+    });
+    await act(async () => {
+      useSessionStore.getState().clearApprovalResolving('sess-ask-race', 'shared-call-1');
+      useSessionStore.getState().setApprovals('sess-ask-race', []);
+      settleFirst({
+        status: 'not_submitted',
+        message: 'Question state changed or expired. Your reply was not submitted; your draft is kept and state refreshed.',
+      });
+    });
+
+    expect(screen.getByTestId('approval-card-shared-call-1')).toBeInTheDocument();
+    expect(screen.getByLabelText('Your reply')).toHaveValue('Race draft');
+    expect(screen.getByTestId('hitl-question-feedback')).toHaveAttribute('role', 'alert');
+
+    // Switch to another session with the same call_id: state is isolated per session (P1-3).
+    act(() => {
+      useSessionStore.getState().setActiveSession('sess-ask-other');
+      useSessionStore.getState().setApprovals('sess-ask-other', [
+        { ...askApproval, session_id: 'sess-ask-other' },
+      ]);
+    });
+    expect(screen.getByLabelText('Your reply')).toHaveValue('');
+    expect(screen.queryByTestId('hitl-question-feedback')).not.toBeInTheDocument();
+
+    // Switch back and submit cleanly: card unmounts and standalone receipt notice renders (P1-4).
+    act(() => {
+      useSessionStore.getState().setActiveSession('sess-ask-race');
+    });
+    expect(screen.getByLabelText('Your reply')).toHaveValue('Race draft');
+    fireEvent.click(screen.getByRole('button', { name: /Submit Answer/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('hitl-question-receipt')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('approval-card-shared-call-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('hitl-question-receipt')).toHaveTextContent(
+      'receipt alone does not mean the task is complete',
+    );
+
+    // Arriving follow-up event clears the standalone receipt notice automatically.
+    act(() => {
+      useSessionStore.getState().hydrateSession(
+        'sess-ask-race',
+        [{ seq: 1, timestamp_ms: 200, event_type: 'user_message', text: 'Race draft', payload: { type: 'user_message', data: { message_id: 'm1', source: { kind: 'user' }, content: [{ kind: 'text', text: 'Race draft' }] } } }],
+        {
+          session_id: 'sess-ask-race', event_count: 1, plugin_projections: {}, active_surface_count: 1,
+          current_turn: 2, total_usage: { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 },
+          tool_cards: [], team_tasks: [], pending_inbox_next_turn: 0, pending_inbox_next_step: 0,
+          pending_hitl_calls: [], last_turn_end_reason: null,
+        },
+      );
+    });
+    expect(screen.queryByTestId('hitl-question-receipt')).not.toBeInTheDocument();
+  });
+
+  it('preserves ask_user draft and shows honest error when onResolveApproval is omitted', async () => {
+    const store = useSessionStore.getState();
+    store.setActiveSession('sess-ask-no-handler');
+    store.setApprovals('sess-ask-no-handler', [
+      {
+        call_id: 'c-ask-nh',
+        session_id: 'sess-ask-no-handler',
+        tool_name: 'ask_user',
+        kind: 'ask_user',
+        reason: 'Missing handler check',
+        raw_arguments: '{}',
+        options: [],
+        created_at_ms: 1700000000800,
+      },
+    ]);
+
+    render(<ChatWorkbench onSend={vi.fn()} onSteer={vi.fn()} onCancel={vi.fn()} onFork={vi.fn()} />);
+    const input = screen.getByLabelText('Your reply');
+    fireEvent.change(input, { target: { value: 'Do not wipe me' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit Answer/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('hitl-question-feedback')).toHaveAttribute('role', 'alert');
+    });
+    expect(input).toHaveValue('Do not wipe me');
+  });
+
   it('keeps Stop and Steer active during tool execution, preserves per-session drafts, and respects IME composition', async () => {
     const onSend = vi.fn();
     const onSteer = vi.fn();
