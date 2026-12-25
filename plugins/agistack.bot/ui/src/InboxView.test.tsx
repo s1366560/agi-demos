@@ -462,22 +462,42 @@ describe('GoalIslandPod & client room mutations', () => {
     expect(within(panel).getByText(/Stage 1: Design spec/)).toBeVisible();
     expect(within(panel).getByText('Signed off in doc v2')).toBeVisible();
 
-    fireEvent.click(within(panel).getByRole('button', { name: 'Pause' }));
-    await waitFor(() => expect(onMutateGoal).toHaveBeenCalledWith({ room_id: 'eng', action: 'pause' }));
+    const pauseBtn = within(panel).getByRole('button', { name: 'Pause' });
+    const stopRoomBtn = within(panel).getByRole('button', { name: 'Stop room' });
+    fireEvent.click(pauseBtn);
+    await waitFor(() => {
+      expect(onMutateGoal).toHaveBeenCalledWith({ room_id: 'eng', action: 'pause' });
+      expect(stopRoomBtn).toBeEnabled();
+    });
 
-    fireEvent.click(within(panel).getByRole('button', { name: 'Stop room' }));
-    await waitFor(() => expect(onStopRoom).toHaveBeenCalledWith('eng'));
+    fireEvent.click(stopRoomBtn);
+    await waitFor(() => {
+      expect(onStopRoom).toHaveBeenCalledWith('eng');
+      expect(stopRoomBtn).toBeEnabled();
+    });
 
     rerender(<GoalIslandPod room={makeRoom({ goal: makeGoal({ status: 'paused', waiting_user: false }) })} members={[alpha, beta]} onMutateGoal={onMutateGoal} onStopRoom={onStopRoom} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
-    await waitFor(() => expect(onMutateGoal).toHaveBeenCalledWith({ room_id: 'eng', action: 'resume' }));
+    const resumeBtn = screen.getByRole('button', { name: 'Resume' });
+    const stopBtn = screen.getByRole('button', { name: 'Stop' });
+    fireEvent.click(resumeBtn);
+    await waitFor(() => {
+      expect(onMutateGoal).toHaveBeenCalledWith({ room_id: 'eng', action: 'resume' });
+      expect(stopBtn).toBeEnabled();
+    });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
-    await waitFor(() => expect(onMutateGoal).toHaveBeenCalledWith({ room_id: 'eng', action: 'stop' }));
+    fireEvent.click(stopBtn);
+    await waitFor(() => {
+      expect(onMutateGoal).toHaveBeenCalledWith({ room_id: 'eng', action: 'stop' });
+      expect(stopBtn).toBeEnabled();
+    });
 
     rerender(<GoalIslandPod room={makeRoom({ goal: makeGoal({ status: 'stopped', waiting_user: false }) })} members={[alpha, beta]} onMutateGoal={onMutateGoal} onStopRoom={onStopRoom} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
-    await waitFor(() => expect(onMutateGoal).toHaveBeenCalledWith({ room_id: 'eng', action: 'clear' }));
+    const clearBtn = screen.getByRole('button', { name: 'Clear' });
+    fireEvent.click(clearBtn);
+    await waitFor(() => {
+      expect(onMutateGoal).toHaveBeenCalledWith({ room_id: 'eng', action: 'clear' });
+      expect(clearBtn).toBeEnabled();
+    });
   });
 
   it('hosts GoalIslandPod inside HeaderIsland and routes goal mutation errors to client.setError', async () => {
@@ -493,9 +513,13 @@ describe('GoalIslandPod & client room mutations', () => {
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: /Ship release candidate/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    const pauseBtn = screen.getByRole('button', { name: 'Pause' });
+    fireEvent.click(pauseBtn);
     await waitFor(() => expect(mutateRoomGoal).toHaveBeenCalledWith({ room_id: 'eng', action: 'pause' }));
-    await waitFor(() => expect(setError).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(setError).toHaveBeenCalledTimes(1);
+      expect(pauseBtn).toBeEnabled();
+    });
   });
 
   it('supports client.mutateRoomTodos, mutateRoomBoardTask, and mutateRoomGoal with optimistic room updates', async () => {
