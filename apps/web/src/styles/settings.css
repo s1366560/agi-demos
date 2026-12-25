@@ -69,6 +69,24 @@
   background: var(--bg-canvas);
 }
 
+.settings-assembler-host {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  min-width: 0;
+}
+
+#root.settings-surface {
+  overflow: auto;
+  gap: 16px;
+  padding-bottom: 8px;
+}
+
+#root.settings-surface > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
 .settings-content-header h2 {
   margin: 0;
   font-size: 16px;

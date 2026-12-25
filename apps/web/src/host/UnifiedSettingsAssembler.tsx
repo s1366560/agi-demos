@@ -228,7 +228,7 @@ function Editor(props: UnifiedSettingsAssemblerProps) {
     />;
   }
 
-  return <div data-testid="unified-settings-assembler">
+  return <div data-testid="unified-settings-assembler" className="settings-assembler-host">
     <SlotEntryBoundary entryId={'settings:' + id}
       fallback={status(t('shell.viewIsolated'))}>
       <Suspense fallback={status(t('common.loading'))}>{content()}</Suspense>

@@ -46,10 +46,27 @@ function mapImports(boot: FrameBoot) {
   }
 }
 
+export function configureSettingsSurface(root: HTMLElement, boot: Pick<FrameBoot, 'surface' | 'inline' | 'channel'>) {
+  if (boot.inline) root.classList.add('inline');
+  if (boot.surface === 'settings' && !boot.inline) root.classList.add('settings-surface');
+}
+
+export function observePreferencesHeight(root: HTMLElement, send: (method: string, ...args: unknown[]) => void) {
+  root.ownerDocument.body.style.overflowY = 'auto';
+  root.style.height = 'max-content';
+  const report = () => {
+    const measured = Math.ceil(Math.max(root.offsetHeight, root.scrollHeight, root.getBoundingClientRect().height));
+    if (measured > 0) send('height', measured);
+  };
+  const observer = new ResizeObserver(report);
+  observer.observe(root);
+  return observer;
+}
+
 async function mount(boot: FrameBoot, port: MessagePort) {
   const root = document.getElementById('root')!;
   root.dataset.plugin = boot.plugin;
-  if (boot.inline) root.classList.add('inline');
+  configureSettingsSurface(root, boot);
   if (boot.inline || boot.channel === 'agent-sidebar') {
     for (const node of [document.documentElement, document.body, root]) node.style.background = 'transparent';
   }
@@ -271,6 +288,7 @@ async function mount(boot: FrameBoot, port: MessagePort) {
     root.style.height = 'max-content';
     new ResizeObserver(()=>send('height',root.offsetHeight)).observe(root);
   }
+  if (boot.channel === 'agent-preferences') observePreferencesHeight(root, send);
   send('ready');
 }
 
