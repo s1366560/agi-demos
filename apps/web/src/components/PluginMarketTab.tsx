@@ -482,6 +482,66 @@ export function PluginMarketTab({
               <span className="pill mono">{t('plugin.catalog.permissions', { count: detail.permissions_required.length })}</span>
             )}
           </div>
+          {(detail.permissions_required.length > 0 || (detail.permissions_optional?.length ?? 0) > 0) && (
+            <details style={{ marginBottom: 10, fontSize: 12 }} data-testid="plugin-detail-permissions">
+              <summary style={{ cursor: 'pointer', fontWeight: 500 }}>
+                {detail.permissions_required.length > 0
+                  ? t('plugin.install.requiredPermissions', { count: detail.permissions_required.length })
+                  : t('plugin.install.optionalPermissions', { count: detail.permissions_optional?.length ?? 0 })}
+              </summary>
+              <div style={{ display: 'grid', gap: 6, marginTop: 6 }}>
+                {detail.permissions_required.length > 0 && (
+                  <ul
+                    role="list"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                      margin: 0,
+                      padding: 0,
+                      listStyle: 'none',
+                    }}
+                  >
+                    {detail.permissions_required.map((perm) => (
+                      <li key={`detail-req-${perm}`}>
+                        <code className="pill mono" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                          {perm}
+                        </code>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {(detail.permissions_optional?.length ?? 0) > 0 && (
+                  <div style={{ display: 'grid', gap: 4 }}>
+                    {detail.permissions_required.length > 0 && (
+                      <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>
+                        {t('plugin.install.optionalPermissions', { count: detail.permissions_optional?.length ?? 0 })}
+                      </span>
+                    )}
+                    <ul
+                      role="list"
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: 6,
+                        margin: 0,
+                        padding: 0,
+                        listStyle: 'none',
+                      }}
+                    >
+                      {(detail.permissions_optional ?? []).map((perm) => (
+                        <li key={`detail-opt-${perm}`}>
+                          <code className="pill mono" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                            {perm}
+                          </code>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </details>
+          )}
           {detailVersions.length > 0 && (
             <div style={{ marginBottom: 10 }} data-testid="market-versions-list">
               <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
