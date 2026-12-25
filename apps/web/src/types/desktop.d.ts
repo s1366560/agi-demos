@@ -76,6 +76,11 @@ export interface AgiStackDesktopBridge {
   pickWorkspace?: () => Promise<string | null>;
   pickWorkspaceFolders?: () => Promise<string[]>;
   revealPath?: (targetPath: string) => Promise<boolean>;
+  /**
+   * Opens a validated workspace file with the OS default application only.
+   * Passing an explicit non-empty `appName` is unsupported and returns `false`
+   * fail-closed instead of silently falling back to the OS default app.
+   */
   openPathInApp?: (targetPath: string, appName?: string) => Promise<boolean>;
   setThemeSource?: (source: 'light' | 'dark' | 'system') => Promise<boolean>;
   setLocale?: (locale: string) => Promise<boolean>;

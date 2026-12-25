@@ -1,10 +1,10 @@
 // Run before publishing any release and again before uploading the Pages artifact.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareSemver, isPrerelease, trySatisfiesRange } from './plugin-governance/semver.mjs';
+import { parseToml } from './plugin-governance/toml.mjs';
 import {
   baselineSupportsRequirements,
   deriveMinVersionsForPolicy,
@@ -34,16 +34,59 @@ export function checkSigningKeys(env) {
 }
 
 export function officialPlugins(plugins) {
-  // Resolve the SDK's TOML parser using the same dependency as the JS plugin build.
-  const { parse } = createRequire(new URL('../packages/plugin-sdk/package.json', import.meta.url))('smol-toml');
-  const sources = readdirSync(plugins).filter(name => name.startsWith('agistack.'));
+  const sources = readdirSync(plugins).filter(name => name.startsWith('agistack.')).sort();
   if (!sources.length) throw new Error('No official plugin sources found');
   return sources.map(name => {
     const path = join(plugins, name, 'agistack-plugin.toml');
-    const { id, version } = parse(readFileSync(path, 'utf8'));
+    const { id, version } = parseToml(readFileSync(path, 'utf8'));
     if (id !== name || typeof version !== 'string' || !version) throw new Error(`Invalid identity in ${path}`);
     return { id, version };
   });
+}
+
+export function publishedOfficialPlugins(plugins, releaseStatePath = null, releasePlanPath = null) {
+  if (releaseStatePath && existsSync(releaseStatePath)) {
+    const state = JSON.parse(readFileSync(releaseStatePath, 'utf8'));
+    if (!isPlainObject(state) || state.schema_version !== 1 || !isPlainObject(state.packages)) {
+      throw new Error(`Invalid release state at ${releaseStatePath}: expected schema_version 1`);
+    }
+    const workspaceById = new Map(officialPlugins(plugins).map(item => [item.id, item]));
+    const byId = new Map();
+    for (const id of Object.keys(state.packages).sort()) {
+      const entry = state.packages[id];
+      if (!isPlainObject(entry) || entry.kind !== 'official') continue;
+      if (!workspaceById.has(id)) {
+        throw new Error(`Published plugin '${id}' in ${releaseStatePath} is missing from ${plugins}`);
+      }
+      const version = entry.latest_stable_version ?? entry.latest_prerelease_version;
+      if (typeof version !== 'string' || !version) {
+        throw new Error(`Published plugin '${id}' in ${releaseStatePath} has no active version`);
+      }
+      byId.set(id, version);
+    }
+    if (releasePlanPath && existsSync(releasePlanPath)) {
+      const plan = JSON.parse(readFileSync(releasePlanPath, 'utf8'));
+      if (!isPlainObject(plan) || plan.schema_version !== 1 || !Array.isArray(plan.items)) {
+        throw new Error(`Invalid release plan at ${releasePlanPath}: expected schema_version 1`);
+      }
+      for (const item of plan.items) {
+        if (item?.action !== 'publish' || item?.origin !== 'official') continue;
+        if (!workspaceById.has(item.plugin_id)) {
+          throw new Error(`Planned plugin '${item.plugin_id}' in ${releasePlanPath} is missing from ${plugins}`);
+        }
+        if (typeof item.to_version !== 'string' || !item.to_version) {
+          throw new Error(`Planned plugin '${item.plugin_id}' in ${releasePlanPath} has invalid to_version`);
+        }
+        byId.set(item.plugin_id, item.to_version);
+      }
+    }
+    const published = [...byId.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, version]) => ({ id, version }));
+    if (!published.length) throw new Error(`No published official plugins found in ${releaseStatePath}`);
+    return published;
+  }
+  return officialPlugins(plugins);
 }
 
 export function loadCompatibilityPolicy(policyPath) {
@@ -522,6 +565,8 @@ export function verifyDualIndexPublication({
   policy: policyPath,
   keys,
   plugins,
+  releaseState = null,
+  releasePlan = null,
   requireSignatures = true,
   requireWorkspaceReleases = true,
 }) {
@@ -559,7 +604,7 @@ export function verifyDualIndexPublication({
     }
   }
   const policy = loadCompatibilityPolicy(policyPath);
-  const releases = requireWorkspaceReleases ? officialPlugins(plugins) : null;
+  const releases = requireWorkspaceReleases ? publishedOfficialPlugins(plugins, releaseState, releasePlan) : null;
   checkDualIndexPublication({ v1, v2, policy, releases });
 }
 
@@ -573,7 +618,10 @@ export function verifyPublication(options) {
     return;
   }
   execFileSync(options.host, ['plugin', 'index-verify', options.index, '--trusted-keys', options.keys], { stdio: 'pipe' });
-  checkVersions(JSON.parse(readFileSync(options.index, 'utf8')), officialPlugins(options.plugins));
+  checkVersions(
+    JSON.parse(readFileSync(options.index, 'utf8')),
+    publishedOfficialPlugins(options.plugins, options.releaseState ?? null, options.releasePlan ?? null),
+  );
 }
 
 export function verifyPreviewPublication(options) {
@@ -597,6 +645,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         policy: 'market/host-compatibility.json',
         keys: 'market/trusted-publishers.json',
         plugins: 'plugins',
+        releaseState: existsSync('market/release-state.json') ? 'market/release-state.json' : null,
+        releasePlan: existsSync('market/release-plan.json') ? 'market/release-plan.json' : null,
       });
       break;
     case 'verify-preview':

@@ -9,6 +9,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Postgres};
 
 use crate::{
+    plugin_registry::artifacts::{lock_active_artifacts_for_admission, ArtifactAdmissionError},
     sql_util::{advisory_lock_key, normalize_project},
     PgStore,
 };
@@ -119,6 +120,20 @@ impl SessionDocumentStore for PgPluginDocuments {
         let mut current = self.snapshot(&mut *tx, &key, true).await?;
         let prior_binding = current.binding_revision;
         current.apply(change)?;
+        if current.binding_revision != prior_binding {
+            if let Some(artifact) = current.artifact.as_deref() {
+                lock_active_artifacts_for_admission(
+                    &mut tx,
+                    &self.project,
+                    &[(&key.plugin, artifact)],
+                )
+                .await
+                .map_err(|err| match err {
+                    ArtifactAdmissionError::NotActive { .. } => Error::Conflict,
+                    ArtifactAdmissionError::Storage(sql_err) => unavailable(sql_err),
+                })?;
+            }
+        }
         let changed = sqlx::query(
             "INSERT INTO session_documents(tenant_id,project_id,session_id,purpose,revision,payload)
              VALUES ($1,$2,$3,$4,$5,$6)

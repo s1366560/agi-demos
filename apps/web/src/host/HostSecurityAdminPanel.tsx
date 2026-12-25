@@ -4,6 +4,7 @@ import type { Access } from './settings/catalog';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Building2, KeyRound, Plus, RefreshCw, Shield, Trash2, Users } from 'lucide-react';
 
+import { useI18n } from '@/i18n/localeRuntime';
 import { hostApiClient } from '@/services/hostApiClient';
 
 import type { ApiKeySummaryDto } from '@/generated/ApiKeySummaryDto';
@@ -20,6 +21,7 @@ type SecuritySubTab = 'tenants' | 'users' | 'keys' | 'permissions' | 'audit';
  * Pure Host Security, Tenant, User, RBAC, and API Key Admin Console (Responsibility #5).
  */
 export function HostSecurityAdminPanel({ access, principal }: { access: Access; principal: PrincipalDto | null }): React.JSX.Element {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<SecuritySubTab>(access.can_admin_tenants ? 'tenants' : 'users');
   const request = useRef(0);
   const [refreshMembers, setRefreshMembers] = useState(0);
@@ -174,7 +176,7 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
           <Shield size={16} />
-          Host Security, Tenants &amp; RBAC
+          {t('security.title')}
         </span>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           {principal && (
@@ -184,7 +186,7 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
           )}
           <button type="button" className="btn ghost sm" onClick={() => void loadAll()}>
             <RefreshCw size={12} />
-            Refresh
+            {t('common.refresh')}
           </button>
         </div>
       </div>
@@ -192,11 +194,11 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {(
           [
-            ['tenants', `Tenants (${tenants.length})`],
-            ['users', `Users (${users.length})`],
-            ['keys', `API Keys (${apiKeys.length})`],
-            ['permissions', `RBAC Catalog (${catalog.length})`],
-            ['audit', `Security Audit (${audit.length})`],
+            ['tenants', t('security.tab.tenants', { count: tenants.length })],
+            ['users', t('security.tab.users', { count: users.length })],
+            ['keys', t('security.tab.keys', { count: apiKeys.length })],
+            ['permissions', t('security.tab.permissions', { count: catalog.length })],
+            ['audit', t('security.tab.audit', { count: audit.length })],
           ] as const
         ).filter(([id]) => id === 'permissions' || (id === 'users'
           ? access.can_manage_users : id === 'audit' ? access.can_inspect_events : access.can_admin_tenants)).map(([id, label]) => (
@@ -222,36 +224,36 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
           >
             <Building2 size={14} />
             <input
-              aria-label="New tenant ID"
+              aria-label={t('security.newTenantId')}
               className="text-input mono"
               placeholder="tenant-slug"
               value={newTenantId}
               onChange={(e) => setNewTenantId(e.target.value)}
             />
             <input
-              aria-label="New tenant name"
+              aria-label={t('security.newTenantName')}
               className="text-input"
-              placeholder="Organization Name"
+              placeholder={t('security.orgPlaceholder')}
               value={newTenantName}
               onChange={(e) => setNewTenantName(e.target.value)}
             />
             <button type="submit" className="btn primary sm">
               <Plus size={12} />
-              Create Tenant
+              {t('security.createTenant')}
             </button>
           </form>}
 
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div className="card-title">Tenants &amp; Memberships</div>
+            <div className="card-title">{t('security.tenantsTitle')}</div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {tenants.map((t) => (
+              {tenants.map((tenant) => (
                 <button
-                  key={t.id}
+                  key={tenant.id}
                   type="button"
-                  className={`btn sm ${selectedTenant === t.id ? 'primary' : 'ghost'}`}
-                  onClick={() => switchTenant(t.id)}
+                  className={`btn sm ${selectedTenant === tenant.id ? 'primary' : 'ghost'}`}
+                  onClick={() => switchTenant(tenant.id)}
                 >
-                  {t.name} ({t.id})
+                  {tenant.name} ({tenant.id})
                 </button>
               ))}
             </div>
@@ -260,14 +262,14 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
               style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}
             >
               <input
-                aria-label="Member user ID"
+                aria-label={t('security.memberUserId')}
                 className="text-input mono"
                 placeholder="user_id"
                 value={memberUserId}
                 onChange={(e) => setMemberUserId(e.target.value)}
               />
               <select
-                aria-label="Member role"
+                aria-label={t('security.memberRole')}
                 className="select-input"
                 value={memberRole}
                 onChange={(e) => setMemberRole(e.target.value)}
@@ -278,7 +280,7 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
                 <option value="viewer">viewer</option>
               </select>
               <button type="submit" className="btn sm">
-                Assign Role
+                {t('security.assignRole')}
               </button>
             </form>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -307,34 +309,34 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
           >
             <Users size={14} /><span className="mono">{selectedTenant}</span>
             <input
-              aria-label="User email"
+              aria-label={t('security.userEmail')}
               className="text-input"
               placeholder="alice@example.com"
               value={newUserEmail}
               onChange={(e) => setNewUserEmail(e.target.value)}
             />
             <input
-              aria-label="User display name"
+              aria-label={t('security.userDisplayName')}
               className="text-input"
-              placeholder="Display Name"
+              placeholder={t('security.displayNamePlaceholder')}
               value={newUserName}
               onChange={(e) => setNewUserName(e.target.value)}
             />
             <input
-              aria-label="User password"
+              aria-label={t('security.userPassword')}
               type="password"
               className="text-input"
-              placeholder="Password"
+              placeholder={t('security.passwordPlaceholder')}
               value={newUserPass}
               onChange={(e) => setNewUserPass(e.target.value)}
             />
             <button type="submit" className="btn primary sm">
               <Plus size={12} />
-              Create User
+              {t('security.createUser')}
             </button>
           </form>
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div className="card-title">Registered Users</div>
+            <div className="card-title">{t('security.registeredUsers')}</div>
             {users.map((u) => (
               <div
                 key={u.id}
@@ -362,14 +364,14 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
           >
             <KeyRound size={14} />
             <input
-              aria-label="API key label"
+              aria-label={t('security.apiKeyLabel')}
               className="text-input"
-              placeholder="CI Automation Key"
+              placeholder={t('security.apiKeyPlaceholder')}
               value={newKeyLabel}
               onChange={(e) => setNewKeyLabel(e.target.value)}
             />
             <select
-              aria-label="API key role"
+              aria-label={t('security.apiKeyRole')}
               className="select-input"
               value={newKeyRole}
               onChange={(e) => setNewKeyRole(e.target.value)}
@@ -380,19 +382,19 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
               <option value="viewer">viewer</option>
             </select>
             <button type="submit" className="btn primary sm">
-              Mint as_sk_ Key
+              {t('security.mintKey')}
             </button>
           </form>
           {mintedSecret && (
             <div className="card" data-testid="minted-api-key">
-              <div className="card-title">Copy Once (Plaintext API Key)</div>
+              <div className="card-title">{t('security.copyOnce')}</div>
               <code className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>
                 {mintedSecret}
               </code>
             </div>
           )}
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div className="card-title">Active Scoped API Keys</div>
+            <div className="card-title">{t('security.activeKeys')}</div>
             {apiKeys.map((k) => (
               <div
                 key={k.id}
@@ -416,7 +418,7 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
                     .catch(() => panel.report('revoke','notice.checkChange'))}
                 >
                   <Trash2 size={12} />
-                  Revoke
+                  {t('security.revoke')}
                 </button>
               </div>
             ))}
@@ -426,7 +428,7 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
 
       {subTab === 'permissions' && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="card-title">Open RBAC Permission Catalog (Host + Active Plugins)</div>
+          <div className="card-title">{t('security.catalogTitle')}</div>
           {catalog.map((p) => (
             <div
               key={p.id}
@@ -461,10 +463,10 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
 
       {subTab === 'audit' && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <div className="card-title">Fail-Closed Capability Security Audit</div>
+          <div className="card-title">{t('security.auditTitle')}</div>
           {audit.length === 0 ? (
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              No capability audit events recorded yet.
+              {t('security.auditEmpty')}
             </div>
           ) : (
             audit.map((a) => (
@@ -483,7 +485,7 @@ export function HostSecurityAdminPanel({ access, principal }: { access: Access; 
                   #{a.seq} [{a.plugin_id}] {a.capability}
                 </span>
                 <span className={a.allowed ? 'pill ok' : 'pill err'}>
-                  {a.allowed ? 'ALLOW' : `DENY: ${a.reason}`}
+                  {a.allowed ? t('security.allow') : t('security.deny', { reason: a.reason })}
                 </span>
               </div>
             ))

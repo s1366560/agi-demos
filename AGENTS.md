@@ -38,7 +38,7 @@ Follow the [CI maintenance guide](docs/ci-performance.md) when changing workflow
 
 - Place new checks in the existing job with the right dependencies. Keep independent benchmarks and offline Tools tests parallel. Preserve check names, failure propagation, test coverage and budgets.
 - Reuse the same run's Host and MCP executables. Share only unsigned checkout packages within a job. Keep each publisher's keys, signatures and verification separate.
-- Check which released plugins change when editing a backend, UI or shared dependency. Bump affected versions for changed package contents or signers. PR validation skips the official release comparison.
+- Follow [docs/plugin-version-governance.md](docs/plugin-version-governance.md) (§5.2–5.5) for plugin releases: ordinary PRs MUST NOT manually bump formal versions (`agistack-plugin.toml`, `backend/Cargo.toml`, `ui/package.json`, `Cargo.lock`) for already-published plugins; declare change intent in `.changesets/<unique-id>.json` (brand-new unpublished plugins may set an initial version with `"initial": true`). Only the serialized Unified Release PR allocates formal versions via `market/release-plan.json` / `market/release-state.json` and publishes changed signed packages through `Plugin Market Index` on `main`, reusing unchanged verified releases.
 - Compare PR wait time first and summed runner minutes second. Separate PRs with and without market checks, and inspect queue delays, cache hits and reruns before changing parallelism.
 
 ## Architecture

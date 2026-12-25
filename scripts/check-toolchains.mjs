@@ -257,6 +257,50 @@ function checkReadme(root, rustVersion, nodeMajor, failures) {
   }
 }
 
+function readWorkspaceOverrides(wsFile) {
+  const overrides = new Map();
+  if (!existsSync(wsFile)) return overrides;
+  const lines = readFileSync(wsFile, 'utf8').split(/\r?\n/);
+  let inOverrides = false;
+  for (const line of lines) {
+    if (/^overrides:\s*$/.test(line)) {
+      inOverrides = true;
+      continue;
+    }
+    if (inOverrides && line.trim() && !/^\s+/.test(line)) inOverrides = false;
+    if (!inOverrides || /^\s*#/.test(line)) continue;
+    const match = line.match(/^\s+['"]?([^'":]+)['"]?:\s*['"]?([^\s'"]+)['"]?/);
+    if (match) overrides.set(match[1].trim(), match[2]);
+  }
+  return overrides;
+}
+
+// Electron < 40 installs with extract-zip@2, whose yauzl@2 dependency silently
+// stops extracting on Node.js 26 and leaves dist/ incomplete (no path.txt).
+function checkElectronExtraction(root, nodeMajor, failures) {
+  if (Number(nodeMajor) < 26) return;
+  const desktopPkgPath = path.join(root, 'apps/desktop/package.json');
+  if (!existsSync(desktopPkgPath)) return;
+  let pkg;
+  try {
+    pkg = JSON.parse(readFileSync(desktopPkgPath, 'utf8'));
+  } catch {
+    failures.push('apps/desktop/package.json: invalid JSON');
+    return;
+  }
+  const spec = pkg.devDependencies?.electron ?? pkg.dependencies?.electron;
+  const electronMajor = Number(spec?.match(/(\d+)/)?.[1]);
+  if (!spec || !electronMajor || electronMajor >= 40) return;
+  const yauzl = readWorkspaceOverrides(path.join(root, 'pnpm-workspace.yaml')).get('extract-zip>yauzl');
+  const yauzlMajor = Number(yauzl?.match(/(\d+)/)?.[1]);
+  if (!yauzlMajor || yauzlMajor < 3) {
+    failures.push(
+      `apps/desktop: electron ${electronMajor} installs with extract-zip@2, whose yauzl@2 extraction silently stops on Node.js ${nodeMajor}; ` +
+        'add pnpm-workspace.yaml overrides "extract-zip>yauzl": "3.4.0" or upgrade electron to >=40',
+    );
+  }
+}
+
 export function checkToolchains(repoRoot) {
   const failures = [];
   const toolchainToml = readText(repoRoot, 'rust-toolchain.toml', failures);
@@ -277,7 +321,10 @@ export function checkToolchains(repoRoot) {
     ? checkDockerfile(repoRoot, rustVersion, nodeMajor, members, failures)
     : null;
   if (rustVersion) checkWorkflows(repoRoot, rustVersion, pnpmVersion, failures);
-  if (nodeMajor) checkNodeTypes(repoRoot, nodeMajor, failures);
+  if (nodeMajor) {
+    checkNodeTypes(repoRoot, nodeMajor, failures);
+    checkElectronExtraction(repoRoot, nodeMajor, failures);
+  }
   if (rustVersion && nodeMajor) checkReadme(repoRoot, rustVersion, nodeMajor, failures);
 
   return {

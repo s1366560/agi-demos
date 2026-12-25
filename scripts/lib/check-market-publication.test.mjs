@@ -210,9 +210,9 @@ test('policy-aware dual-index gate verifies capped Legacy v1, complete v2, atomi
   v2Skew.generated_at = '2099-01-01T00:00:00Z';
   assert.throws(() => checkDualIndexPublication({ v1, v2: v2Skew, policy, releases }), /generated_at/);
 
-  // Negative 6: Smuggling an unreleased 0.3.0 client into v2.host_releases must fail closed.
+  // Negative 6: Smuggling an unreleased 0.4.0 client into v2.host_releases must fail closed.
   const v2FakeClient = structuredClone(v2);
-  v2FakeClient.host_releases.push({ ...v2.host_releases[0], id: 'desktop-0.3.0', host_version: '0.3.0', client_version: '0.3.0' });
+  v2FakeClient.host_releases.push({ ...v2.host_releases[0], id: 'desktop-0.4.0', host_version: '0.4.0', client_version: '0.4.0' });
   assert.throws(() => checkDualIndexPublication({ v1, v2: v2FakeClient, policy, releases }), /host_releases/);
 
   // Negative 6b: Disguising a beta client version as channel="stable" in policy/v2 must fail closed.
@@ -274,11 +274,13 @@ test('policy-aware dual-index gate verifies capped Legacy v1, complete v2, atomi
     /dropped.*service_contracts|continuity/i,
   );
 
+  // Dropping explicit min versions on an unregistered future contract (^2.9.0) leaves min_host/min_client missing -> fail closed.
   const v2DroppedMin = structuredClone(v2);
   const botPkgDroppedMin = v2DroppedMin.packages.find(p => p.id === 'agistack.bot');
   const bot041DroppedMin = structuredClone(botPkgDroppedMin.versions.find(v => v.version === '0.4.0'));
   bot041DroppedMin.version = '0.4.1';
   bot041DroppedMin.download_url = bot041DroppedMin.download_url.replaceAll('0.4.0', '0.4.1');
+  bot041DroppedMin.contracts.service_contracts = { bot: '^2.9.0' };
   delete bot041DroppedMin.contracts.min_host_version;
   delete bot041DroppedMin.contracts.min_client_version;
   botPkgDroppedMin.version = '0.4.1';
@@ -286,6 +288,21 @@ test('policy-aware dual-index gate verifies capped Legacy v1, complete v2, atomi
   assert.throws(
     () => checkDualIndexPublication({ v1, v2: v2DroppedMin, policy, releases: releases041 }),
     /min_host_version|min_client_version|continuity/i,
+  );
+
+  // Lowering min_host_version/min_client_version below inherited 0.3.0 without a digest-pinned verified_baselines receipt -> fail closed.
+  const v2LoweredMin = structuredClone(v2);
+  const botPkgLoweredMin = v2LoweredMin.packages.find(p => p.id === 'agistack.bot');
+  const bot041LoweredMin = structuredClone(botPkgLoweredMin.versions.find(v => v.version === '0.4.0'));
+  bot041LoweredMin.version = '0.4.1';
+  bot041LoweredMin.download_url = bot041LoweredMin.download_url.replaceAll('0.4.0', '0.4.1');
+  bot041LoweredMin.contracts.min_host_version = '0.2.0';
+  bot041LoweredMin.contracts.min_client_version = '0.2.0';
+  botPkgLoweredMin.version = '0.4.1';
+  botPkgLoweredMin.versions.unshift(bot041LoweredMin);
+  assert.throws(
+    () => checkDualIndexPublication({ v1, v2: v2LoweredMin, policy, releases: releases041 }),
+    /lowered.*min_host_version|min_client_version|continuity/i,
   );
 
   // Negative 7c: Tampered v2 verified_baselines (unapproved baseline or unpinned receipt) must fail closed.

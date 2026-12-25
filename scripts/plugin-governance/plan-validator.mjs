@@ -383,10 +383,9 @@ export function verifyReleasePlan({
         livePkg.latest_prerelease_version,
         ...(Array.isArray(livePkg.exported_versions) ? livePkg.exported_versions : []),
       ]);
-      const liveReusable = livePkg.validated_version
-        ?? (isPrerelease(plugin.version)
-          ? (livePkg.latest_prerelease_version ?? livePkg.latest_stable_version)
-          : (livePkg.latest_stable_version ?? livePkg.latest_prerelease_version))
+      const liveReusable = (isPrerelease(plugin.version)
+        ? (livePkg.latest_prerelease_version ?? livePkg.validated_version ?? livePkg.latest_stable_version)
+        : (livePkg.latest_stable_version ?? livePkg.validated_version ?? livePkg.latest_prerelease_version))
         ?? liveFloor;
       if (liveReusable !== item.to_version) {
         issues.push({

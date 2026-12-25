@@ -79,6 +79,21 @@
   min-width: 100%;
 }
 
+.md-formula.mathml-native .katex {
+  font-family: math, 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', 'DejaVu Math TeX Gyre', 'Apple Symbols', serif;
+  font-size: 1.08em;
+  line-height: 1.35;
+}
+
+.md-formula.mathml-native math {
+  font-family: inherit;
+}
+
+.md-formula.mathml-native.display .katex {
+  display: block;
+  margin: 0.35em 0;
+}
+
 .md-hr {
   border: none;
   border-top: 1px solid var(--border-subtle);
