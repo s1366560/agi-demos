@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "20261225-bot-ui-lt03-state-display",
+  "summary": "Clarify Bot UI stopping, cancelled, and recovery receipt display states (LT-03)",
+  "changes": [
+    {
+      "plugin_id": "agistack.bot",
+      "bump": "patch",
+      "prerelease_tag": null,
+      "reason": "Keep stopping indicators consistent across Bot UI surfaces, collapse stale cancellation notices once cancelled, and distinguish acknowledged recovery receipts from task resumption"
+    }
+  ]
+}
