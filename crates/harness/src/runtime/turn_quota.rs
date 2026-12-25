@@ -348,12 +348,14 @@ impl TurnQuotaHandle {
     ) -> CoreResult<TurnQuotaGuard> {
         let norm_tenant = normalize_tenant_id(tenant_id);
         let resource_ref = format!("session/{session_id}");
-        let unique = attempt_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
-        let execution_key = format!("turn:{norm_tenant}:{session_id}:{unique}");
+        // Each distinct turn execution (including a plugin-replacement recovery that reuses
+        // `record.attempt` for journal ownership) gets a fresh reservation identity so it
+        // never replays an already-released or expired historical reservation key.
+        let run_nonce = Uuid::new_v4().simple();
+        let execution_key = match attempt_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(attempt) => format!("turn:{norm_tenant}:{session_id}:{attempt}:{run_nonce}"),
+            None => format!("turn:{norm_tenant}:{session_id}:{run_nonce}"),
+        };
         let effective_ttl = runtime.turn_quota_config.ttl_ms.max(100);
         let handle = Arc::new(Self {
             port,

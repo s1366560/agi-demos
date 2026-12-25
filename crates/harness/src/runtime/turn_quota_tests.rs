@@ -630,3 +630,96 @@ async fn interrupted_turn_recovery_reclaims_expired_slot_and_rejects_settled_rep
         .unwrap_err();
     assert!(matches!(settled_replay, TurnQuotaRejection::LeaseLost(_)));
 }
+
+#[tokio::test]
+async fn recovered_replacement_reusing_operation_attempt_acquires_fresh_quota_key() {
+    use agistack_core::agent::loop_driver::LoopCancellation;
+
+    let quota = SyntheticTurnQuotaPort::new();
+    quota.set_limit("tenant-upg", 1);
+
+    struct CountingOkModel(AtomicU64);
+    #[async_trait]
+    impl SurfaceModelPort for CountingOkModel {
+        async fn generate_step(
+            &self,
+            _h: &EpochHeader,
+            _messages: &[DerivedModelMessage],
+        ) -> CoreResult<ModelStepOutput> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(ModelStepOutput {
+                content: vec![ContentBlock::Text {
+                    text: "recovered-replacement-ok".into(),
+                }],
+                tool_calls: vec![],
+                stream: vec![],
+                usage: None,
+                stop_reason: Some(StopReason::EndTurn),
+                resolved_route: None,
+            })
+        }
+    }
+
+    let rt = HarnessRuntime::new(
+        HarnessConfig {
+            use_llm_compaction_summarizer: false,
+            ..HarnessConfig::default()
+        },
+        Arc::new(InMemorySessionPersistence::new()),
+        Arc::new(CountingOkModel(AtomicU64::new(0))),
+    )
+    .with_turn_quota(Arc::new(quota.clone()))
+    .into_arc();
+
+    // 1. Original execution reserves with `record.attempt`, then releases when paused for upgrade.
+    let shared_attempt = "op-attempt-upgrade-shared";
+    let cancel1 = LoopCancellation::new();
+    let g1 = rt
+        .acquire_turn_quota("tenant-upg", "s-upg", Some(shared_attempt), 0, &cancel1)
+        .await
+        .unwrap()
+        .expect("initial execution guard");
+    assert_eq!(quota.active_count("tenant-upg"), 1);
+    g1.release().await;
+    assert_eq!(quota.active_count("tenant-upg"), 0);
+
+    // Replaying the exact released reservation key directly at TurnQuotaPort MUST still fail closed.
+    let (_, _, first_key) = quota.history().last().cloned().unwrap();
+    assert!(first_key.contains(shared_attempt));
+    let direct_replay = quota
+        .reserve_turn("tenant-upg", "session/s-upg", &first_key, 5_000)
+        .await
+        .unwrap_err();
+    assert!(matches!(direct_replay, TurnQuotaRejection::LeaseLost(_)));
+
+    // 2. Recovered replacement (`recovery.rs::restart`) reuses the same `record.attempt` for
+    //    journal ownership; Harness acquires a fresh reservation identity and enforces cap=1.
+    let cancel2 = LoopCancellation::new();
+    let g2 = rt
+        .acquire_turn_quota("tenant-upg", "s-upg", Some(shared_attempt), 0, &cancel2)
+        .await
+        .unwrap()
+        .expect("recovered execution must acquire a fresh quota reservation");
+    assert_eq!(quota.active_count("tenant-upg"), 1);
+    let (_, _, second_key) = quota.history().last().cloned().unwrap();
+    assert!(second_key.contains(shared_attempt));
+    assert_ne!(
+        first_key, second_key,
+        "recovered execution must not collide with prior released reservation key"
+    );
+
+    // Concurrency cap=1 remains strictly enforced during the recovered execution.
+    let cancel3 = LoopCancellation::new();
+    let over = rt
+        .acquire_turn_quota("tenant-upg", "s-upg-other", Some("other"), 0, &cancel3)
+        .await;
+    assert!(
+        over.is_err() && over.err().unwrap().to_string().contains("QUOTA_EXCEEDED"),
+        "cap=1 must still reject concurrent turns during recovered execution"
+    );
+
+    g2.release().await;
+    assert_eq!(quota.active_count("tenant-upg"), 0);
+    assert_eq!(quota.peak_active("tenant-upg"), 1);
+    assert_eq!(quota.duplicate_releases(), 0);
+}
