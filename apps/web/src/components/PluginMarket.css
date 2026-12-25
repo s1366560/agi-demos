@@ -157,6 +157,59 @@
   white-space: normal;
 }
 
+.market-plugin-icon-img {
+  border-radius: 4px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.market-plugin-icon-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.plugin-detail-card {
+  scroll-margin-top: 16px;
+  outline: none;
+}
+
+.plugin-detail-card:focus-visible {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-glow);
+}
+
+.plugin-detail-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.plugin-detail-readme {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.55;
+  margin: 0;
+  padding: 12px;
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  max-height: min(420px, 50vh);
+  overflow: auto;
+}
+
 @container market (max-width: 860px) {
   .market-filters {
     flex-wrap: wrap;

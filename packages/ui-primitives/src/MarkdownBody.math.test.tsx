@@ -127,4 +127,29 @@ $$
     expect(container).toHaveTextContent('[details](https://example.test)');
     expect(container).toHaveTextContent('$y$');
   });
+
+  it('uses native MathML output in opaque sandbox frames without .katex-html spans', async () => {
+    const origOrigin = Object.getOwnPropertyDescriptor(window, 'origin');
+    Object.defineProperty(window, 'origin', { value: 'null', configurable: true });
+    try {
+      const text = String.raw`Inline $\frac{a+b}{c}$ and block:
+
+$$
+\sum_{i=1}^{n} x_i^2
+$$`;
+      const { container } = render(<MarkdownBody text={text} />);
+      await expectMath(container, 2);
+      expect(container.querySelectorAll('.md-formula.mathml-native')).toHaveLength(2);
+      expect(container.querySelector('.md-formula.display.mathml-native')).not.toBeNull();
+      expect(container.querySelector('.katex-html')).toBeNull();
+      expect(container.querySelector('math mfrac')).not.toBeNull();
+      expect(container.querySelector('math munderover')).not.toBeNull();
+    } finally {
+      if (origOrigin) {
+        Object.defineProperty(window, 'origin', origOrigin);
+      } else {
+        delete (window as unknown as { origin?: unknown }).origin;
+      }
+    }
+  });
 });

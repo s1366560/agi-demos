@@ -217,48 +217,60 @@ describe('Settings layout & iframe scroll regressions', () => {
     todos.unmount();
   });
 
-  it('scopes guest settings-surface class strictly to settings, workspace.resources, and agistack.mcp:mcp iframes', () => {
+  it('scopes guest settings-surface class strictly to settings, scrollable resource slots, and flow plugin views', () => {
     const settingsRoot = document.createElement('div');
     configureSettingsSurface(settingsRoot, { surface: 'settings', inline: false });
     expect(settingsRoot.classList.contains('settings-surface')).toBe(true);
     expect(settingsRoot.classList.contains('inline')).toBe(false);
 
-    const skillsSlotRoot = document.createElement('div');
-    configureSettingsSurface(skillsSlotRoot, {
-      surface: 'slot',
-      slot: 'workspace.resources',
-      plugin: 'agistack.skills-rules',
-      name: 'SkillsPanel',
-      inline: false,
-    });
-    expect(skillsSlotRoot.classList.contains('settings-surface')).toBe(true);
+    for (const slot of ['workspace.resources', 'orchestration.workflows']) {
+      const slotRoot = document.createElement('div');
+      configureSettingsSurface(slotRoot, {
+        surface: 'slot',
+        slot,
+        plugin: 'agistack.skills-rules',
+        name: 'Panel',
+        inline: false,
+      });
+      expect(slotRoot.classList.contains('settings-surface')).toBe(true);
+    }
 
-    const mcpViewRoot = document.createElement('div');
-    configureSettingsSurface(mcpViewRoot, {
-      surface: 'views',
-      plugin: 'agistack.mcp',
-      name: 'mcp',
-      inline: false,
-    });
-    expect(mcpViewRoot.classList.contains('settings-surface')).toBe(true);
+    const scrollableFlowViews: Array<[string, string]> = [
+      ['agistack.mcp', 'mcp'],
+      ['agistack.memory-graph', 'memory'],
+      ['agistack.orchestration', 'schedules'],
+      ['agistack.subagent-team', 'team'],
+      ['agistack.cloud-edge', 'cloud-edge-devices'],
+    ];
+    for (const [plugin, name] of scrollableFlowViews) {
+      const flowRoot = document.createElement('div');
+      configureSettingsSurface(flowRoot, {
+        surface: 'views',
+        plugin,
+        name,
+        inline: false,
+      });
+      expect(flowRoot.classList.contains('settings-surface')).toBe(true);
+    }
 
-    const viewRoot = document.createElement('div');
-    configureSettingsSurface(viewRoot, {
-      surface: 'views',
-      plugin: 'agistack.agent-runtime',
-      name: 'chat',
-      inline: false,
-    });
-    expect(viewRoot.classList.contains('settings-surface')).toBe(false);
-
-    const botViewRoot = document.createElement('div');
-    configureSettingsSurface(botViewRoot, {
-      surface: 'views',
-      plugin: 'agistack.bot',
-      name: 'bot',
-      inline: false,
-    });
-    expect(botViewRoot.classList.contains('settings-surface')).toBe(false);
+    const nonFlowViews: Array<[string, string]> = [
+      ['agistack.agent-runtime', 'chat'],
+      ['agistack.bot', 'workspace'],
+      ['agistack.deliverables', 'changes'],
+      ['agistack.dev-workspace', 'terminal'],
+      ['agistack.observability', 'observability'],
+      ['agistack.cua', 'computer-use'],
+    ];
+    for (const [plugin, name] of nonFlowViews) {
+      const nonFlowRoot = document.createElement('div');
+      configureSettingsSurface(nonFlowRoot, {
+        surface: 'views',
+        plugin,
+        name,
+        inline: false,
+      });
+      expect(nonFlowRoot.classList.contains('settings-surface')).toBe(false);
+    }
 
     const rightbarSlotRoot = document.createElement('div');
     configureSettingsSurface(rightbarSlotRoot, {
