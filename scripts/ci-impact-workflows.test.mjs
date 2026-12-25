@@ -231,4 +231,11 @@ test('workflow contracts preserve fail-closed rust-lint-wasm gating, desktop_onl
   assert.match(marketWorkflow, /node scripts\/check-market-drift\.mjs/);
   assert.match(marketWorkflow, /needs\.schedule-preflight\.result != 'success' \|\| needs\.schedule-preflight\.outputs\.needs_publish != 'false'/);
   assert.match(marketWorkflow, /scripts\/check-market-drift\.test\.mjs/);
+  // Regression guard: schedule-preflight is skipped on push/repository_dispatch/workflow_dispatch.
+  // GitHub Actions evaluates implicit success() transitively, so deploy must explicitly use
+  // !cancelled() && needs.build-and-verify.result == 'success' instead of relying on implicit success().
+  assert.match(
+    marketWorkflow,
+    /deploy:\s*\n\s*if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*needs\.build-and-verify\.result == 'success'\s*&&\s*github\.event_name != 'pull_request'\s*&&\s*github\.ref == 'refs\/heads\/main'\s*&&\s*!inputs\.read_only\s*\}\}/,
+  );
 });
