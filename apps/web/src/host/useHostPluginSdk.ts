@@ -22,13 +22,13 @@ export function useHostPluginSdk(
     principal?.role, principal?.permissions.slice().sort()]);
   const cache = useMemo(() => new Map<string, PluginUiSdk>(), [authority, sources, notices]);
 
-  const keyFor = useCallback((id: string, page = pages?.get(id)) => {
+  const keyFor = useCallback((id: string, page: UiLeaseDto | null | undefined = pages?.get(id)) => {
     return JSON.stringify([id, page?.generation ?? versions?.[id], page?.lease_id]);
   }, [versions, pages]);
   useLayoutEffect(() => {
     const views = new Set(Array.from(viewPages?.values() ?? [], view => keyFor(view.plugin_id, view)));
     for (const [id, sdk] of cache) {
-      if (active.includes(sdk.pluginId) && (keyFor(sdk.pluginId) === id || views.has(id))) continue;
+      if (active.includes(sdk.pluginId) && (keyFor(sdk.pluginId) === id || views.has(id) || keyFor(sdk.pluginId, null) === id)) continue;
       disposePluginUiSdk(sdk);
       cache.delete(id);
     }
@@ -54,10 +54,11 @@ export function useHostPluginSdk(
     };
   }, [cache]);
 
-  return useCallback((pluginId: string, target?: UiLeaseDto | string) => {
-    const surface = typeof target === 'string' ? undefined : target;
-    const page = (typeof target === 'string' ? viewPages?.get(target) : undefined) ?? pages?.get(pluginId);
-    const key = keyFor(pluginId, page);
+  return useCallback((pluginId: string, target?: UiLeaseDto | string | null) => {
+    const surface = target && typeof target === 'object' ? target : undefined;
+    const page = target === null ? undefined
+      : (typeof target === 'string' ? viewPages?.get(target) : undefined) ?? pages?.get(pluginId);
+    const key = keyFor(pluginId, target === null ? null : page);
     const existing = !surface && cache.get(key);
     if (existing) return existing;
     const lease = surface ?? page;
@@ -65,7 +66,7 @@ export function useHostPluginSdk(
       // A panel of a streaming package may open its own PTY. Use that
       // panel's lease, never the page's generation or the current release.
       sources, readNavigation, lease,
-      pageLease: !!lease && (!!pages?.has(pluginId) || (typeof target === 'string' && !!viewPages?.has(target))),
+      pageLease: !!lease && target !== null && (!!pages?.has(pluginId) || (typeof target === 'string' && !!viewPages?.has(target))),
       pendingOwner: !surface,
       notificationGeneration: versions?.[pluginId],
       generation: lease?.generation ?? versions?.[pluginId],

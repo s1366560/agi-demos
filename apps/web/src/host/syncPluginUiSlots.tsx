@@ -104,7 +104,11 @@ function SlotModule({ item, context, props, next, children, load, lease, shared 
   </PluginSdkProvider>;
 }
 
-function PageSlot({ item, ...rest }: Omit<Parameters<typeof SlotModule>[0], 'lease' | 'shared'>) {
+type SlotSdkFactory = (id: string, target?: UiLeaseDto | string | null) => PluginUiSdk;
+
+function PageSlot({ item, makeSdk, ...rest }: Omit<Parameters<typeof SlotModule>[0], 'lease' | 'shared'> & {
+  makeSdk: SlotSdkFactory;
+}) {
   const { pages, viewPages, pageOwners } = usePackageBindings();
   const targetLease = item.action_view ? viewPages?.get(item.action_view) : undefined;
   const owned = !!pageOwners?.has(item.plugin_id);
@@ -118,8 +122,15 @@ function PageSlot({ item, ...rest }: Omit<Parameters<typeof SlotModule>[0], 'lea
   // launcher, do not hide the launcher behind the view's lease.
   const bound = candidate ?? (lease && !owned && launcher ? item : pending || lease ? undefined : item);
   if (!bound) return rest.children ?? rest.next?.() ?? null;
-  return <SlotModule key={candidate ? lease?.lease_id : undefined} item={bound} {...rest}
-    lease={candidate ? lease : undefined} shared />;
+  const activeLease = candidate ? lease : undefined;
+  const sdkTarget = activeLease
+    ? (targetLease === activeLease && item.action_view ? item.action_view : undefined)
+    : (owned ? undefined : null);
+  const sdk = makeSdk(item.plugin_id, sdkTarget);
+  if (sdk.pluginId !== item.plugin_id) throw Error('Slot owner mismatch');
+  return <PluginSdkProvider sdk={sdk} sessionId={rest.context.sessionId}>
+    <SlotModule key={activeLease?.lease_id} item={bound} {...rest} lease={activeLease} shared />
+  </PluginSdkProvider>;
 }
 
 function SessionSlot({item,props,context,load}: {
@@ -176,7 +187,7 @@ export function syncPluginUiSlots(
   registry: SlotRegistry,
   slots: readonly Slot[],
   onOpenPlugins?: (targetView?: string) => void,
-  makeSdk?: SdkFactory,
+  makeSdk?: SlotSdkFactory,
   load?: ModuleLoader,
   generations?: Record<string, string>,
   parallel?: readonly string[],
@@ -217,14 +228,12 @@ export function syncPluginUiSlots(
           if (isPanelLayout(full.slot) && !selectedLayout(full,props)) return null;
           if (sessions?.includes(owner)) return <SessionSlot item={full} context={context} props={props} load={load} />;
           if (leased) return <BoundTab item={full} context={context} props={props} makeSdk={makeSdk} load={load} />;
-          const sdk = makeSdk(owner);
-          if (sdk.pluginId !== owner) throw Error('Slot owner mismatch');
           if (full.renderer === 'sandbox_iframe') {
+            const sdk = makeSdk(owner);
+            if (sdk.pluginId !== owner) throw Error('Slot owner mismatch');
             return <SandboxIframeHost pluginId={owner} title={full.title} assetUrl={full.asset_url!} sdk={sdk} />;
           }
-          return <PluginSdkProvider sdk={sdk} sessionId={context.sessionId}>
-            <PageSlot item={full} props={props} context={context} next={next} load={load}>{children}</PageSlot>
-          </PluginSdkProvider>;
+          return <PageSlot item={full} makeSdk={makeSdk} props={props} context={context} next={next} load={load}>{children}</PageSlot>;
         }
         if (item.slot === 'header.actions' && target && owner && makeSdk) {
           const Action = clientPluginRegistry.getHeaderAction(target);

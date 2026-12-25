@@ -383,3 +383,107 @@ it('keeps an unowned root header launcher visible when another view lease omits 
     cleanup();
   }
 });
+
+it('binds a multi-view header action SDK and indicator channel to its target view lease instead of the first visited view', async () => {
+  const { renderHook } = await import('@testing-library/react');
+  const { useHostPluginSdk } = await import('@/host/useHostPluginSdk');
+  const { pageServices } = await import('@/host/frame/hostPage');
+  const registry = new SlotRegistry();
+  const id = 'vendor.multi';
+  const firstView = id + ':first';
+  const secondView = id + ':second';
+  const thirdView = id + ':third';
+  const firstLeaseId = crypto.randomUUID();
+  const secondLeaseId = crypto.randomUUID();
+  const firstRev = 'a'.repeat(64);
+  const secondRev = 'b'.repeat(64);
+  const entry = 'ui/launcher.mjs';
+  const firstEntry = `/api/v1/plugins/${id}/leases/${firstLeaseId}/modules/${firstRev}/ui/first.mjs`;
+  const secondEntry = `/api/v1/plugins/${id}/leases/${secondLeaseId}/modules/${secondRev}/${entry}`;
+  const publishedUrl = `/api/v1/plugins/${id}/assets/${entry}?rev=${secondRev}`;
+  const secondSlot: UiAssemblySlotDto = {
+    ...header(id), id: 'open-second', action_view: secondView, entry, module_url: publishedUrl, export_name: 'Action',
+  };
+  const thirdSlot: UiAssemblySlotDto = {
+    ...header(id), id: 'open-third', action_view: thirdView, entry, module_url: publishedUrl, export_name: 'ThirdAction',
+  };
+  const firstLease = {
+    scope: 'page', plugin_id: id, lease_id: firstLeaseId, entry: firstEntry, generation: 'gen-1',
+    expires_at_ms: Date.now() + 60_000,
+    graph: { plugins: [{ plugin_id: id, rev: firstRev, config: {}, sandbox: true, external_imports: [], entries: [firstEntry] }] },
+    assembly: { active_plugins: [id], views: [], slots: [], commands: [], settings_sections: [] },
+  } as UiLeaseDto;
+  const secondLease = {
+    scope: 'page', plugin_id: id, lease_id: secondLeaseId, entry: secondEntry, generation: 'gen-2',
+    expires_at_ms: Date.now() + 60_000,
+    graph: { plugins: [{ plugin_id: id, rev: secondRev, config: {}, sandbox: true, external_imports: [], entries: [secondEntry] }] },
+    assembly: {
+      active_plugins: [id],
+      views: [{
+        plugin_id: id, plugin_name: 'Multi', full_view_id: secondView, asset_url: null, module_url: secondEntry,
+        view: {
+          id: 'second', title: 'Second', description: '', icon: 'box', nav_group: 'standalone', order: 2,
+          chrome: 'standard', renderer: 'client_module', entry, declarative_spec: null,
+        },
+      }],
+      slots: [{ ...secondSlot, module_url: secondEntry }],
+      commands: [],
+      settings_sections: [],
+    },
+  } as UiLeaseDto;
+
+  const pages = new Map([[id, firstLease]]);
+  const viewPages = new Map([[firstView, firstLease], [secondView, secondLease]]);
+  const principal = {
+    tenant_id: 't1', user_id: 'u1', auth_method: 'ipc', email: '', role: 'member', permissions: [],
+  };
+  const sdkHook = renderHook(() => useHostPluginSdk(
+    [id], principal, vi.fn(), vi.fn(), vi.fn(), { [id]: 'gen-2' }, undefined, undefined,
+    pages, undefined, undefined, viewPages,
+  ));
+  let seenSecondSdk: PluginSlotProps['sdk'] | undefined;
+  let seenThirdSdk: PluginSlotProps['sdk'] | undefined;
+  const Action = ({ sdk, indicator }: PluginSlotProps & { indicator?: { unread: number; pending: number } | null }) => {
+    seenSecondSdk = sdk;
+    return <span data-testid="second-action" data-lease={sdk.execution?.id ?? 'none'}>{indicator ? `${indicator.unread}/${indicator.pending}` : 'idle'}</span>;
+  };
+  const ThirdAction = ({ sdk }: PluginSlotProps) => {
+    seenThirdSdk = sdk;
+    return <span data-testid="third-action" data-lease={sdk.execution?.id ?? 'none'} />;
+  };
+  const load = vi.fn(async () => ({ Action, ThirdAction }));
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    plugins: [{
+      plugin_id: id, rev: secondRev, config: {}, sandbox: true, external_imports: [],
+      entries: [`/api/v1/plugins/${id}/modules/${secondRev}/${entry}`],
+    }],
+  })));
+  try {
+    syncPluginUiSlots(registry, [secondSlot, thirdSlot], vi.fn(), sdkHook.result.current, load);
+    render(
+      <PackageBindings value={{ pages, viewPages, pageOwners: new Set() }}>
+        <SlotRegistryProvider registry={registry}><SlotHost name="header.actions" props={{}} /></SlotRegistryProvider>
+      </PackageBindings>,
+    );
+    const secondEl = await screen.findByTestId('second-action');
+    const thirdEl = await screen.findByTestId('third-action');
+    expect(secondEl).toHaveAttribute('data-lease', secondLeaseId);
+    expect(seenSecondSdk?.routes.url('/status')).toContain('__agistack_lease=' + secondLeaseId);
+    const targetViewSdk = sdkHook.result.current(id, secondView);
+    expect(seenSecondSdk?.routes).toBe(targetViewSdk.routes);
+    // Publishing an indicator on the second view's SDK must update the header action bound to that view.
+    const services = pageServices(targetViewSdk, () => true, vi.fn());
+    await act(async () => {
+      await services('indicator', [3, 1], false);
+    });
+    expect(secondEl).toHaveTextContent('3/1');
+    // An unvisited sibling view's header action must not borrow the first view's lease.
+    expect(thirdEl).toHaveAttribute('data-lease', 'none');
+    expect(seenThirdSdk?.execution).toBeUndefined();
+    act(() => clearPluginUiSlots(registry));
+  } finally {
+    clearPluginUiSlots(registry);
+    vi.unstubAllGlobals();
+    cleanup();
+  }
+});
