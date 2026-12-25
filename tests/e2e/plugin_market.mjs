@@ -42,11 +42,12 @@ test('6. signed offline market, DSH previews and full package restart', async t 
   const ids = readdirSync('plugins').filter(dir => dir.startsWith('agistack.') && existsSync(join('plugins',dir,'agistack-plugin.toml')));
   assert.ok(ids.length >= 22);
   const files = new Map();
-  for (const id of ids) {
-    const signed = kit.pack(id.slice('agistack.'.length));
-    const target = join(packages,basename(signed));
-    copyFileSync(signed,target);
-    files.set(id,target);
+  const signedPaths = await kit.packAll(ids.map(id => id.slice('agistack.'.length)));
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i];
+    const target = join(packages, basename(signedPaths[i]));
+    copyFileSync(signedPaths[i], target);
+    files.set(id, target);
   }
   const [first,second] = files.values();
   const compare = file => cli('verify',first,'--trusted-keys',join(stage,'trusted.json'),'--same-payload-as',file);

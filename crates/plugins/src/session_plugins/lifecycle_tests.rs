@@ -256,6 +256,15 @@ impl WasmJsExecutorPort for PausedValidator {
 #[tokio::test]
 async fn competing_decisions_or_session_recreation_invalidate_an_inflight_approval() {
     use SessionPluginStatus::{Denied, Mounted, PendingApproval};
+    // Pre-compile the process-wide Wasmtime QuickJS `OnceLock` module before
+    // opening `PausedValidator`'s 5s wait barrier so cold Cranelift compilation
+    // in an isolated test process does not race with the synchronization window.
+    tokio::task::spawn_blocking(|| {
+        WasmtimePtcRuntime::new().validate_js_syntax("function handleTool() {}")
+    })
+    .await
+    .unwrap()
+    .unwrap();
     for expected in [PendingApproval, Denied, Mounted] {
         let f = Fixture::new();
         f.propose("a", "s", "v1", &["calc"]).await;
