@@ -417,6 +417,36 @@ impl PgPluginRegistryStore {
             });
         }
 
+        // Pre-lock every project-scoped `plugin_artifacts` row touched by this batch
+        // (activations and package FK targets) in canonical ascending `archive_sha256`
+        // order so concurrent profile commits in the same project can never deadlock.
+        let mut batch_artifact_shas: std::collections::BTreeSet<&str> =
+            std::collections::BTreeSet::new();
+        for (sha, _) in &mutation.activate_artifacts {
+            super::validate_archive_sha256(sha)?;
+            batch_artifact_shas.insert(sha.as_str());
+        }
+        for pkg in &mutation.upsert_packages {
+            super::validate_archive_sha256(&pkg.current_archive_sha256)?;
+            batch_artifact_shas.insert(pkg.current_archive_sha256.as_str());
+            if let Some(prev) = pkg.previous_archive_sha256.as_deref() {
+                super::validate_archive_sha256(prev)?;
+                batch_artifact_shas.insert(prev);
+            }
+        }
+        for sha in batch_artifact_shas {
+            sqlx::query(
+                "SELECT 1 FROM plugin_artifacts
+                 WHERE project_id = $1 AND archive_sha256 = $2
+                 FOR UPDATE",
+            )
+            .bind(&self.project_id)
+            .bind(sha)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg prelock batch artifact: {e}")))?;
+        }
+
         for (sha, expected_gen) in &mutation.activate_artifacts {
             if self
                 .activate_artifact_in_tx(&mut tx, sha, *expected_gen)

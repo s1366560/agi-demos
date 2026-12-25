@@ -11,6 +11,8 @@ pub mod sync_broker;
 pub mod tasks;
 
 #[cfg(test)]
+mod admission_concurrency_tests;
+#[cfg(test)]
 mod gc_ui_lease_tests;
 #[cfg(test)]
 mod tests;

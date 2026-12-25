@@ -427,3 +427,97 @@ impl PgPluginRegistryStore {
         Ok(done.rows_affected() > 0)
     }
 }
+
+/// Outcome of locking & validating `plugin_artifacts` rows before admitting a durable
+/// retention reference (session document binding, UI lease pin, or journal policy).
+#[derive(Debug)]
+pub(crate) enum ArtifactAdmissionError {
+    NotActive { plugin_id: String, artifact: String },
+    Storage(sqlx::Error),
+}
+
+/// Lock matching `plugin_artifacts` rows `FOR SHARE` in canonical ascending `archive_sha256`
+/// order before committing a retention reference (`session_document_bindings`, `client_ui_leases`,
+/// or `plugin_journal_state`).
+///
+/// - Expand-only safe: returns `Ok(())` when `plugin_artifacts` has not yet been migrated.
+/// - Standalone-test safe: returns `Ok(())` when no `plugin_artifacts` row tracks `(project_id,
+///   plugin_id, artifact)`.
+/// - When one or more `plugin_artifacts` rows match `(project_id, plugin_id, artifact)`, requires
+///   at least one matched row to be `'active'`; otherwise rejects admission so a retained
+///   reference can never bind to a `'deleting'`, `'deleted'`, or `'staging'` artifact.
+/// - Holding `FOR SHARE` until commit serializes with `stage_unreferenced_for_gc`'s
+///   `FOR UPDATE OF a SKIP LOCKED` + post-lock fresh-snapshot re-verification.
+pub(crate) async fn lock_active_artifacts_for_admission(
+    tx: &mut Transaction<'_, Postgres>,
+    project_id: &str,
+    refs: &[(&str, &str)],
+) -> Result<(), ArtifactAdmissionError> {
+    let unique: std::collections::BTreeSet<(&str, &str)> = refs
+        .iter()
+        .copied()
+        .filter(|(plugin, artifact)| !plugin.is_empty() && !artifact.is_empty())
+        .collect();
+    if unique.is_empty() {
+        return Ok(());
+    }
+
+    let table_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('plugin_artifacts') IS NOT NULL")
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(ArtifactAdmissionError::Storage)?;
+    if !table_exists {
+        return Ok(());
+    }
+
+    let plugin_ids: Vec<&str> = unique.iter().map(|(p, _)| *p).collect();
+    let artifacts: Vec<&str> = unique.iter().map(|(_, a)| *a).collect();
+    let rows = sqlx::query(
+        "SELECT plugin_id, dir_sha256, archive_sha256, gc_state
+         FROM plugin_artifacts
+         WHERE project_id = $1
+           AND EXISTS (
+               SELECT 1
+               FROM UNNEST($2::text[], $3::text[]) AS req(plugin_id, artifact)
+               WHERE req.plugin_id = plugin_artifacts.plugin_id
+                 AND (plugin_artifacts.dir_sha256 = req.artifact
+                      OR plugin_artifacts.archive_sha256 = req.artifact)
+           )
+         ORDER BY archive_sha256 ASC
+         FOR SHARE",
+    )
+    .bind(project_id)
+    .bind(&plugin_ids)
+    .bind(&artifacts)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(ArtifactAdmissionError::Storage)?;
+
+    for (req_plugin, req_artifact) in unique {
+        let mut matched_any = false;
+        let mut matched_active = false;
+        for row in &rows {
+            let plugin_id: &str = row.get("plugin_id");
+            let dir_sha256: &str = row.get("dir_sha256");
+            let archive_sha256: &str = row.get("archive_sha256");
+            if plugin_id == req_plugin
+                && (dir_sha256 == req_artifact || archive_sha256 == req_artifact)
+            {
+                matched_any = true;
+                let gc_state: &str = row.get("gc_state");
+                if gc_state == "active" {
+                    matched_active = true;
+                    break;
+                }
+            }
+        }
+        if matched_any && !matched_active {
+            return Err(ArtifactAdmissionError::NotActive {
+                plugin_id: req_plugin.to_string(),
+                artifact: req_artifact.to_string(),
+            });
+        }
+    }
+    Ok(())
+}

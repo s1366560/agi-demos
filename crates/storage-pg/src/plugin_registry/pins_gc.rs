@@ -57,55 +57,7 @@ fn map_gc_queue_row(row: &PgRow) -> PluginS3GcQueueEntry {
     }
 }
 
-impl PgPluginRegistryStore {
-    /// Stage 1 GC (RFC 0001 v1.1 Section 5.4):
-    /// Serialized against `acquire_backup_barrier` via per-project advisory lock
-    /// (`gc_barrier_xact_lock -> plugin_artifacts -> plugin_s3_gc_queue`).
-    pub async fn stage_unreferenced_for_gc(
-        &self,
-        opts: StageGcOptions,
-    ) -> CoreResult<Vec<PluginS3GcQueueEntry>> {
-        if opts.limit <= 0 {
-            return Ok(Vec::new());
-        }
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| CoreError::Storage(format!("pg stage gc tx: {e}")))?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(self.gc_barrier_lock_key())
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| CoreError::Storage(format!("pg lock gc barrier for stage 1: {e}")))?;
-
-        let backup_active: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                SELECT 1 FROM plugin_artifact_pins
-                WHERE project_id = $1
-                  AND pin_kind = 'backup_snapshot'
-                  AND expires_at_ms > $2
-             )",
-        )
-        .bind(&self.project_id)
-        .bind(opts.now_ms)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| CoreError::Storage(format!("pg stage gc backup barrier check: {e}")))?;
-        if backup_active {
-            tx.commit()
-                .await
-                .map_err(|e| CoreError::Storage(format!("pg close backup-frozen gc tx: {e}")))?;
-            return Ok(Vec::new());
-        }
-
-        let staging_cutoff = opts
-            .now_ms
-            .saturating_sub(opts.staging_orphan_grace_ms.max(0));
-        let candidates = sqlx::query(
-            "SELECT a.archive_sha256, a.storage_generation, a.s3_object_key
-             FROM plugin_artifacts a
-             WHERE a.project_id = $1
+const UNREFERENCED_ARTIFACT_PREDICATES: &str = "
                AND (
                    (a.gc_state = 'active' AND a.gc_after_ms IS NOT NULL AND a.gc_after_ms <= $2)
                    OR (a.gc_state = 'staging' AND a.created_at_ms <= $3)
@@ -176,24 +128,104 @@ impl PgPluginRegistryStore {
                      AND ((substring(s.plugin_id FROM 9)::jsonb)->>1 IS NULL
                           OR (substring(s.plugin_id FROM 9)::jsonb)->>1 = a.project_id)
                      AND (substring(s.plugin_id FROM 9)::jsonb)->>2 = a.dir_sha256
-               )
-             ORDER BY a.created_at_ms ASC, a.archive_sha256 ASC
-             LIMIT $4
-             FOR UPDATE OF a SKIP LOCKED",
+               )";
+
+impl PgPluginRegistryStore {
+    /// Stage 1 GC (RFC 0001 v1.1 Section 5.4):
+    /// Serialized against `acquire_backup_barrier` via per-project advisory lock
+    /// (`gc_barrier_xact_lock -> plugin_artifacts -> plugin_s3_gc_queue`) and against
+    /// concurrent retention admissions (`session_document_bindings`, `client_ui_leases`,
+    /// `plugin_journal_state`) via `FOR UPDATE OF a SKIP LOCKED` followed by a fresh-snapshot
+    /// post-lock re-verification inside `READ COMMITTED`.
+    pub async fn stage_unreferenced_for_gc(
+        &self,
+        opts: StageGcOptions,
+    ) -> CoreResult<Vec<PluginS3GcQueueEntry>> {
+        if opts.limit <= 0 {
+            return Ok(Vec::new());
+        }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg stage gc tx: {e}")))?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(self.gc_barrier_lock_key())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg lock gc barrier for stage 1: {e}")))?;
+
+        let backup_active: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM plugin_artifact_pins
+                WHERE project_id = $1
+                  AND pin_kind = 'backup_snapshot'
+                  AND expires_at_ms > $2
+             )",
         )
         .bind(&self.project_id)
         .bind(opts.now_ms)
-        .bind(staging_cutoff)
-        .bind(opts.limit)
-        .fetch_all(&mut *tx)
+        .fetch_one(&mut *tx)
         .await
-        .map_err(|e| CoreError::Storage(format!("pg select gc candidates: {e}")))?;
+        .map_err(|e| CoreError::Storage(format!("pg stage gc backup barrier check: {e}")))?;
+        if backup_active {
+            tx.commit()
+                .await
+                .map_err(|e| CoreError::Storage(format!("pg close backup-frozen gc tx: {e}")))?;
+            return Ok(Vec::new());
+        }
+
+        let staging_cutoff = opts
+            .now_ms
+            .saturating_sub(opts.staging_orphan_grace_ms.max(0));
+        let select_candidates_sql = format!(
+            "SELECT a.archive_sha256, a.storage_generation, a.s3_object_key
+             FROM plugin_artifacts a
+             WHERE a.project_id = $1
+               {UNREFERENCED_ARTIFACT_PREDICATES}
+             ORDER BY a.created_at_ms ASC, a.archive_sha256 ASC
+             LIMIT $4
+             FOR UPDATE OF a SKIP LOCKED"
+        );
+        let candidates = sqlx::query(&select_candidates_sql)
+            .bind(&self.project_id)
+            .bind(opts.now_ms)
+            .bind(staging_cutoff)
+            .bind(opts.limit)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg select gc candidates: {e}")))?;
+
+        let recheck_sql = format!(
+            "SELECT EXISTS (
+                SELECT 1
+                FROM plugin_artifacts a
+                WHERE a.project_id = $1
+                  AND a.archive_sha256 = $4
+                  {UNREFERENCED_ARTIFACT_PREDICATES}
+             )"
+        );
 
         let mut queued = Vec::with_capacity(candidates.len());
         for cand in candidates {
             let archive_sha256: String = cand.get("archive_sha256");
             let storage_generation: i64 = cand.get("storage_generation");
             let s3_object_key: String = cand.get("s3_object_key");
+
+            // Separate statement strictly after acquiring `FOR UPDATE` on `a`: in PostgreSQL
+            // `READ COMMITTED`, this takes a fresh snapshot that observes every concurrent
+            // admission (`FOR SHARE` on `a`) that committed before `FOR UPDATE` succeeded.
+            let still_unreferenced: bool = sqlx::query_scalar(&recheck_sql)
+                .bind(&self.project_id)
+                .bind(opts.now_ms)
+                .bind(staging_cutoff)
+                .bind(&archive_sha256)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| CoreError::Storage(format!("pg recheck gc candidate: {e}")))?;
+            if !still_unreferenced {
+                continue;
+            }
 
             sqlx::query(
                 "UPDATE plugin_artifacts
