@@ -389,7 +389,7 @@ jobs:
           path: site
 
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !inputs.read_only
+    if: ${{ !cancelled() && needs.build-and-verify.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !inputs.read_only }}
     needs: build-and-verify
     runs-on: ubuntu-latest
     environment:
