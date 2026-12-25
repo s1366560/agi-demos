@@ -3,7 +3,9 @@
 // .ts/.d.ts file emit zero runtime JavaScript bytes; any ambiguity or unsupported syntax
 // fails closed (returns false) so callers fall back to conservative L1 impact.
 
-const FORBIDDEN_PKG_RUNTIME_FIELDS = ['main', 'module', 'browser', 'bin'];
+const FORBIDDEN_PKG_RUNTIME_FIELDS = [
+  'main', 'module', 'browser', 'bin', 'unpkg', 'jsdelivr', 'jsnext:main', 'source', 'react-native',
+];
 const ALLOWED_TYPE_TARGET_RE = /\.(?:[cm]?ts|d\.[cm]?ts)$/;
 
 const FORBIDDEN_TYPE_REF_KEYWORDS = new Set([
@@ -14,12 +16,22 @@ const FORBIDDEN_TYPE_REF_KEYWORDS = new Set([
   'super', 'switch', 'this', 'throw', 'try', 'typeof', 'var', 'while', 'with', 'yield',
 ]);
 
+const FORBIDDEN_DECL_NAMES = new Set([
+  ...FORBIDDEN_TYPE_REF_KEYWORDS,
+  'accessor', 'as', 'asserts', 'from', 'infer', 'is', 'keyof', 'out',
+  'override', 'readonly', 'satisfies', 'type', 'unique', 'using',
+]);
+
 const PRIMITIVE_TYPE_KEYWORDS = new Set([
   'any', 'bigint', 'boolean', 'false', 'never', 'null', 'number', 'object',
   'string', 'symbol', 'true', 'undefined', 'unknown', 'void',
 ]);
 
 const MAX_PARSE_DEPTH = 64;
+
+function isLineTerminator(ch) {
+  return ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
+}
 
 function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -52,6 +64,8 @@ export function isStrictTypeOnlyContractPackage(pkgJsonText) {
   for (const field of FORBIDDEN_PKG_RUNTIME_FIELDS) {
     if (pkg[field] !== undefined && pkg[field] !== null) return false;
   }
+  if (pkg.sideEffects === true) return false;
+  if (isPlainObject(pkg.dependencies) && Object.keys(pkg.dependencies).length > 0) return false;
   if (!isPlainObject(pkg.exports)) return false;
   const entries = Object.entries(pkg.exports);
   if (entries.length === 0) return false;
@@ -75,25 +89,31 @@ function tokenizeTs(source) {
 
   while (i < len) {
     const ch = source[i];
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\f' || ch === '\v') {
+    if (ch === ' ' || ch === '\t' || ch === '\f' || ch === '\v') {
       i += 1;
       continue;
     }
-    if (ch === '\n') {
+    if (isLineTerminator(ch)) {
+      if (ch === '\r' && source[i + 1] === '\n') i += 2;
+      else i += 1;
       line += 1;
-      i += 1;
       continue;
     }
     if (ch === '/' && source[i + 1] === '/') {
       i += 2;
-      while (i < len && source[i] !== '\n') i += 1;
+      while (i < len && !isLineTerminator(source[i])) i += 1;
       continue;
     }
     if (ch === '/' && source[i + 1] === '*') {
       i += 2;
       let closed = false;
       while (i + 1 < len) {
-        if (source[i] === '\n') line += 1;
+        if (isLineTerminator(source[i])) {
+          if (source[i] === '\r' && source[i + 1] === '\n') i += 2;
+          else i += 1;
+          line += 1;
+          continue;
+        }
         if (source[i] === '*' && source[i + 1] === '/') {
           i += 2;
           closed = true;
@@ -112,9 +132,9 @@ function tokenizeTs(source) {
       let closed = false;
       while (i < len) {
         const c = source[i];
-        if (c === '\n' || c === '\r') return null;
+        if (isLineTerminator(c)) return null;
         if (c === '\\') {
-          if (i + 1 >= len) return null;
+          if (i + 1 >= len || isLineTerminator(source[i + 1])) return null;
           value += source[i + 1];
           i += 2;
           continue;
@@ -233,70 +253,91 @@ class StrictTypeParser {
     return t;
   }
 
+  prevLine() {
+    return this.tokens[this.pos - 1]?.line ?? -1;
+  }
+
+  hasSameLineNext() {
+    const next = this.peek();
+    return Boolean(next) && next.line === this.prevLine();
+  }
+
+  consumeStatementBoundary() {
+    const endLine = this.prevLine();
+    if (this.matchPunct(';')) return true;
+    if (this.eof()) return true;
+    return this.peek().line > endLine;
+  }
+
   parseProgram() {
     while (!this.eof()) {
       if (this.matchPunct(';')) continue;
+      let ok = false;
       if (this.matchIdent('import')) {
-        if (!this.parseImportType()) return false;
+        ok = this.parseImportType();
       } else if (this.matchIdent('export')) {
-        if (!this.parseExportTypeOrInterface()) return false;
+        ok = this.parseExportTypeOrInterface();
       } else if (this.matchIdent('type')) {
-        if (!this.parseTypeAliasTail(0)) return false;
+        ok = this.parseTypeAliasTail(0);
       } else if (this.matchIdent('interface')) {
-        if (!this.parseInterfaceTail(0)) return false;
+        ok = this.parseInterfaceTail(0);
       } else {
         return false;
       }
+      if (!ok || !this.consumeStatementBoundary()) return false;
     }
     return true;
   }
 
   parseSpecifierList() {
     if (!this.matchPunct('{')) return false;
+    let count = 0;
     while (!this.eof() && !this.matchPunct('}')) {
       const name = this.expectIdent();
       if (!name) return false;
+      count += 1;
       if (this.matchIdent('as')) {
         if (!this.expectIdent()) return false;
       }
       if (!this.matchPunct(',')) {
-        return this.matchPunct('}');
+        return count > 0 && this.matchPunct('}');
       }
     }
-    return this.tokens[this.pos - 1]?.value === '}';
+    return count > 0 && this.tokens[this.pos - 1]?.value === '}';
   }
 
   parseImportType() {
-    if (!this.matchIdent('type')) return false;
+    if (!this.hasSameLineNext() || !this.matchIdent('type')) return false;
+    if (!this.hasSameLineNext()) return false;
     if (this.peek()?.type === 'punct' && this.peek().value === '{') {
       if (!this.parseSpecifierList()) return false;
     } else if (this.matchPunct('*')) {
       if (!this.matchIdent('as') || !this.expectIdent()) return false;
     } else {
-      if (!this.expectIdent()) return false;
+      const def = this.expectIdent();
+      if (!def || FORBIDDEN_DECL_NAMES.has(def.value)) return false;
     }
     if (!this.matchIdent('from') || !this.expectString()) return false;
-    this.matchPunct(';');
     return true;
   }
 
   parseExportTypeOrInterface() {
+    if (!this.hasSameLineNext()) return false;
     if (this.matchIdent('interface')) {
       return this.parseInterfaceTail(0);
     }
     if (!this.matchIdent('type')) return false;
+    if (!this.hasSameLineNext()) return false;
     if (this.peek()?.type === 'punct' && this.peek().value === '{') {
       if (!this.parseSpecifierList()) return false;
       if (this.matchIdent('from')) {
         if (!this.expectString()) return false;
       }
-      this.matchPunct(';');
       return true;
     }
     if (this.matchPunct('*')) {
       if (this.matchIdent('as') && !this.expectIdent()) return false;
       if (!this.matchIdent('from') || !this.expectString()) return false;
-      this.matchPunct(';');
       return true;
     }
     return this.parseTypeAliasTail(0);
@@ -304,7 +345,9 @@ class StrictTypeParser {
 
   parseTypeParams(depth) {
     if (depth > MAX_PARSE_DEPTH) return false;
-    if (!this.matchPunct('<')) return true;
+    if (this.peek()?.type !== 'punct' || this.peek().value !== '<') return true;
+    if (!this.hasSameLineNext()) return false;
+    this.consume();
     if (this.matchPunct('>')) return false;
     while (!this.eof()) {
       if (!this.expectIdent()) return false;
@@ -325,7 +368,9 @@ class StrictTypeParser {
 
   parseTypeArgs(depth) {
     if (depth > MAX_PARSE_DEPTH) return false;
-    if (!this.matchPunct('<')) return true;
+    if (this.peek()?.type !== 'punct' || this.peek().value !== '<') return true;
+    if (!this.hasSameLineNext()) return true;
+    this.consume();
     if (this.matchPunct('>')) return false;
     while (!this.eof()) {
       if (!this.parseTypeExpr(depth + 1)) return false;
@@ -339,18 +384,22 @@ class StrictTypeParser {
   }
 
   parseTypeAliasTail(depth) {
+    // Enforce TypeScript `[no LineTerminator here]` between `type` and its identifier
+    // so ASI forms like `type\nFoo = 1` (runtime JS assignment) always fail closed.
+    if (!this.hasSameLineNext()) return false;
     const name = this.expectIdent();
-    if (!name || FORBIDDEN_TYPE_REF_KEYWORDS.has(name.value)) return false;
+    if (!name || FORBIDDEN_DECL_NAMES.has(name.value)) return false;
     if (!this.parseTypeParams(depth + 1)) return false;
     if (!this.matchPunct('=')) return false;
     if (!this.parseTypeExpr(depth + 1)) return false;
-    this.matchPunct(';');
     return true;
   }
 
   parseInterfaceTail(depth) {
+    // Enforce TypeScript `[no LineTerminator here]` between `interface` and its identifier.
+    if (!this.hasSameLineNext()) return false;
     const name = this.expectIdent();
-    if (!name || FORBIDDEN_TYPE_REF_KEYWORDS.has(name.value)) return false;
+    if (!name || FORBIDDEN_DECL_NAMES.has(name.value)) return false;
     if (!this.parseTypeParams(depth + 1)) return false;
     if (this.matchIdent('extends')) {
       while (true) {
@@ -359,7 +408,6 @@ class StrictTypeParser {
       }
     }
     if (!this.parseObjectType(depth + 1)) return false;
-    this.matchPunct(';');
     return true;
   }
 
@@ -378,8 +426,10 @@ class StrictTypeParser {
 
   parsePrimaryType(depth) {
     if (depth > MAX_PARSE_DEPTH) return false;
-    while (this.matchIdent('readonly') || this.matchIdent('keyof')) {
-      // Type-level modifier prefix (readonly T[], keyof T)
+    if (this.matchIdent('keyof')) {
+      this.matchIdent('readonly');
+    } else if (this.matchIdent('readonly')) {
+      this.matchIdent('keyof');
     }
     const tok = this.peek();
     if (!tok) return false;
@@ -406,8 +456,9 @@ class StrictTypeParser {
       return false;
     }
 
-    // Postfix array T[] and indexed access T[K]
-    while (this.peek()?.type === 'punct' && this.peek().value === '[') {
+    // Postfix array T[] and indexed access T[K] must stay on the same line as T so
+    // TypeScript ASI on `type A = Foo\n[0]` (runtime array expression) fails closed.
+    while (this.peek()?.type === 'punct' && this.peek().value === '[' && this.hasSameLineNext()) {
       this.consume();
       if (this.matchPunct(']')) continue;
       if (!this.parseTypeExpr(depth + 1)) return false;
@@ -455,7 +506,7 @@ class StrictTypeParser {
 
   parseFunctionOrParenType(depth) {
     const saved = this.pos;
-    if (this.parseParamList(depth + 1) && this.matchPunct('=>')) {
+    if (this.parseParamList(depth + 1) && this.hasSameLineNext() && this.matchPunct('=>')) {
       return this.parseTypeExpr(depth + 1);
     }
     this.pos = saved;

@@ -81,6 +81,47 @@ test('isStrictTypeOnlyTsSource accepts valid type-only constructs and rejects ru
     '/* unterminated comment\nexport type Foo = string;\n',
     'export type Foo = { a: "unterminated\n',
     'export type Foo = { a: string;\n',
+    // CR / U+2028 / U+2029 line terminators end single-line // comments in JS/TS
+    '// comment\rexport const PWN = 1;\n',
+    '// comment\u2028export const PWN = 1;\n',
+    '// comment\u2029export const PWN = 1;\n',
+    // Contextual keyword [no LineTerminator here] ASI ambiguities (emit runtime JS in tsc)
+    'type\nFoo = 1;\n',
+    'type\nx = 1 | 2;\n',
+    'type\nx = { a: 1, b: "hi" };\n',
+    'type\nx = [1, 2];\n',
+    'type\nfn = (a: number) => 1;\n',
+    'type /*\n*/ Foo = 1;\n',
+    'interface\nFoo { a: string }\n',
+    'interface /*\n*/ Foo { a: string }\n',
+    'export\ntype\nFoo = 1;\n',
+    'export type\nFoo = 1;\n',
+    'export type /*\n*/ Foo = 1;\n',
+    'export\ninterface\nFoo { a: string }\n',
+    'import\ntype\n{ Foo } from "./a";\n',
+    'import type\n{ Foo } from "./a";\n',
+    'import type\nFoo from "./a";\n',
+    // Multi-line postfix [] / <> ASI ambiguities (emit runtime [0]/[Bar] in tsc)
+    'export type A = Foo\n[0]\n',
+    'export type A = Foo\n[Bar]\n',
+    'export type A = { a: string }\n[0]\n',
+    'export type A = Foo\n<Bar>\n',
+    'export type A = (x: number)\n=> void;\n',
+    // Missing same-line statement separator and trailing runtime statements
+    'type A = string type B = number',
+    'export type A = 1 export type B = 2',
+    'import type { A } from "./a" export type B = A',
+    'export type A = { a: string }\n{ b: 1 }\n',
+    'type A = Foo\n- 1\n',
+    'type A = Foo\n+ 1\n',
+    // Ambiguous empty specifiers, contextual-keyword decl names, escaped line continuations
+    'import type {} from "./side-effect";\n',
+    'export type {} from "./side-effect";\n',
+    'type type = 1;\n',
+    'type from = 1;\n',
+    'type async = 1;\n',
+    'type using = 1;\n',
+    'export type A = "a\\\nb";\n',
   ];
   for (const src of adversarialSamples) {
     assert.equal(isStrictTypeOnlyTsSource(src), false, `Expected adversarial/runtime source to FAIL CLOSED:\n${src}`);
@@ -103,6 +144,8 @@ test('isStrictTypeOnlyContractPackage accepts type-only packages and rejects run
   const nonTypeOnly = [
     JSON.stringify({ name: 'x', main: './src/index.js', exports: { '.': { types: './src/index.ts' } } }),
     JSON.stringify({ name: 'x', module: './src/index.mjs', exports: { '.': { types: './src/index.ts' } } }),
+    JSON.stringify({ name: 'x', sideEffects: true, exports: { '.': { types: './src/index.ts' } } }),
+    JSON.stringify({ name: 'x', dependencies: { lodash: '^4.0.0' }, exports: { '.': { types: './src/index.ts' } } }),
     JSON.stringify({ name: 'x', exports: { '.': { types: './src/index.ts', import: './src/index.mjs' } } }),
     JSON.stringify({ name: 'x', exports: { '.': { types: './src/index.ts', default: './src/index.ts' } } }),
     JSON.stringify({ name: 'x', exports: { '.': './src/index.ts' } }),
