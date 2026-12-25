@@ -14,7 +14,7 @@ function useNativeMathMl(): boolean {
 let katexStylesPromise: Promise<unknown> | null = null;
 function ensureKatexStyles(): void {
   if (!katexStylesPromise) {
-    katexStylesPromise = import('katex/dist/katex.min.css').catch(() => {
+    katexStylesPromise = import('./katexStyles').catch(() => {
       katexStylesPromise = null;
     });
   }
