@@ -15,7 +15,7 @@ import {installLocalPluginAndWait} from './scenario_helpers.mjs';
 const execFileAsync = promisify(execFile);
 const LOCK_POLL_MS = 150;
 const LOCK_TIMEOUT_MS = 300000;
-const DEFAULT_PACK_CONCURRENCY = 3;
+const DEFAULT_PACK_CONCURRENCY = 2;
 
 export function packageVersion(archive) {
   return JSON.parse(execFileSync('tar', ['-xzOf', archive, 'agistack-plugin.json'], {encoding:'utf8'})).version;
