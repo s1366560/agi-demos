@@ -70,11 +70,17 @@ license = "MIT"
     name: '@agistack/web',
     devDependencies: { '@types/node': '^26.6.12' },
   }, null, 2));
+  write(root, 'apps/desktop/package.json', JSON.stringify({
+    name: '@agistack/desktop',
+    devDependencies: { electron: '^35.2.0' },
+  }, null, 2));
   write(root, 'pnpm-workspace.yaml', `packages:
   - "apps/web"
+  - "apps/desktop"
 
 overrides:
   "@types/node": "^26.6.12"
+  "extract-zip>yauzl": "3.4.0"
 `);
   write(root, 'Dockerfile', `FROM node:26-slim AS web-builder
 RUN npm install -g pnpm@12.30.1 --no-audit --no-fund
@@ -256,4 +262,35 @@ test('rejects README.md prerequisites drifting from Rust or Node versions', (t) 
   const text = result.failures.join('\n');
   assert.match(text, /README\.md.*1\.100\.1/);
   assert.match(text, /README\.md.*Node\.js 26/);
+});
+
+test('rejects Electron < 40 on Node 26 without a yauzl 3 override', (t) => {
+  const root = makeFixtureRepo(t);
+  write(root, 'pnpm-workspace.yaml', `packages:
+  - "apps/web"
+  - "apps/desktop"
+
+overrides:
+  "@types/node": "^26.6.12"
+`);
+  const result = checkToolchains(root);
+  assert.equal(result.ok, false);
+  assert.match(result.failures.join('\n'), /extract-zip@2.*yauzl.*3\.4\.0/);
+});
+
+test('accepts Electron 40+ on Node 26 without a yauzl override', (t) => {
+  const root = makeFixtureRepo(t);
+  write(root, 'pnpm-workspace.yaml', `packages:
+  - "apps/web"
+  - "apps/desktop"
+
+overrides:
+  "@types/node": "^26.6.12"
+`);
+  write(root, 'apps/desktop/package.json', JSON.stringify({
+    name: '@agistack/desktop',
+    devDependencies: { electron: '^40.0.0' },
+  }, null, 2));
+  const result = checkToolchains(root);
+  assert.equal(result.ok, true, result.failures.join('\n'));
 });

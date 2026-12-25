@@ -13,3 +13,7 @@ allowBuilds:
 
 overrides:
   "@types/node": "^26.6.12"
+  # Electron's installer extracts its zip with extract-zip@2 -> yauzl@2,
+  # which silently stops extracting on Node.js 26 and leaves dist incomplete.
+  # Remove once Electron no longer depends on extract-zip@2.
+  "extract-zip>yauzl": "3.4.0"
