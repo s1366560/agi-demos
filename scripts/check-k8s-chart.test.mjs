@@ -15,6 +15,9 @@ function cloneChartFixture(t) {
   cpSync(path.join(REPO_ROOT, 'charts'), path.join(tmp, 'charts'), { recursive: true });
   cpSync(path.join(REPO_ROOT, 'deploy'), path.join(tmp, 'deploy'), { recursive: true });
   cpSync(path.join(REPO_ROOT, 'Cargo.toml'), path.join(tmp, 'Cargo.toml'));
+  for (const df of ['Dockerfile', 'Dockerfile.operator', 'Dockerfile.backup']) {
+    cpSync(path.join(REPO_ROOT, df), path.join(tmp, df));
+  }
   return tmp;
 }
 
@@ -368,4 +371,34 @@ test('rejects AgiStackCluster examples downgrading bootstrapAdmin.role below sup
   const result = checkK8sChart(root, { runHelm: false });
   assert.equal(result.ok, false);
   assert.ok(result.failures.some((f) => f.includes('bootstrapAdmin.role')));
+});
+
+test('rejects Dockerfile.operator or Dockerfile.backup omitting a Cargo workspace member', (t) => {
+  const root = cloneChartFixture(t);
+  for (const df of ['Dockerfile.operator', 'Dockerfile.backup']) {
+    const dfPath = path.join(root, df);
+    const stripped = readFileSync(dfPath, 'utf8').replace(/^COPY apps\/plugin-host apps\/plugin-host\r?\n/m, '');
+    writeFileSync(dfPath, stripped);
+  }
+  const cargoPath = path.join(root, 'Cargo.toml');
+  const cargo = readFileSync(cargoPath, 'utf8');
+  writeFileSync(
+    cargoPath,
+    cargo.replace('"apps/operator",', '"apps/operator",\n    "apps/synthetic-member",'),
+  );
+
+  const result = checkK8sChart(root, { runHelm: false });
+  assert.equal(result.ok, false);
+  assert.ok(
+    result.failures.some((f) => f.includes('Dockerfile.operator') && f.includes('apps/plugin-host')),
+    result.failures.join('\n'),
+  );
+  assert.ok(
+    result.failures.some((f) => f.includes('Dockerfile.backup') && f.includes('apps/plugin-host')),
+    result.failures.join('\n'),
+  );
+  assert.ok(
+    result.failures.some((f) => f.includes('Dockerfile:') && f.includes('apps/synthetic-member')),
+    result.failures.join('\n'),
+  );
 });
