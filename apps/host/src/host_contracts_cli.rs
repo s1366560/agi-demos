@@ -65,6 +65,19 @@ pub(crate) struct HostContractsExport {
     pub plugin_host_binary_size: Option<u64>,
 }
 
+const EXPORT_CONTRACTS_HELP: &str = "\
+Usage: agistack-host export-contracts [OPTIONS]
+
+Export the compiled Host capability and service-contract snapshot with binary SHA-256 digests.
+
+Options:
+  --profile <PROFILE>           Target profile: desktop | cloud | headless | acp (default: desktop)
+  --out <PATH>                  Write JSON output to file instead of stdout
+  --expected-version <SEMVER>   Assert compiled host version matches expected SemVer
+  --expected-os-arch <TARGET>   Assert current host os/arch matches expected value
+  --require-plugin-host         Fail if sibling agistack-plugin-host binary is missing
+  -h, --help                    Print help information and exit";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ExportContractsArgs {
     profile: HostProfile,
@@ -72,6 +85,7 @@ struct ExportContractsArgs {
     expected_version: Option<String>,
     expected_os_arch: Option<String>,
     require_plugin_host: bool,
+    show_help: bool,
 }
 
 impl ExportContractsArgs {
@@ -82,6 +96,7 @@ impl ExportContractsArgs {
             expected_version: None,
             expected_os_arch: None,
             require_plugin_host: false,
+            show_help: false,
         };
         let mut idx = 0usize;
         while idx < args.len() {
@@ -107,6 +122,12 @@ impl ExportContractsArgs {
                 Ok(next.clone())
             };
             match flag {
+                "-h" | "--help" => {
+                    if inline_val.is_some() {
+                        return Err("flag '--help' does not take a value".into());
+                    }
+                    parsed.show_help = true;
+                }
                 "--profile" => {
                     let raw = take_value(&mut idx, "--profile")?;
                     parsed.profile = HostProfile::parse(&raw).ok_or_else(|| {
@@ -338,6 +359,10 @@ fn build_export_payload(req: ExportPayloadRequest<'_>) -> Result<HostContractsEx
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let parsed = ExportContractsArgs::parse(args)?;
+    if parsed.show_help {
+        println!("{EXPORT_CONTRACTS_HELP}");
+        return Ok(());
+    }
     let host_exe = std::env::current_exe()
         .map_err(|err| format!("failed to resolve current agistack-host executable: {err}"))?;
     let plugin_host_candidate = plugin_host_executable().ok();
