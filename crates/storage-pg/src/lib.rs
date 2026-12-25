@@ -12,6 +12,7 @@ mod identity_store_keys;
 pub mod journal;
 pub mod memory_store;
 pub mod plugin_documents;
+pub mod plugin_registry;
 pub mod scoped_kv;
 pub mod secret_store;
 pub mod session_document;
@@ -42,6 +43,10 @@ pub use identity_store::{
     PgUserRow, TOKEN_KIND_API_KEY, TOKEN_KIND_DEVICE,
 };
 pub use memory_store::{PgMemoryStore, DEFAULT_MAX_VECTOR_CANDIDATES};
+pub use plugin_registry::{
+    PgPluginRegistryStore, PgPluginSyncBroker, PluginSyncHintEnvelope, PluginSyncHintKind,
+    MIN_PLUGIN_REGISTRY_MIGRATION_VERSION, PLUGIN_SYNC_NOTIFY_CHANNEL,
+};
 pub use scoped_kv::PgScopedStorage;
 pub use secret_store::PgSecretStore;
 pub use session_store::{PgSessionLease, PgSessionSearchHit, PgSessionStore};
@@ -92,6 +97,9 @@ pub const MIGRATION_0002_SQL: &str =
 /// Static SQL for migration `0013` (multi-replica identity keys, encrypted secrets, asset tickets, and UI leases).
 pub const MIGRATION_0013_SQL: &str =
     include_str!("../migrations/0013_cloud_multi_replica_state.sql");
+
+/// Static SQL for migration `0016` (RFC 0001 Phase 1B Cloud multi-replica plugin registry).
+pub const MIGRATION_0016_SQL: &str = include_str!("../migrations/0016_cloud_plugin_registry.sql");
 
 /// Connection handle to the AGI Stack PostgreSQL database.
 #[derive(Clone)]
@@ -211,6 +219,25 @@ impl PgStore {
         Ok(())
     }
 
+    /// Strict schema-version readiness check ensuring at least `min_version` has been
+    /// applied successfully in `_sqlx_migrations` (RFC 0001 Phase 1B).
+    pub async fn verify_min_migration_version(&self, min_version: i64) -> CoreResult<i64> {
+        let applied: Option<i64> =
+            sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success = TRUE")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|e| CoreError::Storage(format!("pg verify min migration version: {e}")))?;
+        match applied {
+            Some(version) if version >= min_version => Ok(version),
+            Some(version) => Err(CoreError::Storage(format!(
+                "pg schema version {version} is below required minimum {min_version}; run `agistack-host migrate`"
+            ))),
+            None => Err(CoreError::Storage(format!(
+                "pg _sqlx_migrations has no successful migrations (required >= {min_version}); run `agistack-host migrate`"
+            ))),
+        }
+    }
+
     /// Fixed-tenant session persistence + lease store scoped to `(tenant_id, project_id)`.
     pub fn sessions(&self, tenant_id: &str, project_id: &str) -> PgSessionStore {
         PgSessionStore::new(self.pool.clone(), tenant_id, project_id)
@@ -308,6 +335,21 @@ impl PgStore {
     /// Cross-replica PostgreSQL `LISTEN`/`NOTIFY` device tunnel broker.
     pub fn tunnel_broker(&self, replica_id: impl Into<String>) -> PgDeviceTunnelBroker {
         PgDeviceTunnelBroker::new(self.pool.clone(), replica_id)
+    }
+
+    /// Authoritative Cloud multi-replica plugin registry scoped to `(project_id, profile_name)`.
+    pub fn plugin_registry(
+        &self,
+        project_id: &str,
+        profile_name: &str,
+        s3_key_prefix: Option<&str>,
+    ) -> CoreResult<PgPluginRegistryStore> {
+        PgPluginRegistryStore::new(self.pool.clone(), project_id, profile_name, s3_key_prefix)
+    }
+
+    /// Cross-replica PostgreSQL `LISTEN`/`NOTIFY` hint-only plugin sync broker.
+    pub fn plugin_sync_broker(&self, replica_id: impl Into<String>) -> PgPluginSyncBroker {
+        PgPluginSyncBroker::new(self.pool.clone(), replica_id)
     }
 }
 

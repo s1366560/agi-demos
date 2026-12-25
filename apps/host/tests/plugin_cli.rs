@@ -239,3 +239,104 @@ fn publish_to_directory_and_verify_signed_index() {
     .status
     .success());
 }
+
+fn invoke_host(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_agistack-host"))
+        .current_dir(root)
+        .env_remove("DATABASE_URL")
+        .env_remove("AGISTACK_IPC_SECRET")
+        .env_remove("SECRET_KEY")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn host_standard_help_and_version_exit_cleanly_with_zero_disk_side_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    for args in [
+        &["--help"][..],
+        &["-h"],
+        &["help"],
+        &["--profile", "cloud", "--help"],
+    ] {
+        let out = invoke_host(root, args);
+        assert!(
+            out.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains("Usage:"));
+        assert!(stdout.contains("--profile"));
+        assert!(stdout.contains("--version"));
+        assert!(stdout.contains("migrate"));
+        assert!(stdout.contains("export-contracts"));
+        assert!(
+            out.stderr.is_empty(),
+            "{args:?} unexpectedly wrote stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let exported = invoke_host(root, &["export-contracts"]);
+    assert!(
+        exported.status.success(),
+        "export-contracts failed: {}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let contracts: serde_json::Value = serde_json::from_slice(&exported.stdout).unwrap();
+    let expected_version = contracts["host_version"].as_str().unwrap();
+    let expected_api = contracts["host_api"].as_str().unwrap();
+    let expected_line = format!("agistack-host {expected_version} (host_api {expected_api})");
+
+    for args in [
+        &["--version"][..],
+        &["-V"],
+        &["--profile", "desktop", "-V"],
+        &["plugin", "--version"],
+        &["plugin", "-V"],
+    ] {
+        let out = invoke_host(root, args);
+        assert!(
+            out.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(stdout.trim(), expected_line, "mismatch for {args:?}");
+        assert!(out.stderr.is_empty());
+    }
+
+    for (args, expected) in [
+        (&["migrate", "--help"][..], "DATABASE_URL"),
+        (&["migrate", "-h"], "agistack-host migrate"),
+        (
+            &["export-contracts", "--help"],
+            "agistack-host export-contracts",
+        ),
+        (&["export-contracts", "-h"], "--expected-version"),
+        (&["plugin", "check", "-h"], "Usage: agistack-host plugin"),
+    ] {
+        let out = invoke_host(root, args);
+        assert!(
+            out.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            stdout.contains(expected),
+            "{args:?} missing '{expected}' in stdout: {stdout}"
+        );
+        assert!(out.stderr.is_empty());
+    }
+
+    assert_eq!(
+        fs::read_dir(root).unwrap().count(),
+        0,
+        "help/version commands must not create data directories or files"
+    );
+}

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,7 @@ import {
   keyIdFromPublicKey,
   loadTrustedPublisherKeys,
   parseGitReleaseSources,
+  readCuratedPluginManifests,
   readOfficialPluginManifests,
   verifyDetachedIndexSignature,
 } from './check-market-drift.mjs';
@@ -197,4 +199,209 @@ test('evaluateMarketDrift returns needsPublish=false on zero drift and detects e
     }),
     /Missing or conflicting signed releases/,
   );
+});
+
+test('readCuratedPluginManifests parses all 4 repo curated sources (7 exported versions) and fails closed on catalog drift or parser mismatch', (t) => {
+  const curated = readCuratedPluginManifests(REPO_ROOT);
+  assert.equal(curated.length, 4);
+  const byId = new Map(curated.map((c) => [c.id, c]));
+  assert.deepEqual(byId.get('agistack-plugin-json-tools')?.exportedVersions, ['2.0.0', '2.0.1']);
+  assert.deepEqual(byId.get('agistack-plugin-text-metrics')?.exportedVersions, ['2.0.0', '2.0.1']);
+  assert.deepEqual(byId.get('agistack-plugin-release-pack')?.exportedVersions, ['2.0.0', '2.0.1']);
+  assert.deepEqual(byId.get('agistack-plugin-nextgen-preview')?.exportedVersions, ['9.0.0-alpha.1']);
+  for (const entry of curated) {
+    assert.deepEqual(entry.versionParityErrors, []);
+  }
+
+  const stage = mkdtempSync(path.join(tmpdir(), 'market-drift-curated-'));
+  t.after(() => rmSync(stage, { recursive: true, force: true }));
+
+  // Missing builtin_catalog.rs fails closed.
+  assert.throws(() => readCuratedPluginManifests(stage), /builtin_catalog\.rs/);
+
+  // Declared function count mismatch (e.g. refactored catalog entry that regex missed) fails closed.
+  mkdirSync(path.join(stage, 'crates/plugins/src'), { recursive: true });
+  mkdirSync(path.join(stage, 'crates/plugins/examples'), { recursive: true });
+  writeFileSync(
+    path.join(stage, 'crates/plugins/src/builtin_catalog.rs'),
+    `pub fn official_curated_plugins() -> Vec<CuratedPluginEntry> {
+  vec![a_plugin(), b_plugin()]
+}
+fn a_plugin() -> CuratedPluginEntry {
+  let manifest_json = json!({ "id": "agistack-plugin-a", "version": "2.0.0" });
+  CuratedPluginEntry {
+    id: "agistack-plugin-a".into(),
+    version: "2.0.0".into(),
+    name: "A".into(),
+    kind: PluginRuntimeKind::WasmJs,
+  }
+}
+`,
+  );
+  assert.throws(() => readCuratedPluginManifests(stage), /declared 2.*parsed 1|mismatch/i);
+
+  // manifest_json version mismatch against CuratedPluginEntry.version fails closed.
+  writeFileSync(
+    path.join(stage, 'crates/plugins/src/builtin_catalog.rs'),
+    `pub fn official_curated_plugins() -> Vec<CuratedPluginEntry> {
+  vec![a_plugin()]
+}
+fn a_plugin() -> CuratedPluginEntry {
+  let manifest_json = json!({ "id": "agistack-plugin-a", "version": "2.0.2" });
+  CuratedPluginEntry {
+    id: "agistack-plugin-a".into(),
+    version: "2.0.0".into(),
+    name: "A".into(),
+    kind: PluginRuntimeKind::WasmJs,
+  }
+}
+`,
+  );
+  assert.throws(() => readCuratedPluginManifests(stage), /manifest_json version '2\.0\.2' mismatches/);
+
+  // Custom clone target in export_curated.rs is picked up automatically.
+  writeFileSync(
+    path.join(stage, 'crates/plugins/src/builtin_catalog.rs'),
+    `pub fn official_curated_plugins() -> Vec<CuratedPluginEntry> {
+  vec![a_plugin()]
+}
+fn a_plugin() -> CuratedPluginEntry {
+  let manifest_json = json!({ "id": "agistack-plugin-a", "version": "2.0.0" });
+  CuratedPluginEntry {
+    id: "agistack-plugin-a".into(),
+    version: "2.0.0".into(),
+    name: "A".into(),
+    kind: PluginRuntimeKind::WasmJs,
+  }
+}
+`,
+  );
+  writeFileSync(
+    path.join(stage, 'crates/plugins/examples/export_curated.rs'),
+    `if entry.version == "2.0.0" {
+  let mut patch = entry.clone();
+  patch.version = "2.0.2".into();
+}`,
+  );
+  const customCloned = readCuratedPluginManifests(stage);
+  assert.deepEqual(customCloned[0].exportedVersions, ['2.0.0', '2.0.2']);
+});
+
+test('evaluateMarketDrift verifies curated 4-source multi-version and prerelease parity and catches source version drift', () => {
+  const signer = makeSigner();
+  const generatedAt = '2026-12-25T01:00:00Z';
+  const assetUpdatedAt = '2026-12-25T00:30:00Z';
+  const assetUrl = (id, ver) =>
+    `https://github.com/s1366560/agi-stack/releases/download/${encodeURIComponent(`${id}@${ver}`)}/${id}-${ver}.agipkg`;
+  const mkVer = (id, ver) => ({
+    version: ver,
+    signer_key_id: signer.keyId,
+    sha256: SHA_A,
+    download_url: assetUrl(id, ver),
+  });
+  const mkGh = (id, ver) => ({
+    tag_name: `${id}@${ver}`,
+    draft: false,
+    published_at: assetUpdatedAt,
+    assets: [{ name: `${id}-${ver}.agipkg`, browser_download_url: assetUrl(id, ver), updated_at: assetUpdatedAt }],
+  });
+
+  const packages = [
+    { id: 'agistack.demo', version: '1.0.0', description: 'Official demo', versions: [mkVer('agistack.demo', '1.0.0')] },
+    {
+      id: 'agistack-plugin-json-tools',
+      version: '2.0.1',
+      description: 'Curated JSON Tools',
+      versions: [mkVer('agistack-plugin-json-tools', '2.0.1'), mkVer('agistack-plugin-json-tools', '2.0.0')],
+    },
+    {
+      id: 'agistack-plugin-nextgen-preview',
+      version: '9.0.0-alpha.1',
+      description: 'Curated preview',
+      versions: [mkVer('agistack-plugin-nextgen-preview', '9.0.0-alpha.1')],
+    },
+  ];
+  const makeEnv = (pkgs = packages, ghRels = null) => {
+    const v1Bytes = Buffer.from(JSON.stringify({ version: 1, title: 'AGI Stack Official Market', generated_at: generatedAt, packages: pkgs }));
+    const v2Bytes = Buffer.from(JSON.stringify({
+      version: 2,
+      schema_version: 2,
+      title: 'AGI Stack Official Market',
+      generated_at: generatedAt,
+      host_releases: [],
+      packages: pkgs,
+    }));
+    return {
+      v1Bytes,
+      v1SigBytes: signer.sign(v1Bytes, generatedAt),
+      v2Bytes,
+      v2SigBytes: signer.sign(v2Bytes, generatedAt),
+      trustedKeys: new Map([[signer.keyId, signer.rawPub]]),
+      policy: {
+        schema_version: 1,
+        host_releases: [],
+        legacy_v1_caps: {},
+        legacy_v1_allowed_versions: {},
+        legacy_v1_upgrade_notes: {},
+        package_overrides: {},
+      },
+      officialReleases: [{ id: 'agistack.demo', version: '1.0.0' }],
+      curatedReleases: [
+        { id: 'agistack-plugin-json-tools', version: '2.0.0', exportedVersions: ['2.0.0', '2.0.1'], versionParityErrors: [] },
+        { id: 'agistack-plugin-nextgen-preview', version: '9.0.0-alpha.1', exportedVersions: ['9.0.0-alpha.1'], versionParityErrors: [] },
+      ],
+      githubReleases: ghRels ?? [
+        mkGh('agistack.demo', '1.0.0'),
+        mkGh('agistack-plugin-json-tools', '2.0.0'),
+        mkGh('agistack-plugin-json-tools', '2.0.1'),
+        mkGh('agistack-plugin-nextgen-preview', '9.0.0-alpha.1'),
+      ],
+    };
+  };
+
+  // Positive: official + multi-version curated + prerelease curated all intact -> zero drift.
+  const ok = evaluateMarketDrift(makeEnv());
+  assert.equal(ok.needsPublish, false);
+  assert.equal(ok.stats.officialPlugins, 1);
+  assert.equal(ok.stats.curatedPlugins, 2);
+  assert.equal(ok.stats.curatedVersions, 3);
+
+  // P3 regression 1: curated source bumped 2.0.0 -> 2.0.2 ahead of GitHub Releases and live indexes -> MUST trigger publish!
+  const bumpedCurated = evaluateMarketDrift({
+    ...makeEnv(),
+    curatedReleases: [
+      { id: 'agistack-plugin-json-tools', version: '2.0.2', exportedVersions: ['2.0.2'], versionParityErrors: [] },
+      { id: 'agistack-plugin-nextgen-preview', version: '9.0.0-alpha.1', exportedVersions: ['9.0.0-alpha.1'], versionParityErrors: [] },
+    ],
+  });
+  assert.equal(bumpedCurated.needsPublish, true);
+  assert.match(bumpedCurated.reason, /agistack-plugin-json-tools@2\.0\.2|curated/i);
+
+  // P3 regression 2: curated prerelease source bumped 9.0.0-alpha.1 -> 9.0.0-alpha.2 -> MUST trigger publish!
+  const bumpedPre = evaluateMarketDrift({
+    ...makeEnv(),
+    curatedReleases: [
+      { id: 'agistack-plugin-json-tools', version: '2.0.0', exportedVersions: ['2.0.0', '2.0.1'], versionParityErrors: [] },
+      { id: 'agistack-plugin-nextgen-preview', version: '9.0.0-alpha.2', exportedVersions: ['9.0.0-alpha.2'], versionParityErrors: [] },
+    ],
+  });
+  assert.equal(bumpedPre.needsPublish, true);
+  assert.match(bumpedPre.reason, /agistack-plugin-nextgen-preview@9\.0\.0-alpha\.2|curated/i);
+
+  // P3 regression 3: live v2 top-level stable version lags behind highest exported curated stable (2.0.0 vs 2.0.1) -> MUST trigger publish!
+  const staleTopPkgs = structuredClone(packages);
+  staleTopPkgs[1].version = '2.0.0';
+  const staleTop = evaluateMarketDrift(makeEnv(staleTopPkgs));
+  assert.equal(staleTop.needsPublish, true);
+  assert.match(staleTop.reason, /agistack-plugin-json-tools.*2\.0\.1/i);
+
+  // P3 regression 4: curated versionParityErrors fails closed.
+  const parityErr = evaluateMarketDrift({
+    ...makeEnv(),
+    curatedReleases: [
+      { id: 'agistack-plugin-json-tools', version: '2.0.0', exportedVersions: ['2.0.0', '2.0.1'], versionParityErrors: ['manifest_json mismatch'] },
+    ],
+  });
+  assert.equal(parityErr.needsPublish, true);
+  assert.match(parityErr.reason, /manifest_json mismatch/);
 });

@@ -90,24 +90,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     logging::init_host_logging();
 
-    let mut arguments = std::env::args().skip(1);
-    match arguments.next().as_deref() {
-        Some("plugin") => {
-            plugin_cli::run(&arguments.collect::<Vec<_>>())
-                .await
-                .map_err(std::io::Error::other)?;
-            return Ok(());
-        }
-        Some("migrate") => {
-            cloud_bootstrap::run_migrate_cli().await?;
-            return Ok(());
-        }
-        Some("export-contracts") => {
-            host_contracts_cli::run(&arguments.collect::<Vec<_>>())
-                .map_err(std::io::Error::other)?;
-            return Ok(());
-        }
-        _ => {}
+    if cli::dispatch_early_cli().await? {
+        return Ok(());
     }
 
     // 1. Parse CLI, strictly load & validate profile YAML, resolve bind address,
