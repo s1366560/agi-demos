@@ -32,13 +32,13 @@ const USAGE = `Usage: node scripts/plugin-governance/cli.mjs <command> [options]
   deps               [--root <dir>] [--plugin <id>] [--changed-files <a,b>] [--json]
   contract-audit     [--root <dir>] [--baseline <file>] [--policy <file>] [--json]
   publisher-gate     [--root <dir>] --v2-index <file> [--policy <file>] [--client-releases <file>] [--trusted-client-keys <file>] [--desktop-release-repo <owner/repo>] [--json]
-  init-release-state [--root <dir>] --v2-index <file> [--v2-sig <file>] [--source-sha <sha>] [--out <file>] [--skip-sig-verify]
-  publish-dispatch   [--root <dir>] --v2-index <file> [--release-state <file>] [--plan <file>] [--policy <file>] [--github-releases <file>] [--out <file>] [--github-output <file>]
+  init-release-state [--root <dir>] --v2-index <file> [--v2-sig <file>] [--record-workspace-digests --source-sha <sha>] [--out <file>] [--skip-sig-verify]
+  publish-dispatch   [--root <dir>] --v2-index <file> [--v2-sig <file>] [--require-v2-sig] [--release-state <file>] [--plan <file>] [--policy <file>] [--github-releases <file>] [--out <file>] [--github-output <file>]
   pr-gate            [--root <dir>] [--base-ref <ref>] [--pr-merge] [--changed-files <a,b>] [--mode strict|warn] [--policy <file>]
   snapshot-baseline  [--root <dir>]
   precheck           [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--enforce-contract-audit] [--client-releases <file>] [--trusted-client-keys <file>] [--format json|markdown] [--strict-no-manual-bump]
   plan               [--root <dir>] [--baseline <file>] [--base-ref <ref>] [--changed-files <a,b>] [--enforce-contract-audit] [--client-releases <file>] [--trusted-client-keys <file>] [--source-sha <sha>] [--format json|markdown]
-  apply-plan         [--root <dir>] --plan <file> [--sync-release-state] [--dry-run] [--write]
+  apply-plan         [--root <dir>] --plan <file> [--dry-run] [--write]
   verify-plan        [--root <dir>] [--plan <file>] [--baseline <file>] [--allow-resume]
   publish-dry-run    [--root <dir>] [--plan <file>] [--baseline <file>] [--client-releases <file>] [--trusted-client-keys <file>]
   (precheck/plan/verify-plan/publish-dry-run/pr-gate auto-load market/release-state.json if present; never touch live credentials or GitHub)`;
@@ -267,7 +267,6 @@ function runApplyPlan(root, opts) {
     repoRoot: root,
     plan: planDoc,
     inventory: inv,
-    syncReleaseState: opts['sync-release-state'] === true,
     dryRun,
   });
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -283,25 +282,16 @@ function runInitReleaseState(root, opts) {
     ? path.resolve(root, opts['v2-sig'])
     : `${v2Path}.sig`;
   const requireSignature = opts['skip-sig-verify'] !== true;
+  const includeWorkspaceDigests = opts['record-workspace-digests'] === true;
   const v2Bytes = readFileSync(v2Path);
   const v2SigBytes = existsSync(sigPath) ? readFileSync(sigPath) : null;
-  let sourceSha = typeof opts['source-sha'] === 'string' ? opts['source-sha'] : null;
-  if (!sourceSha) {
-    try {
-      sourceSha = execFileSync('git', ['rev-parse', 'HEAD'], {
-        cwd: root,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim();
-    } catch {
-      sourceSha = null;
-    }
-  }
+  const sourceSha = typeof opts['source-sha'] === 'string' ? opts['source-sha'] : null;
   const state = buildReleaseStateFromLiveIndex({
     repoRoot: root,
     v2Bytes,
     v2SigBytes,
     sourceSha,
+    includeWorkspaceDigests,
     requireSignature,
   });
   const text = `${JSON.stringify(state, null, 2)}\n`;
@@ -319,13 +309,21 @@ function runPublishDispatch(root, opts) {
   if (typeof opts['v2-index'] !== 'string') {
     throw new Error("Command 'publish-dispatch' requires --v2-index <file>");
   }
-  const liveV2Index = JSON.parse(readFileSync(path.resolve(root, opts['v2-index']), 'utf8'));
+  const v2Path = path.resolve(root, opts['v2-index']);
+  const v2Bytes = readFileSync(v2Path);
+  const requireV2Signature = opts['require-v2-sig'] === true || typeof opts['v2-sig'] === 'string';
+  const sigPath = typeof opts['v2-sig'] === 'string'
+    ? path.resolve(root, opts['v2-sig'])
+    : `${v2Path}.sig`;
+  const v2SigBytes = requireV2Signature && existsSync(sigPath) ? readFileSync(sigPath) : null;
   const githubReleases = typeof opts['github-releases'] === 'string'
     ? JSON.parse(readFileSync(path.resolve(root, opts['github-releases']), 'utf8'))
     : null;
   const result = evaluatePublishDispatch({
     repoRoot: root,
-    liveV2Index,
+    v2Bytes,
+    v2SigBytes,
+    requireV2Signature,
     releaseStatePath: typeof opts['release-state'] === 'string' ? opts['release-state'] : 'market/release-state.json',
     planPath: typeof opts.plan === 'string' ? opts.plan : 'market/release-plan.json',
     policyPath: typeof opts.policy === 'string' ? opts.policy : 'market/host-compatibility.json',

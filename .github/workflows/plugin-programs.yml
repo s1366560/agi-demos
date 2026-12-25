@@ -31,7 +31,7 @@ jobs:
           persist-credentials: false
           fetch-depth: ${{ inputs.changed_only && 2 || 1 }}
       - uses: actions/setup-node@v7
-        if: ${{ inputs.changed_only }}
+        if: ${{ inputs.changed_only || inputs.reuse_published }}
         with:
           node-version-file: .node-version
           package-manager-cache: false
@@ -61,40 +61,30 @@ jobs:
               source=build
             fi
           elif [[ "$REUSE" == true ]]; then
-            # Reuse verified published MCP releases unless an active market/release-plan.json
-            # has an unfulfilled publish target for browser/lsp (missing from GitHub Releases
-            # OR missing from live signed v2/index.json) or a published asset is unavailable.
-            source=published
-            LIVE_V2="$RUNNER_TEMP/programs-live-v2.json"
-            rm -f "$LIVE_V2"
-            has_live_v2=false
-            if curl -fsSL --retry 3 "https://s1366560.github.io/agi-stack/v2/index.json" -o "$LIVE_V2" 2>/dev/null; then
-              has_live_v2=true
+            # Reuse verified published MCP releases strictly via the signed Stage 4B dispatcher
+            # (cryptographically verifying v2/index.json + v2/index.json.sig against
+            # market/trusted-publishers.json and checking GitHub Releases). Any fetch, signature,
+            # or dispatch failure fails closed to source=build.
+            source=build
+            LIVE_V2_DIR="$RUNNER_TEMP/programs-live-v2"
+            GH_RELEASES="$RUNNER_TEMP/programs-gh-releases.json"
+            DISPATCH="$RUNNER_TEMP/programs-dispatch.json"
+            rm -rf "$LIVE_V2_DIR" "$GH_RELEASES" "$DISPATCH"
+            mkdir -p "$LIVE_V2_DIR"
+            if curl -fsSL --retry 3 "https://s1366560.github.io/agi-stack/v2/index.json" -o "$LIVE_V2_DIR/index.json" \
+              && curl -fsSL --retry 3 "https://s1366560.github.io/agi-stack/v2/index.json.sig" -o "$LIVE_V2_DIR/index.json.sig" \
+              && gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | jq 'add // []' > "$GH_RELEASES" \
+              && node scripts/plugin-governance/cli.mjs publish-dispatch \
+                --v2-index "$LIVE_V2_DIR/index.json" \
+                --v2-sig "$LIVE_V2_DIR/index.json.sig" \
+                --require-v2-sig \
+                --policy market/host-compatibility.json \
+                --github-releases "$GH_RELEASES" \
+                --out "$DISPATCH"; then
+              if [[ "$(jq -r '.status' "$DISPATCH")" == "READY" && "$(jq -r '.needs_mcp_build' "$DISPATCH")" == "false" ]]; then
+                source=published
+              fi
             fi
-            for dir in "${programs[@]}"; do
-              id="$(basename "$dir")"
-              planned_ver=""
-              if [[ -f market/release-plan.json ]]; then
-                planned_ver="$(jq -r --arg id "$id" '.items[]? | select(.plugin_id == $id and .action == "publish") | .to_version' market/release-plan.json | head -n 1)"
-              fi
-              if [[ -n "$planned_ver" ]]; then
-                version="$planned_ver"
-                # Match publish-dispatch fulfillment: a planned MCP publish is fulfilled only
-                # when BOTH the GitHub Release asset AND live v2/index.json include it.
-                if [[ "$has_live_v2" != true ]] || ! jq -e --arg id "$id" --arg ver "$version" '.packages[]? | select(.id == $id) | .versions[]? | select(.version == $ver)' "$LIVE_V2" >/dev/null 2>&1; then
-                  source=build
-                  break
-                fi
-              elif [[ -f market/release-state.json ]]; then
-                version="$(jq -r --arg id "$id" '.packages[$id] | (.latest_stable_version // .latest_prerelease_version // "")' market/release-state.json)"
-              else
-                version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$dir/agistack-plugin.toml" | head -n 1)"
-              fi
-              if [[ -z "$version" ]] || ! gh release view "$id@$version" --json assets --jq '.assets[].name' | grep -Fxq "$id-$version.agipkg"; then
-                source=build
-                break
-              fi
-            done
           fi
           echo "source=$source" >> "$GITHUB_OUTPUT"
 

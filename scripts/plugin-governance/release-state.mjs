@@ -1,6 +1,7 @@
 // Trusted published release-state ledger initializer and consistency validator
 // for Stage 4B plugin version governance.
 // Imports strictly from node:* built-ins and sibling plugin-governance modules.
+import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -97,12 +98,43 @@ export function loadReleaseState(filePath) {
   return doc;
 }
 
+function assertCleanHeadMatchesSourceSha(root, sourceSha) {
+  if (typeof sourceSha !== 'string' || !/^[a-f0-9]{7,40}$/i.test(sourceSha)) {
+    throw new Error(
+      'Recording workspace input digests requires an explicit git commit --source-sha matching a clean HEAD',
+    );
+  }
+  if (!existsSync(path.join(root, '.git'))) return;
+  const headSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  if (!headSha.startsWith(sourceSha) && headSha !== sourceSha) {
+    throw new Error(
+      `Refusing to stamp workspace digests under --source-sha ${sourceSha}: current HEAD is ${headSha}`,
+    );
+  }
+  const dirty = execFileSync('git', ['status', '--porcelain'], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  if (dirty.length > 0) {
+    throw new Error(
+      'Refusing to stamp workspace digests from a dirty worktree; commit or use bootstrap mode (input_digest=null)',
+    );
+  }
+}
+
 export function buildReleaseStateFromLiveIndex({
   repoRoot,
-  v2Bytes,
+  v2Bytes = null,
   v2SigBytes = null,
   v2Index = null,
   sourceSha = null,
+  includeWorkspaceDigests = false,
+  verifySourceShaMatchesHead = true,
   requireSignature = true,
   trustedKeysPath = null,
 }) {
@@ -117,23 +149,32 @@ export function buildReleaseStateFromLiveIndex({
     verifyDetachedEd25519Signature(v2Bytes, v2SigBytes, trustedKeyMap);
   }
 
+  if (includeWorkspaceDigests && verifySourceShaMatchesHead) {
+    assertCleanHeadMatchesSourceSha(root, sourceSha);
+  }
+
   const parsedV2 = v2Index ?? JSON.parse(v2Bytes.toString('utf8'));
   if (!parsedV2 || parsedV2.version !== 2 || !Array.isArray(parsedV2.packages)) {
     throw new Error('Expected Contract-Aware v2 market index (version=2)');
   }
+  const liveIndexSha256 = createHash('sha256')
+    .update(v2Bytes ?? Buffer.from(JSON.stringify(parsedV2)))
+    .digest('hex');
 
   const inventory = loadWorkspaceInventory(root);
-  const graph = resolvePluginGraph(root, inventory);
+  const graph = includeWorkspaceDigests ? resolvePluginGraph(root, inventory) : null;
   const trustedKeyIds = new Set(inventory.trustedPublisherKeyIds ?? []);
   const liveBaseline = normalizeBaselineDocument(parsedV2, {
     trustedKeyIds: [...trustedKeyIds],
     sourceLabel: 'live-v2-index',
   });
+  const rawV2ById = new Map(parsedV2.packages.map((pkg) => [pkg.id, pkg]));
 
   const packages = {};
   for (const plugin of [...inventory.allPlugins].sort((a, b) => a.id.localeCompare(b.id))) {
     const livePkg = liveBaseline.packages[plugin.id];
-    if (!livePkg) {
+    const rawPkg = rawV2ById.get(plugin.id);
+    if (!livePkg || !rawPkg) {
       throw new Error(`Cannot initialize release-state: workspace plugin '${plugin.id}' is absent from live v2 index`);
     }
     if (livePkg.corrupted) {
@@ -146,19 +187,26 @@ export function buildReleaseStateFromLiveIndex({
     }
 
     const expectedVersions = plugin.origin === 'curated' ? plugin.exportedVersions : [plugin.version];
-    const publishedSet = new Set(livePkg.exported_versions ?? []);
+    const rawVersionsByVer = new Map((rawPkg.versions ?? []).map((v) => [v.version, v]));
     for (const ver of expectedVersions) {
-      if (!publishedSet.has(ver)) {
+      const rawVer = rawVersionsByVer.get(ver);
+      if (!rawVer) {
         throw new Error(
           `Cannot initialize release-state: workspace ${plugin.origin} version ${plugin.id}@${ver} is not published in live v2 index`,
         );
       }
+      if (!SHA256_RE.test(rawVer.sha256 ?? '') || !trustedKeyIds.has(rawVer.signer_key_id ?? '')) {
+        throw new Error(
+          `Cannot initialize release-state: live v2 asset ${plugin.id}@${ver} has invalid digest or untrusted signer`,
+        );
+      }
     }
 
-    const node = graph.nodes.get(plugin.id);
+    const node = graph?.nodes.get(plugin.id) ?? null;
     const activeVersion = plugin.origin === 'curated'
       ? (livePkg.latest_stable_version ?? livePkg.latest_prerelease_version ?? plugin.version)
       : plugin.version;
+    const activeRaw = rawVersionsByVer.get(activeVersion);
     const exportedSorted = [...new Set(expectedVersions)].sort((a, b) => compareSemver(b, a));
     const latestStable = plugin.origin === 'curated'
       ? (livePkg.latest_stable_version ?? null)
@@ -167,18 +215,29 @@ export function buildReleaseStateFromLiveIndex({
       ? (livePkg.latest_prerelease_version ?? null)
       : (isPrerelease(plugin.version) ? plugin.version : (livePkg.latest_prerelease_version ?? null));
 
+    const versionDigests = {};
+    for (const ver of exportedSorted) {
+      const rv = rawVersionsByVer.get(ver);
+      versionDigests[ver] = rv.sha256;
+    }
+
+    // Bootstrap mode intentionally leaves source_sha / input_digest / content_digest null
+    // so unverified candidate source digests never masquerade as historical release provenance.
+    const verifiedSourceSha = includeWorkspaceDigests ? sourceSha : null;
     const entry = {
       kind: plugin.origin,
       latest_stable_version: latestStable,
       latest_prerelease_version: latestPre,
       exported_versions: exportedSorted,
-      source_sha: sourceSha ?? null,
+      source_sha: verifiedSourceSha,
+      published_at: activeRaw?.published_at ?? null,
       schema_version: livePkg.schema_version ?? plugin.schemaVersion ?? null,
-      input_digest: node.inputDigest,
-      content_digest: node.contentDigest,
+      input_digest: includeWorkspaceDigests ? (node?.inputDigest ?? null) : null,
+      content_digest: includeWorkspaceDigests ? (node?.contentDigest ?? null) : null,
       checksums_sha256: livePkg.checksums_sha256 ?? null,
-      archive_sha256: livePkg.archive_sha256 ?? null,
-      signer_key_id: livePkg.signer_key_id,
+      archive_sha256: activeRaw?.sha256 ?? livePkg.archive_sha256 ?? null,
+      ...(plugin.origin === 'curated' ? { version_digests: versionDigests } : {}),
+      signer_key_id: activeRaw?.signer_key_id ?? livePkg.signer_key_id,
       trusted: true,
       corrupted: false,
       release_tag: `${plugin.id}@${activeVersion}`,
@@ -204,8 +263,10 @@ export function buildReleaseStateFromLiveIndex({
 
   return {
     schema_version: 1,
-    last_release_source_sha: sourceSha ?? null,
+    baseline_mode: includeWorkspaceDigests ? 'verified_source_snapshot' : 'stage4b_bootstrap',
+    last_release_source_sha: includeWorkspaceDigests ? sourceSha : null,
     generated_from_index_at: parsedV2.generated_at ?? null,
+    live_index_sha256: liveIndexSha256,
     trusted_publisher_key_id: inventory.trustedPublisherKeyIds[0] ?? null,
     packages,
   };
@@ -241,6 +302,17 @@ export function validateReleaseStateIntegrity({ releaseState, inventory }) {
     if (pkg.checksums_sha256 && !SHA256_RE.test(pkg.checksums_sha256)) {
       issues.push({ code: 'BLOCK_CORRUPTED_BASELINE', plugin_id: id, message: `Malformed checksums_sha256 for ${id}` });
     }
+    if (pkg.version_digests !== undefined) {
+      if (!pkg.version_digests || typeof pkg.version_digests !== 'object' || Array.isArray(pkg.version_digests)) {
+        issues.push({ code: 'BLOCK_INVALID_RELEASE_STATE', plugin_id: id, message: `Malformed version_digests for ${id}` });
+      } else {
+        for (const [ver, sha] of Object.entries(pkg.version_digests)) {
+          if (!SHA256_RE.test(String(sha ?? ''))) {
+            issues.push({ code: 'BLOCK_CORRUPTED_BASELINE', plugin_id: id, message: `Malformed version_digests.${ver} for ${id}` });
+          }
+        }
+      }
+    }
     const activeVersion = pkg.latest_stable_version ?? pkg.latest_prerelease_version;
     if (!activeVersion) {
       issues.push({ code: 'BLOCK_INVALID_RELEASE_STATE', plugin_id: id, message: `Release state for ${id} has no active version` });
@@ -256,6 +328,8 @@ export function validateReleaseStateAgainstPlan({ releaseState, plan, inventory 
     return issues;
   }
 
+  // release-state.json is strictly the already-published ledger and must NOT pre-record
+  // unpublished plan target versions without verified archive_sha256 receipts.
   const stateSyncedToPlan = Boolean(releaseState.plan_id && releaseState.plan_id === plan.plan_id);
   if (stateSyncedToPlan && releaseState.plan_sha256 !== plan.plan_sha256) {
     issues.push({
@@ -268,13 +342,23 @@ export function validateReleaseStateAgainstPlan({ releaseState, plan, inventory 
   for (const item of plan.items) {
     const pkg = releaseState.packages?.[item.plugin_id] ?? null;
     if (item.action === 'publish') {
+      if (stateSyncedToPlan) {
+        if (!pkg || !SHA256_RE.test(String(pkg.archive_sha256 ?? ''))) {
+          issues.push({
+            code: 'BLOCK_PREMATURE_RELEASE_STATE_MUTATION',
+            plugin_id: item.plugin_id,
+            message: `market/release-state.json claims ${item.plugin_id}@${item.to_version} is synced to plan ${plan.plan_id} without a verified published archive_sha256`,
+          });
+          continue;
+        }
+      }
       const expectedVer = stateSyncedToPlan ? item.to_version : item.from_version;
       if (expectedVer === null) {
         if (pkg && !stateSyncedToPlan) {
           issues.push({
             code: 'BLOCK_RELEASE_STATE_PLAN_MISMATCH',
             plugin_id: item.plugin_id,
-            message: `Initial publish ${item.plugin_id}@${item.to_version} already exists in pre-sync release-state.json`,
+            message: `Initial publish ${item.plugin_id}@${item.to_version} already exists in published release-state.json`,
           });
         }
         continue;
@@ -298,13 +382,6 @@ export function validateReleaseStateAgainstPlan({ releaseState, plan, inventory 
           code: 'BLOCK_RELEASE_STATE_PLAN_MISMATCH',
           plugin_id: item.plugin_id,
           message: `market/release-state.json version '${String(stateVer)}' for ${item.plugin_id} does not match expected '${expectedVer}'`,
-        });
-      }
-      if (stateSyncedToPlan && pkg.content_digest && pkg.content_digest !== item.content_digest) {
-        issues.push({
-          code: 'BLOCK_RELEASE_STATE_PLAN_MISMATCH',
-          plugin_id: item.plugin_id,
-          message: `Synced market/release-state.json content_digest for ${item.plugin_id} does not match release-plan.json`,
         });
       }
     } else if (item.action === 'reuse') {

@@ -150,7 +150,23 @@ export function evaluatePrGovernanceGate({
     });
 
     const issues = [...verify.issues];
-    if (existsSync(absStatePath) && existsSync(absPlanPath) && verify.valid) {
+    if (files.includes(releaseStatePath) && baseStateRaw !== null) {
+      // Release PRs must keep market/release-state.json strictly as the already-published ledger
+      // (real archive_sha256 receipts only; never pre-mutate unpublished plan versions).
+      if (existsSync(absStatePath) && existsSync(absPlanPath)) {
+        try {
+          const currentState = loadReleaseState(absStatePath);
+          const currentPlan = JSON.parse(readFileSync(absPlanPath, 'utf8'));
+          issues.push(...validateReleaseStateAgainstPlan({
+            releaseState: currentState,
+            plan: currentPlan,
+            inventory,
+          }));
+        } catch (err) {
+          issues.push({ code: 'BLOCK_INVALID_RELEASE_STATE', plugin_id: '*', message: err.message });
+        }
+      }
+    } else if (existsSync(absStatePath) && existsSync(absPlanPath) && verify.valid) {
       try {
         const currentState = loadReleaseState(absStatePath);
         const currentPlan = JSON.parse(readFileSync(absPlanPath, 'utf8'));
@@ -240,6 +256,25 @@ export function evaluatePrGovernanceGate({
       };
       if (strict) blockers.push(entry);
       else warnings.push(entry);
+    }
+  }
+
+  // 2d-curated) Block manual version edits to frozen curated plugins in builtin_catalog.rs outside Release PRs
+  if (effectiveState && files.includes('crates/plugins/src/builtin_catalog.rs')) {
+    for (const curated of inventory.curatedPlugins) {
+      const baseCurated = effectiveState.packages?.[curated.id];
+      if (!baseCurated) continue;
+      const baseExports = [...new Set(baseCurated.exported_versions ?? [])].sort();
+      const curExports = [...new Set(curated.exportedVersions ?? [curated.version])].sort();
+      if (JSON.stringify(baseExports) !== JSON.stringify(curExports)) {
+        const entry = {
+          code: strict ? 'BLOCK_MANUAL_VERSION_EDIT' : 'WARN_MANUAL_VERSION_EDIT',
+          plugin_id: curated.id,
+          message: `Ordinary PR modified formal curated version(s) of ${curated.id} (${JSON.stringify(baseExports)} -> ${JSON.stringify(curExports)}). Leave builtin_catalog.rs versions unchanged and declare intent in .changesets/<id>.json for the unified Release PR.`,
+        };
+        if (strict) blockers.push(entry);
+        else warnings.push(entry);
+      }
     }
   }
 

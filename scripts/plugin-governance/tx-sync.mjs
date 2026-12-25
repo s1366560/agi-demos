@@ -117,14 +117,7 @@ function updateCuratedCatalogVersion(content, pluginId, nextVersion, relPath) {
   return out;
 }
 
-function stageTransaction({
-  repoRoot,
-  plan,
-  inventory,
-  planPath,
-  syncReleaseState = false,
-  releaseStatePath = 'market/release-state.json',
-}) {
+function stageTransaction({ repoRoot, plan, inventory, planPath }) {
   const freshInventory = loadWorkspaceInventory(repoRoot);
   const currentGraph = resolvePluginGraph(repoRoot, freshInventory);
   const planItemIds = new Set(plan.items.map((item) => item.plugin_id));
@@ -312,31 +305,6 @@ function stageTransaction({
   };
   writes.set(planPath, `${JSON.stringify(planDoc, null, 2)}\n`);
 
-  if (syncReleaseState) {
-    const absStatePath = path.join(repoRoot, releaseStatePath);
-    const prevState = existsSync(absStatePath) ? JSON.parse(readCurrent(releaseStatePath)) : null;
-    const trustedSigner = prevState?.trusted_publisher_key_id ?? activeInventory.trustedPublisherKeyIds[0] ?? null;
-    const publishedMap = new Map();
-    for (const item of plan.items) {
-      if (item.action === 'publish') {
-        publishedMap.set(item.plugin_id, {
-          version: item.to_version,
-          signer_key_id: trustedSigner,
-          checksums_sha256: item.expected_checksums_sha256 ?? null,
-          variant_digests: null,
-        });
-      }
-    }
-    const nextState = buildUpdatedReleaseState({
-      prevState,
-      plan: planDoc,
-      inventory: activeInventory,
-      graph: currentGraph,
-      publishedMap,
-    });
-    writes.set(releaseStatePath, `${JSON.stringify(nextState, null, 2)}\n`);
-  }
-
   return { writes, deletes };
 }
 
@@ -345,8 +313,6 @@ export function applyReleasePlanTransaction({
   plan,
   inventory,
   planPath = 'market/release-plan.json',
-  syncReleaseState = false,
-  releaseStatePath = 'market/release-state.json',
   dryRun = false,
   fsOps = null,
 }) {
@@ -364,8 +330,6 @@ export function applyReleasePlanTransaction({
     plan,
     inventory,
     planPath,
-    syncReleaseState,
-    releaseStatePath,
   });
   const plannedWrites = [...writes.keys()].sort();
   const plannedDeletes = [...deletes].sort();
@@ -461,6 +425,12 @@ export function buildUpdatedReleaseState({
       const pre = isPrerelease(pub.version);
       const prevExported = Array.isArray(prev?.exported_versions) ? prev.exported_versions : [];
       const exported = [...new Set([...prevExported, pub.version])];
+      const nextVersionDigests = plugin.origin === 'curated'
+        ? {
+          ...(prev?.version_digests && typeof prev.version_digests === 'object' ? prev.version_digests : {}),
+          ...(pub.archive_sha256 ? { [pub.version]: pub.archive_sha256 } : {}),
+        }
+        : null;
       packages[plugin.id] = {
         kind: plugin.origin,
         latest_stable_version: pre ? (prev?.latest_stable_version ?? null) : pub.version,
@@ -470,6 +440,11 @@ export function buildUpdatedReleaseState({
         input_digest: node.inputDigest,
         content_digest: node.contentDigest,
         checksums_sha256: pub.checksums_sha256 ?? null,
+        archive_sha256: pub.archive_sha256 ?? null,
+        published_at: pub.published_at ?? null,
+        ...(nextVersionDigests && Object.keys(nextVersionDigests).length > 0
+          ? { version_digests: nextVersionDigests }
+          : {}),
         variant_digests: pub.variant_digests ?? null,
         signer_key_id: pub.signer_key_id ?? trustedSigner,
         trusted: true,

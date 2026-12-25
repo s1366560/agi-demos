@@ -176,15 +176,23 @@ export function parseGitReleaseSources(sourcesYamlText) {
   return repos;
 }
 
-export function readPublishedReleasesFromState(repoRoot, releaseStatePath) {
+export function readPublishedReleasesFromState(repoRoot, releaseStatePath, releasePlan = null) {
   const state = JSON.parse(readFileSync(releaseStatePath, 'utf8'));
   if (!state || typeof state !== 'object' || state.schema_version !== 1 || !state.packages || typeof state.packages !== 'object') {
     throw new Error(`Invalid market release state at ${releaseStatePath}`);
   }
   const workspaceOfficial = new Set(readOfficialPluginManifests(path.join(repoRoot, 'plugins')).map((p) => p.id));
   const workspaceCurated = new Map(readCuratedPluginManifests(repoRoot).map((c) => [c.id, c]));
-  const officialReleases = [];
-  const curatedReleases = [];
+  const plannedById = new Map();
+  if (releasePlan && typeof releasePlan === 'object' && Array.isArray(releasePlan.items)) {
+    for (const item of releasePlan.items) {
+      if (item?.action === 'publish' && typeof item.plugin_id === 'string' && typeof item.to_version === 'string') {
+        plannedById.set(item.plugin_id, item);
+      }
+    }
+  }
+  const officialById = new Map();
+  const curatedById = new Map();
   for (const id of Object.keys(state.packages).sort()) {
     const pkg = state.packages[id];
     if (!pkg || typeof pkg !== 'object') throw new Error(`Malformed release-state entry for ${id}`);
@@ -192,25 +200,47 @@ export function readPublishedReleasesFromState(repoRoot, releaseStatePath) {
     if (typeof activeVersion !== 'string' || !activeVersion) {
       throw new Error(`Release-state entry for ${id} has no active version`);
     }
+    const planned = plannedById.get(id) ?? null;
     if (pkg.kind === 'official') {
       if (!workspaceOfficial.has(id)) {
         throw new Error(`Published official plugin '${id}' in ${releaseStatePath} is missing from plugins/`);
       }
-      officialReleases.push({ id, version: activeVersion });
+      officialById.set(id, planned ? planned.to_version : activeVersion);
     } else if (pkg.kind === 'curated') {
       const ws = workspaceCurated.get(id);
       if (!ws) throw new Error(`Published curated plugin '${id}' in ${releaseStatePath} is missing from builtin_catalog.rs`);
-      const exported = Array.isArray(pkg.exported_versions) && pkg.exported_versions.length > 0
-        ? [...pkg.exported_versions]
-        : [...ws.exportedVersions];
-      curatedReleases.push({
+      const exportedSet = new Set(
+        Array.isArray(pkg.exported_versions) && pkg.exported_versions.length > 0
+          ? pkg.exported_versions
+          : ws.exportedVersions,
+      );
+      if (planned) exportedSet.add(planned.to_version);
+      const exported = [...exportedSet].sort((a, b) => compareSemver(a, b));
+      const stable = exported.filter((v) => !isPrerelease(v));
+      const nextActive = stable.length > 0
+        ? [...stable].sort((a, b) => compareSemver(b, a))[0]
+        : [...exported].sort((a, b) => compareSemver(b, a))[0];
+      curatedById.set(id, {
         id,
-        version: activeVersion,
+        version: nextActive,
         exportedVersions: exported,
         versionParityErrors: [...(ws.versionParityErrors ?? [])],
       });
     }
   }
+  // Overlay any brand-new planned official plugin not yet recorded in release-state.json.
+  for (const [id, item] of plannedById.entries()) {
+    if (item.origin === 'official' && !officialById.has(id)) {
+      if (!workspaceOfficial.has(id)) {
+        throw new Error(`Planned official plugin '${id}' is missing from plugins/`);
+      }
+      officialById.set(id, item.to_version);
+    }
+  }
+  const officialReleases = [...officialById.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, version]) => ({ id, version }));
+  const curatedReleases = [...curatedById.values()].sort((a, b) => a.id.localeCompare(b.id));
   if (officialReleases.length === 0) throw new Error(`No published official plugins found in ${releaseStatePath}`);
   return { officialReleases, curatedReleases };
 }
@@ -473,15 +503,15 @@ async function runCli() {
     const policy = loadCompatibilityPolicy(path.join(root, 'market/host-compatibility.json'));
     const releaseStatePath = path.join(root, 'market/release-state.json');
     const releasePlanPath = path.join(root, 'market/release-plan.json');
+    const releasePlan = existsSync(releasePlanPath)
+      ? JSON.parse(readFileSync(releasePlanPath, 'utf8'))
+      : null;
     const { officialReleases, curatedReleases } = existsSync(releaseStatePath)
-      ? readPublishedReleasesFromState(root, releaseStatePath)
+      ? readPublishedReleasesFromState(root, releaseStatePath, releasePlan)
       : {
         officialReleases: readOfficialPluginManifests(path.join(root, 'plugins')),
         curatedReleases: readCuratedPluginManifests(root),
       };
-    const releasePlan = existsSync(releasePlanPath)
-      ? JSON.parse(readFileSync(releasePlanPath, 'utf8'))
-      : null;
 
     const [v1Bytes, v1SigBytes, v2Bytes, v2SigBytes] = await Promise.all([
       fetchBytes(`${baseUrl}/index.json`),

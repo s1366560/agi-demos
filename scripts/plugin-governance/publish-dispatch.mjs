@@ -1,6 +1,7 @@
 // Stage 4B plan-driven publication dispatcher for Plugin Market Index and plugin-programs.
-// Determines whether main should execute an unfulfilled Unified Release PR plan
-// (building/signing/publishing strictly action=publish targets) or reuse all
+// Cryptographically verifies live signed v2/index.json (when signature provided/required)
+// and determines whether main should execute an unfulfilled Unified Release PR plan
+// (building/signing/publishing strictly unfulfilled action=publish targets) or reuse all
 // verified published packages without re-packing unpublished dev-PR workspace changes.
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -9,8 +10,10 @@ import { loadWorkspaceInventory } from './inventory.mjs';
 import { verifyReleasePlan } from './plan-validator.mjs';
 import {
   loadReleaseState,
+  loadTrustedKeyBuffers,
   validateReleaseStateAgainstPlan,
   validateReleaseStateIntegrity,
+  verifyDetachedEd25519Signature,
 } from './release-state.mjs';
 import { compareSemver } from './semver.mjs';
 import { computePlanSha256 } from './version-planner.mjs';
@@ -40,44 +43,84 @@ function buildPublishedAssetIndex(githubReleases) {
   return byTag;
 }
 
+function isReleaseInGithubReleases(pluginId, version, publishedAssetsByTag) {
+  if (!publishedAssetsByTag) return null;
+  return Boolean(publishedAssetsByTag.get(`${pluginId}@${version}`)?.has(`${pluginId}-${version}.agipkg`));
+}
+
 function isReleasePublishedInLive(pluginId, version, liveBaseline, publishedAssetsByTag, trustedKeyIds) {
   const livePkg = liveBaseline?.packages?.[pluginId];
   if (!livePkg || livePkg.corrupted === true || livePkg.trusted === false) return false;
   if (!livePkg.signer_key_id || !trustedKeyIds.has(livePkg.signer_key_id)) return false;
   const versions = Array.isArray(livePkg.exported_versions) ? livePkg.exported_versions : [];
   if (!versions.includes(version)) return false;
-  if (publishedAssetsByTag) {
-    const tag = `${pluginId}@${version}`;
-    const pkgFile = `${pluginId}-${version}.agipkg`;
-    if (!publishedAssetsByTag.get(tag)?.has(pkgFile)) return false;
+  if (publishedAssetsByTag && !isReleaseInGithubReleases(pluginId, version, publishedAssetsByTag)) {
+    return false;
   }
   return true;
 }
 
-function buildReuseTargetsFromState(releaseState) {
-  const targets = [];
+function buildReuseTargetsFromState(releaseState, extraTargets = []) {
+  const byTag = new Map();
   for (const id of Object.keys(releaseState.packages).sort()) {
     const pkg = releaseState.packages[id];
     const versions = pkg.kind === 'curated'
       ? [...new Set(pkg.exported_versions ?? [])].sort((a, b) => compareSemver(b, a))
       : [pkg.latest_stable_version ?? pkg.latest_prerelease_version].filter(Boolean);
     for (const version of versions) {
-      targets.push({
+      const tag = `${id}@${version}`;
+      byTag.set(tag, {
         plugin_id: id,
         origin: pkg.kind,
         version,
-        tag: `${id}@${version}`,
+        tag,
         pkg_file: `${id}-${version}.agipkg`,
       });
     }
   }
-  return targets;
+  for (const extra of extraTargets) {
+    byTag.set(extra.tag, extra);
+  }
+  return [...byTag.values()].sort(
+    (a, b) => a.plugin_id.localeCompare(b.plugin_id) || compareSemver(b.version, a.version),
+  );
 }
 
 function verifyReuseTargetsLive(reuseTargets, liveBaseline, publishedAssetsByTag, trustedKeyIds) {
   const blockers = [];
+  const indexRepairTargets = [];
   for (const target of reuseTargets) {
-    if (!isReleasePublishedInLive(target.plugin_id, target.version, liveBaseline, publishedAssetsByTag, trustedKeyIds)) {
+    const livePkg = liveBaseline?.packages?.[target.plugin_id] ?? null;
+    const inLiveVersions = Boolean(livePkg?.exported_versions?.includes(target.version));
+    if (
+      livePkg
+      && (livePkg.corrupted === true
+        || livePkg.trusted === false
+        || !livePkg.signer_key_id
+        || !trustedKeyIds.has(livePkg.signer_key_id))
+    ) {
+      blockers.push({
+        code: 'BLOCK_MISSING_PUBLISHED_RELEASE',
+        plugin_id: target.plugin_id,
+        message: `Published release ${target.tag} (${target.pkg_file}) has untrusted or corrupted entry in live v2 index`,
+      });
+      continue;
+    }
+    if (publishedAssetsByTag) {
+      if (!isReleaseInGithubReleases(target.plugin_id, target.version, publishedAssetsByTag)) {
+        blockers.push({
+          code: 'BLOCK_MISSING_PUBLISHED_RELEASE',
+          plugin_id: target.plugin_id,
+          message: `Published release ${target.tag} (${target.pkg_file}) is missing from GitHub Releases`,
+        });
+        continue;
+      }
+      if (!inLiveVersions) {
+        // Immutable GitHub Release asset still exists; allow index-only regeneration where
+        // `agistack-host plugin index-gen` independently verifies every .agipkg signature.
+        indexRepairTargets.push(target.tag);
+      }
+    } else if (!inLiveVersions) {
       blockers.push({
         code: 'BLOCK_MISSING_PUBLISHED_RELEASE',
         plugin_id: target.plugin_id,
@@ -85,12 +128,16 @@ function verifyReuseTargetsLive(reuseTargets, liveBaseline, publishedAssetsByTag
       });
     }
   }
-  return blockers;
+  return { blockers, indexRepairTargets };
 }
 
 export function evaluatePublishDispatch({
   repoRoot,
-  liveV2Index,
+  liveV2Index = null,
+  v2Bytes = null,
+  v2SigBytes = null,
+  requireV2Signature = false,
+  trustedKeysPath = null,
   releaseStatePath = 'market/release-state.json',
   planPath = 'market/release-plan.json',
   policyPath = 'market/host-compatibility.json',
@@ -101,9 +148,47 @@ export function evaluatePublishDispatch({
   const absPlanPath = path.resolve(root, planPath);
   const absPolicyPath = path.resolve(root, policyPath);
 
+  if (requireV2Signature || v2SigBytes !== null) {
+    try {
+      const keysFile = trustedKeysPath ?? path.join(root, 'market/trusted-publishers.json');
+      const trustedKeyMap = loadTrustedKeyBuffers(keysFile);
+      if (!v2Bytes || !v2SigBytes) {
+        throw new Error('Live v2/index.json and detached v2/index.json.sig are required for signature verification');
+      }
+      verifyDetachedEd25519Signature(v2Bytes, v2SigBytes, trustedKeyMap);
+    } catch (err) {
+      return {
+        status: 'BLOCKED',
+        mode: DISPATCH_MODE.BLOCKED,
+        plan_id: null,
+        plan_sha256: null,
+        needs_mcp_build: false,
+        publish_targets: [],
+        reuse_targets: [],
+        blockers: [{ code: 'BLOCK_INVALID_INDEX_SIGNATURE', plugin_id: '*', message: err.message }],
+      };
+    }
+  }
+
+  let parsedV2;
+  try {
+    parsedV2 = liveV2Index ?? JSON.parse(v2Bytes.toString('utf8'));
+  } catch (err) {
+    return {
+      status: 'BLOCKED',
+      mode: DISPATCH_MODE.BLOCKED,
+      plan_id: null,
+      plan_sha256: null,
+      needs_mcp_build: false,
+      publish_targets: [],
+      reuse_targets: [],
+      blockers: [{ code: 'BLOCK_INVALID_LIVE_INDEX', plugin_id: '*', message: `Malformed live v2 index JSON: ${err.message}` }],
+    };
+  }
+
   const inventory = loadWorkspaceInventory(root);
   const trustedKeyIds = new Set(inventory.trustedPublisherKeyIds ?? []);
-  const liveBaseline = normalizeBaselineDocument(liveV2Index, {
+  const liveBaseline = normalizeBaselineDocument(parsedV2, {
     trustedKeyIds: [...trustedKeyIds],
     sourceLabel: 'live-v2-index',
   });
@@ -144,7 +229,12 @@ export function evaluatePublishDispatch({
 
   if (!existsSync(absPlanPath)) {
     const reuseTargets = buildReuseTargetsFromState(releaseState);
-    const missingReuse = verifyReuseTargetsLive(reuseTargets, liveBaseline, publishedAssetsByTag, trustedKeyIds);
+    const { blockers: missingReuse, indexRepairTargets } = verifyReuseTargetsLive(
+      reuseTargets,
+      liveBaseline,
+      publishedAssetsByTag,
+      trustedKeyIds,
+    );
     if (missingReuse.length > 0) {
       return {
         status: 'BLOCKED',
@@ -154,6 +244,7 @@ export function evaluatePublishDispatch({
         needs_mcp_build: false,
         publish_targets: [],
         reuse_targets: reuseTargets,
+        index_repair_targets: indexRepairTargets,
         blockers: missingReuse,
       };
     }
@@ -165,6 +256,7 @@ export function evaluatePublishDispatch({
       needs_mcp_build: false,
       publish_targets: [],
       reuse_targets: reuseTargets,
+      index_repair_targets: indexRepairTargets,
       blockers: [],
     };
   }
@@ -205,12 +297,28 @@ export function evaluatePublishDispatch({
   const unfulfilledPublishItems = plannedPublishItems.filter(
     (item) => !isReleasePublishedInLive(item.plugin_id, item.to_version, liveBaseline, publishedAssetsByTag, trustedKeyIds),
   );
+  const fulfilledPublishItems = plannedPublishItems.filter(
+    (item) => !unfulfilledPublishItems.some((u) => u.plugin_id === item.plugin_id),
+  );
 
-  // If every planned publish item is already live & trusted (e.g. subsequent ordinary dev PRs
-  // landed on main after the Release PR finished publishing), do NOT re-pack workspace sources.
+  // If every planned publish item is already live & trusted in BOTH GitHub Releases and live v2,
+  // treat the plan as fulfilled and reuse all verified published packages (zero workspace packing).
   if (unfulfilledPublishItems.length === 0) {
-    const reuseTargets = buildReuseTargetsFromState(releaseState);
-    const missingReuse = verifyReuseTargetsLive(reuseTargets, liveBaseline, publishedAssetsByTag, trustedKeyIds);
+    const fulfilledExtras = fulfilledPublishItems.map((item) => ({
+      plugin_id: item.plugin_id,
+      origin: item.origin,
+      version: item.to_version,
+      tag: `${item.plugin_id}@${item.to_version}`,
+      pkg_file: `${item.plugin_id}-${item.to_version}.agipkg`,
+      fulfilled_from_plan: true,
+    }));
+    const reuseTargets = buildReuseTargetsFromState(releaseState, fulfilledExtras);
+    const { blockers: missingReuse, indexRepairTargets } = verifyReuseTargetsLive(
+      reuseTargets,
+      liveBaseline,
+      publishedAssetsByTag,
+      trustedKeyIds,
+    );
     if (missingReuse.length > 0) {
       return {
         status: 'BLOCKED',
@@ -220,6 +328,7 @@ export function evaluatePublishDispatch({
         needs_mcp_build: false,
         publish_targets: [],
         reuse_targets: reuseTargets,
+        index_repair_targets: indexRepairTargets,
         blockers: missingReuse,
       };
     }
@@ -231,11 +340,12 @@ export function evaluatePublishDispatch({
       needs_mcp_build: false,
       publish_targets: [],
       reuse_targets: reuseTargets,
+      index_repair_targets: indexRepairTargets,
       blockers: [],
     };
   }
 
-  // Active unfulfilled Release Plan: fail-closed full post-transaction verification + state consistency.
+  // Active unfulfilled Release Plan: fail-closed post-transaction verification + state consistency.
   const verify = verifyReleasePlan({
     repoRoot: root,
     planPath,
@@ -260,6 +370,7 @@ export function evaluatePublishDispatch({
 
   const publishTargets = unfulfilledPublishItems.map((item) => {
     const plugin = inventory.byId.get(item.plugin_id);
+    const inGh = isReleaseInGithubReleases(item.plugin_id, item.to_version, publishedAssetsByTag);
     return {
       plugin_id: item.plugin_id,
       origin: item.origin,
@@ -271,44 +382,66 @@ export function evaluatePublishDispatch({
       prerelease: item.prerelease === true,
       is_mcp: MCP_PLUGIN_IDS.has(item.plugin_id),
       already_in_live_v2: false,
+      ...(inGh !== null ? { already_in_github_releases: inGh } : {}),
     };
   });
 
-  const fulfilledPublishItems = plannedPublishItems.filter(
-    (item) => !unfulfilledPublishItems.some((u) => u.plugin_id === item.plugin_id),
-  );
-
-  const reuseTargets = [];
+  const reuseByTag = new Map();
   for (const item of fulfilledPublishItems) {
-    reuseTargets.push({
+    const tag = `${item.plugin_id}@${item.to_version}`;
+    reuseByTag.set(tag, {
       plugin_id: item.plugin_id,
       origin: item.origin,
       version: item.to_version,
-      tag: `${item.plugin_id}@${item.to_version}`,
+      tag,
       pkg_file: `${item.plugin_id}-${item.to_version}.agipkg`,
       fulfilled_from_plan: true,
     });
   }
   for (const item of plan.items.sort((a, b) => a.plugin_id.localeCompare(b.plugin_id))) {
+    const statePkg = releaseState.packages[item.plugin_id];
+    if (item.action === 'publish' && item.origin === 'curated' && Array.isArray(statePkg?.exported_versions)) {
+      // Preserve frozen historical curated exports alongside the new curated version.
+      for (const ver of statePkg.exported_versions) {
+        if (ver === item.to_version) continue;
+        const tag = `${item.plugin_id}@${ver}`;
+        reuseByTag.set(tag, {
+          plugin_id: item.plugin_id,
+          origin: 'curated',
+          version: ver,
+          tag,
+          pkg_file: `${item.plugin_id}-${ver}.agipkg`,
+          curated_frozen_history: true,
+        });
+      }
+      continue;
+    }
     if (item.action === 'reuse' || (item.action === 'deferred_waiting_for_client' && item.from_version !== null)) {
-      const statePkg = releaseState.packages[item.plugin_id];
       const versions = item.origin === 'curated' && Array.isArray(statePkg?.exported_versions)
         ? [...new Set(statePkg.exported_versions)].sort((a, b) => compareSemver(b, a))
         : [item.action === 'deferred_waiting_for_client' ? item.from_version : item.to_version];
       for (const ver of versions) {
-        reuseTargets.push({
+        const tag = `${item.plugin_id}@${ver}`;
+        reuseByTag.set(tag, {
           plugin_id: item.plugin_id,
           origin: item.origin,
           version: ver,
-          tag: `${item.plugin_id}@${ver}`,
+          tag,
           pkg_file: `${item.plugin_id}-${ver}.agipkg`,
         });
       }
     }
   }
-  reuseTargets.sort((a, b) => a.plugin_id.localeCompare(b.plugin_id) || compareSemver(b.version, a.version));
+  const reuseTargets = [...reuseByTag.values()].sort(
+    (a, b) => a.plugin_id.localeCompare(b.plugin_id) || compareSemver(b.version, a.version),
+  );
 
-  const missingReuse = verifyReuseTargetsLive(reuseTargets, liveBaseline, publishedAssetsByTag, trustedKeyIds);
+  const { blockers: missingReuse, indexRepairTargets } = verifyReuseTargetsLive(
+    reuseTargets,
+    liveBaseline,
+    publishedAssetsByTag,
+    trustedKeyIds,
+  );
   if (missingReuse.length > 0) {
     return {
       status: 'BLOCKED',
@@ -318,6 +451,7 @@ export function evaluatePublishDispatch({
       needs_mcp_build: false,
       publish_targets: [],
       reuse_targets: reuseTargets,
+      index_repair_targets: indexRepairTargets,
       blockers: missingReuse,
     };
   }
@@ -330,6 +464,7 @@ export function evaluatePublishDispatch({
     needs_mcp_build: publishTargets.some((t) => t.is_mcp),
     publish_targets: publishTargets,
     reuse_targets: reuseTargets,
+    index_repair_targets: indexRepairTargets,
     blockers: [],
   };
 }

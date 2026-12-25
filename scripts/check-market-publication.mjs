@@ -44,14 +44,14 @@ export function officialPlugins(plugins) {
   });
 }
 
-export function publishedOfficialPlugins(plugins, releaseStatePath = null) {
+export function publishedOfficialPlugins(plugins, releaseStatePath = null, releasePlanPath = null) {
   if (releaseStatePath && existsSync(releaseStatePath)) {
     const state = JSON.parse(readFileSync(releaseStatePath, 'utf8'));
     if (!isPlainObject(state) || state.schema_version !== 1 || !isPlainObject(state.packages)) {
       throw new Error(`Invalid release state at ${releaseStatePath}: expected schema_version 1`);
     }
     const workspaceById = new Map(officialPlugins(plugins).map(item => [item.id, item]));
-    const published = [];
+    const byId = new Map();
     for (const id of Object.keys(state.packages).sort()) {
       const entry = state.packages[id];
       if (!isPlainObject(entry) || entry.kind !== 'official') continue;
@@ -62,8 +62,27 @@ export function publishedOfficialPlugins(plugins, releaseStatePath = null) {
       if (typeof version !== 'string' || !version) {
         throw new Error(`Published plugin '${id}' in ${releaseStatePath} has no active version`);
       }
-      published.push({ id, version });
+      byId.set(id, version);
     }
+    if (releasePlanPath && existsSync(releasePlanPath)) {
+      const plan = JSON.parse(readFileSync(releasePlanPath, 'utf8'));
+      if (!isPlainObject(plan) || plan.schema_version !== 1 || !Array.isArray(plan.items)) {
+        throw new Error(`Invalid release plan at ${releasePlanPath}: expected schema_version 1`);
+      }
+      for (const item of plan.items) {
+        if (item?.action !== 'publish' || item?.origin !== 'official') continue;
+        if (!workspaceById.has(item.plugin_id)) {
+          throw new Error(`Planned plugin '${item.plugin_id}' in ${releasePlanPath} is missing from ${plugins}`);
+        }
+        if (typeof item.to_version !== 'string' || !item.to_version) {
+          throw new Error(`Planned plugin '${item.plugin_id}' in ${releasePlanPath} has invalid to_version`);
+        }
+        byId.set(item.plugin_id, item.to_version);
+      }
+    }
+    const published = [...byId.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, version]) => ({ id, version }));
     if (!published.length) throw new Error(`No published official plugins found in ${releaseStatePath}`);
     return published;
   }
@@ -547,6 +566,7 @@ export function verifyDualIndexPublication({
   keys,
   plugins,
   releaseState = null,
+  releasePlan = null,
   requireSignatures = true,
   requireWorkspaceReleases = true,
 }) {
@@ -584,7 +604,7 @@ export function verifyDualIndexPublication({
     }
   }
   const policy = loadCompatibilityPolicy(policyPath);
-  const releases = requireWorkspaceReleases ? publishedOfficialPlugins(plugins, releaseState) : null;
+  const releases = requireWorkspaceReleases ? publishedOfficialPlugins(plugins, releaseState, releasePlan) : null;
   checkDualIndexPublication({ v1, v2, policy, releases });
 }
 
@@ -600,7 +620,7 @@ export function verifyPublication(options) {
   execFileSync(options.host, ['plugin', 'index-verify', options.index, '--trusted-keys', options.keys], { stdio: 'pipe' });
   checkVersions(
     JSON.parse(readFileSync(options.index, 'utf8')),
-    publishedOfficialPlugins(options.plugins, options.releaseState ?? null),
+    publishedOfficialPlugins(options.plugins, options.releaseState ?? null, options.releasePlan ?? null),
   );
 }
 
@@ -626,6 +646,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         keys: 'market/trusted-publishers.json',
         plugins: 'plugins',
         releaseState: existsSync('market/release-state.json') ? 'market/release-state.json' : null,
+        releasePlan: existsSync('market/release-plan.json') ? 'market/release-plan.json' : null,
       });
       break;
     case 'verify-preview':

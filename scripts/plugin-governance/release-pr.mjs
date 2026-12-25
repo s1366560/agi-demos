@@ -107,7 +107,6 @@ export function orchestrateReleasePr({
   prClient,
   dryRun = false,
   forceVerifyUnchanged = false,
-  syncReleaseState = false,
 }) {
   const root = path.resolve(repoRoot);
   const gitAvailable = isGitRepo(root);
@@ -195,7 +194,6 @@ export function orchestrateReleasePr({
       repoRoot: root,
       plan,
       inventory,
-      syncReleaseState,
       dryRun: true,
     });
     return {
@@ -227,7 +225,6 @@ export function orchestrateReleasePr({
       repoRoot: root,
       plan,
       inventory,
-      syncReleaseState,
       dryRun: false,
     });
 
