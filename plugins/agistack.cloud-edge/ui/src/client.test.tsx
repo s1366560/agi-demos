@@ -245,7 +245,7 @@ for (const outcome of ['success', 'failure']) {
   );
 }
 
-it('routes the linked desktop through Cloud only when the explicit device option is chosen', async () => {
+it('routes the linked desktop through Cloud only after explicit inline confirmation', async () => {
   const { sdk, fetch } = fixture((url, init) => {
     if (url === '/cloud/status') return bound;
     if (url === '/devices') return { devices: [{ ...desktop, device_id: 'me' }] };
@@ -257,6 +257,9 @@ it('routes the linked desktop through Cloud only when the explicit device option
   await waitFor(() => expect(select).toHaveDisplayValue('本地'));
   expect(screen.getByRole('option', { name: /本机（经云端）/ })).toHaveValue('device:me');
   fireEvent.change(select, { target: { value: 'device:me' } });
+  expect(screen.getByTestId('edge-target-confirm')).toHaveTextContent('本机（经云端）');
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
+  fireEvent.click(screen.getByTestId('edge-target-confirm-btn'));
   await waitFor(() => expect(select).toHaveValue('device:me'));
   const body = fetch.mock.calls.find(([, init]) => init?.method === 'PUT')?.[1]?.body;
   expect(JSON.parse(String(body))).toEqual({ mode: 'device', device_id: 'me' });
@@ -277,4 +280,106 @@ it('displays the desktop dispatch policy and hides the loopback route when disab
   render(<ExecutionTargetSelector sdk={sdk} />);
   expect(await screen.findByRole('option', { name: /Laptop/ })).toHaveValue('device:edge');
   expect(screen.queryByRole('option', { name: /This device via Cloud/ })).toBeNull();
+});
+
+it('shows clear Local or Cloud host context before a session is created', async () => {
+  const { sdk: desktopSdk } = fixture(url => url === '/devices' ? { devices: [] } : bound);
+  const { rerender } = render(<ExecutionTargetSelector sdk={desktopSdk} sessionId={null} />);
+  await waitFor(() => expect(screen.getByRole('combobox')).toHaveDisplayValue('Local · Start session'));
+  expect(screen.getByRole('combobox').closest('label')).toHaveAttribute('data-location', 'undetermined');
+
+  const { sdk: cloudSdk } = fixture(url => url === '/devices' ? { devices: [] } : cloud, ['*'], 'zh-CN');
+  rerender(<ExecutionTargetSelector sdk={cloudSdk} sessionId={null} />);
+  await waitFor(() => expect(screen.getByRole('combobox')).toHaveDisplayValue('云端 · 先创建会话'));
+  expect(screen.getByRole('combobox').closest('label')).toHaveAttribute('data-location', 'undetermined');
+});
+
+it('requires inline confirmation before switching from Local workspace to Cloud and preserves cancel', async () => {
+  let savedTarget: { mode: string } = { mode: 'local' };
+  const { sdk, fetch } = fixture((url, init) => {
+    if (url === '/cloud/status') return bound;
+    if (url === '/devices') return { devices: [] };
+    if (init?.method === 'PUT') savedTarget = JSON.parse(String(init.body));
+    return { session_id: 'chat', target: savedTarget };
+  });
+  render(<ExecutionTargetSelector sdk={sdk} />);
+  const select = screen.getByRole('combobox');
+  await waitFor(() => expect(select).toHaveValue('local'));
+
+  fireEvent.change(select, { target: { value: 'cloud' } });
+  const prompt = screen.getByTestId('edge-target-confirm');
+  expect(prompt).toHaveTextContent('Local workspace files are not synced');
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
+
+  fireEvent.click(screen.getByTestId('edge-target-cancel-btn'));
+  expect(screen.queryByTestId('edge-target-confirm')).toBeNull();
+  expect(select).toHaveValue('local');
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
+
+  fireEvent.change(select, { target: { value: 'cloud' } });
+  fireEvent.click(screen.getByTestId('edge-target-confirm-btn'));
+  await waitFor(() => expect(select).toHaveValue('cloud'));
+  expect(screen.queryByTestId('edge-target-mismatch')).toBeNull();
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1);
+});
+
+it('shows inline mismatch notice for a saved Cloud target on Desktop without auto-switching', async () => {
+  let savedTarget: { mode: string } = { mode: 'cloud' };
+  const { sdk, fetch } = fixture((url, init) => {
+    if (url === '/cloud/status') return bound;
+    if (url === '/devices') return { devices: [] };
+    if (init?.method === 'PUT') savedTarget = JSON.parse(String(init.body));
+    return { session_id: 'chat', target: savedTarget };
+  });
+  render(<ExecutionTargetSelector sdk={sdk} />);
+  const select = screen.getByRole('combobox');
+  await waitFor(() => expect(select).toHaveValue('cloud'));
+  const notice = screen.getByTestId('edge-target-mismatch');
+  expect(notice).toHaveTextContent('Running in Cloud (not local workspace)');
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
+
+  fireEvent.click(screen.getByTestId('edge-target-ack-btn'));
+  expect(screen.queryByTestId('edge-target-mismatch')).toBeNull();
+  expect(select).toHaveValue('cloud');
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
+});
+
+it('allows explicit return to Local from mismatch notice and hides write actions for viewers', async () => {
+  let savedTarget: { mode: string } = { mode: 'cloud' };
+  const { sdk: viewerSdk, fetch: viewerFetch } = fixture(url => {
+    if (url === '/cloud/status') return bound;
+    if (url === '/devices') return { devices: [] };
+    return { session_id: 'chat', target: savedTarget };
+  }, ['agistack.cloud-edge:read'], 'zh-CN');
+  const { unmount } = render(<ExecutionTargetSelector sdk={viewerSdk} />);
+  const viewerNotice = await screen.findByTestId('edge-target-mismatch');
+  expect(viewerNotice).toHaveTextContent('当前在云端执行（非本地工作区）');
+  expect(screen.queryByTestId('edge-target-return-btn')).toBeNull();
+  expect(viewerFetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0);
+  unmount();
+
+  const { sdk, fetch } = fixture((url, init) => {
+    if (url === '/cloud/status') return bound;
+    if (url === '/devices') return { devices: [] };
+    if (init?.method === 'PUT') savedTarget = JSON.parse(String(init.body));
+    return { session_id: 'chat', target: savedTarget };
+  }, ['*'], 'zh-CN');
+  render(<ExecutionTargetSelector sdk={sdk} />);
+  await screen.findByTestId('edge-target-mismatch');
+  fireEvent.click(screen.getByTestId('edge-target-return-btn'));
+  await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue('local'));
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1);
+});
+
+it('shows an inline alert when a selected remote device becomes unavailable', async () => {
+  const { sdk } = fixture(url => {
+    if (url === '/cloud/status') return bound;
+    if (url === '/devices') return { devices: [] };
+    return { session_id: 'chat', target: { mode: 'device', device_id: 'edge' } };
+  });
+  render(<ExecutionTargetSelector sdk={sdk} />);
+  const alert = await screen.findByTestId('edge-target-undetermined');
+  expect(alert).toHaveRole('alert');
+  expect(alert).toHaveTextContent('Selected device unavailable');
+  expect(screen.getByRole('combobox').closest('label')).toHaveAttribute('data-location', 'undetermined');
 });

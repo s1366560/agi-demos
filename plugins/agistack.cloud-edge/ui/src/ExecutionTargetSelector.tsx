@@ -27,9 +27,16 @@ function encode(target: ExecutionTarget): string {
   throw Error('Invalid execution target');
 }
 
+function isCrossEnvironment(target: string, cloudHost: boolean): boolean {
+  if (!target || target === 'local') return false;
+  if (cloudHost) return target.startsWith('device:');
+  return target === 'cloud' || target.startsWith('device:');
+}
+
 /**
  * Composer toolbar slot (`composer.toolbar`): chooses Local, Cloud, or a reachable
- * user device for the active session, preserving confirmed server state across polls.
+ * user device for the active session, preserving confirmed server state across polls
+ * and requiring explicit inline user confirmation for cross-environment execution.
  */
 export function ExecutionTargetSelector({ sdk, sessionId }: Props) {
   const scope = usePluginScope(sdk);
@@ -40,6 +47,7 @@ export function ExecutionTargetSelector({ sdk, sessionId }: Props) {
       sdk={sdk}
       id={id}
       scopeLocale={scope.locale}
+      hasLocalWorkspace={scope.folderCount > 0}
     />
   );
 }
@@ -48,10 +56,12 @@ function SessionTarget({
   sdk,
   id,
   scopeLocale,
+  hasLocalWorkspace,
 }: {
   sdk: PluginUiSdk;
   id: string | null;
   scopeLocale: string;
+  hasLocalWorkspace: boolean;
 }) {
   const { t, locale } = useI18n();
   const effectiveLocale = scopeLocale || locale;
@@ -67,6 +77,8 @@ function SessionTarget({
   }>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<'read' | 'write'>();
+  const [pendingTarget, setPendingTarget] = useState<string | null>(null);
+  const [acknowledgedTarget, setAcknowledgedTarget] = useState<string | null>(null);
   const path = id ? '/sessions/' + encodeURIComponent(id) + '/target' : null;
 
   const refresh = useCallback(async () => {
@@ -104,9 +116,10 @@ function SessionTarget({
   const online = !cloud && !!state?.status.connected;
   const value = state?.value ?? '';
   const missing = value.startsWith('device:') && !devices.some((d) => 'device:' + d.device_id === value);
-  const locked = !id || !state || !!error || saving || !can(sdk, 'dispatch');
+  const canDispatch = can(sdk, 'dispatch');
+  const locked = !id || !state || !!error || saving || !canDispatch;
 
-  async function change(next: string) {
+  async function commitChange(next: string) {
     if (locked || !path || next === value || (next === 'cloud' && !online)) return;
     if (next !== 'cloud' && next !== 'local' && !devices.some((d) => 'device:' + d.device_id === next)) {
       return;
@@ -117,6 +130,7 @@ function SessionTarget({
         : { mode: 'device', device_id: next.slice(7) };
     const request = ++generation.current;
     setSaving(true);
+    setPendingTarget(null);
     try {
       const saved = await sdk.routes.fetch<Selection>(path, { ...post(target), method: 'PUT' });
       if (saved?.session_id !== id || encode(saved.target) !== next) {
@@ -124,6 +138,7 @@ function SessionTarget({
       }
       if (generation.current === request) {
         setState((previous) => previous && { ...previous, value: next });
+        setAcknowledgedTarget(isCrossEnvironment(next, cloud) ? next : null);
       }
     } catch {
       if (generation.current === request) setError('write');
@@ -132,25 +147,86 @@ function SessionTarget({
     }
   }
 
+  function handleSelectChange(next: string) {
+    if (locked || !path || next === value || (next === 'cloud' && !online)) return;
+    if (next !== 'cloud' && next !== 'local' && !devices.some((d) => 'device:' + d.device_id === next)) {
+      return;
+    }
+    if (isCrossEnvironment(next, cloud)) {
+      setPendingTarget(next);
+      return;
+    }
+    setPendingTarget(null);
+    void commitChange(next);
+  }
+
+  function describeTarget(raw: string): string {
+    if (raw === 'cloud') return tr('cloudEdge.cloud');
+    if (raw === 'local') return cloud ? tr('cloudEdge.cloud') : tr('cloudEdge.local');
+    if (raw.startsWith('device:')) {
+      const devId = raw.slice(7);
+      const dev = devices.find((d) => d.device_id === devId);
+      if (dev) return deviceLabel(dev, state?.status, zh);
+    }
+    return raw;
+  }
+
   const label = tr('cloudEdge.targetAria');
   const Icon = value.startsWith('device:') ? Monitor : value === 'cloud' || cloud ? Cloud : Laptop;
+  const effectiveLocation = !state || !value || missing
+    ? 'undetermined'
+    : value.startsWith('device:')
+      ? 'device'
+      : value === 'cloud' || cloud
+        ? 'cloud'
+        : 'local';
+
+  const placeholderText = !state
+    ? tr('cloudEdge.locationPending')
+    : !id
+      ? cloud
+        ? tr('cloudEdge.startSessionCloud')
+        : tr('cloudEdge.startSessionLocal')
+      : tr('cloudEdge.locationPending');
+
+  const showMismatchNotice =
+    !error &&
+    !pendingTarget &&
+    !missing &&
+    !!state &&
+    isCrossEnvironment(value, cloud) &&
+    acknowledgedTarget !== value;
+
+  const confirmMessage = pendingTarget === 'cloud'
+    ? hasLocalWorkspace
+      ? tr('cloudEdge.confirmSwitchCloudWorkspace')
+      : tr('cloudEdge.confirmSwitchCloud')
+    : pendingTarget
+      ? tr('cloudEdge.confirmSwitchDevice', { target: describeTarget(pendingTarget) })
+      : '';
+
+  const mismatchMessage = value === 'cloud'
+    ? hasLocalWorkspace
+      ? tr('cloudEdge.mismatchCloudWorkspace')
+      : tr('cloudEdge.mismatchCloud')
+    : tr('cloudEdge.mismatchDevice');
 
   return (
     <>
-      <label className="edge-target" title={tr('cloudEdge.targetTitle')}>
+      <label
+        className="edge-target"
+        title={tr('cloudEdge.targetTitle')}
+        data-location={effectiveLocation}
+      >
         <Icon size={14} />
         <select
           data-testid="edge-target"
           aria-label={label}
           disabled={locked}
           value={value}
-          onChange={(e) => void change(e.target.value)}
+          onChange={(e) => handleSelectChange(e.target.value)}
         >
-          {!value && (
-            <option value="">
-              {!id ? tr('cloudEdge.startSession') : tr('cloudEdge.targetPlaceholder')}
-            </option>
-          )}
+          {!value && <option value="">{placeholderText}</option>}
           <option value="local">{cloud ? tr('cloudEdge.cloud') : tr('cloudEdge.local')}</option>
           {(!cloud || value === 'cloud') && (
             <option value="cloud" disabled={!online}>
@@ -175,6 +251,62 @@ function SessionTarget({
         </select>
         <ChevronDown size={12} />
       </label>
+      {pendingTarget && !error && (
+        <span role="status" data-testid="edge-target-confirm" className="pill warn edge-target-notice">
+          <span>{confirmMessage}</span>
+          <span className="edge-target-actions">
+            <button
+              type="button"
+              className="btn primary sm"
+              data-testid="edge-target-confirm-btn"
+              disabled={saving}
+              onClick={() => void commitChange(pendingTarget)}
+            >
+              {tr('cloudEdge.confirm')}
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="edge-target-cancel-btn"
+              disabled={saving}
+              onClick={() => setPendingTarget(null)}
+            >
+              {tr('cloudEdge.cancel')}
+            </button>
+          </span>
+        </span>
+      )}
+      {showMismatchNotice && (
+        <span role="status" data-testid="edge-target-mismatch" className="pill warn edge-target-notice">
+          <span>{mismatchMessage}</span>
+          <span className="edge-target-actions">
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="edge-target-ack-btn"
+              onClick={() => setAcknowledgedTarget(value)}
+            >
+              {tr('cloudEdge.acknowledge')}
+            </button>
+            {canDispatch && (
+              <button
+                type="button"
+                className="btn sm"
+                data-testid="edge-target-return-btn"
+                disabled={saving}
+                onClick={() => void commitChange('local')}
+              >
+                {cloud ? tr('cloudEdge.useCloud') : tr('cloudEdge.useLocal')}
+              </button>
+            )}
+          </span>
+        </span>
+      )}
+      {missing && !error && (
+        <span role="alert" data-testid="edge-target-undetermined" className="pill err edge-target-notice">
+          {tr('cloudEdge.deviceUndetermined')}
+        </span>
+      )}
       {error && (
         <span role="alert" className="pill err edge-target-error">
           {error === 'write'

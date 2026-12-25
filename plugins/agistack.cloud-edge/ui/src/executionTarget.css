@@ -44,8 +44,16 @@
   color: var(--text-primary);
 }
 
-.edge-target-error.pill {
+.edge-target-error.pill,
+.edge-target-notice.pill {
   max-width: 100%;
   white-space: normal;
   flex-wrap: wrap;
+  gap: 6px;
+}
+
+.edge-target-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
