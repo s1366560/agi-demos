@@ -19,8 +19,222 @@ import {
   validateReleaseStateAgainstPlan,
   validateReleaseStateIntegrity,
 } from './release-state.mjs';
+import { compareSemver } from './semver.mjs';
 import { parseToml } from './toml.mjs';
-import { buildReleasePlan } from './version-planner.mjs';
+import { buildReleasePlan, computePlanSha256 } from './version-planner.mjs';
+
+const SHA256_RE = /^[a-f0-9]{64}$/;
+const GIT_SHA_RE = /^[a-f0-9]{7,40}$/i;
+
+function validatePostPublicationLedgerRefresh({
+  nextState,
+  baseState,
+  basePlan,
+  planDeleted,
+  inventory,
+  graph,
+}) {
+  const issues = [...validateReleaseStateIntegrity({ releaseState: nextState, inventory })];
+  if (!SHA256_RE.test(String(nextState.live_index_sha256 ?? ''))) {
+    issues.push({
+      code: 'BLOCK_INVALID_LEDGER_REFRESH',
+      plugin_id: '*',
+      message: 'Post-publication ledger refresh requires valid 64-hex live_index_sha256 from signed live v2/index.json',
+    });
+  }
+  if (typeof nextState.generated_from_index_at !== 'string' || Number.isNaN(Date.parse(nextState.generated_from_index_at))) {
+    issues.push({
+      code: 'BLOCK_INVALID_LEDGER_REFRESH',
+      plugin_id: '*',
+      message: 'Post-publication ledger refresh requires valid generated_from_index_at timestamp',
+    });
+  }
+
+  let verifiedPlan = null;
+  if (basePlan) {
+    if (basePlan.schema_version !== 1 || !Array.isArray(basePlan.items) || computePlanSha256(basePlan) !== basePlan.plan_sha256) {
+      issues.push({
+        code: 'PLAN_TAMPERED',
+        plugin_id: '*',
+        message: 'Base market/release-plan.json failed integrity verification during ledger refresh',
+      });
+    } else {
+      verifiedPlan = basePlan;
+    }
+  }
+  const plannedPublishById = new Map(
+    (verifiedPlan?.items ?? [])
+      .filter((item) => item.action === 'publish')
+      .map((item) => [item.plugin_id, item]),
+  );
+
+  // Never drop an already-published package from the ledger.
+  for (const prevId of Object.keys(baseState.packages ?? {})) {
+    if (!nextState.packages?.[prevId]) {
+      issues.push({
+        code: 'BLOCK_INVALID_LEDGER_REFRESH',
+        plugin_id: prevId,
+        message: `Ledger refresh removed previously published plugin '${prevId}'`,
+      });
+    }
+  }
+
+  // Verify every package carries real published archive provenance and authorized transitions only.
+  for (const [id, nextPkg] of Object.entries(nextState.packages ?? {})) {
+    const wsPlugin = inventory.byId.get(id);
+    if (!wsPlugin) {
+      issues.push({
+        code: 'BLOCK_INVALID_LEDGER_REFRESH',
+        plugin_id: id,
+        message: `Ledger refresh references unknown workspace plugin '${id}'`,
+      });
+      continue;
+    }
+    if (!SHA256_RE.test(String(nextPkg.archive_sha256 ?? ''))) {
+      issues.push({
+        code: 'BLOCK_PREMATURE_RELEASE_STATE_MUTATION',
+        plugin_id: id,
+        message: `Ledger refresh for ${id} is missing a verified published archive_sha256`,
+      });
+    }
+    if (typeof nextPkg.published_at !== 'string' || Number.isNaN(Date.parse(nextPkg.published_at))) {
+      issues.push({
+        code: 'BLOCK_INVALID_LEDGER_REFRESH',
+        plugin_id: id,
+        message: `Ledger refresh for ${id} is missing a valid published_at timestamp`,
+      });
+    }
+    if (nextPkg.kind === 'curated') {
+      const exportsList = Array.isArray(nextPkg.exported_versions) ? nextPkg.exported_versions : [];
+      for (const ver of exportsList) {
+        if (!SHA256_RE.test(String(nextPkg.version_digests?.[ver] ?? ''))) {
+          issues.push({
+            code: 'BLOCK_INVALID_LEDGER_REFRESH',
+            plugin_id: id,
+            message: `Curated ledger refresh for ${id}@${ver} is missing verified version_digests.${ver}`,
+          });
+        }
+      }
+    }
+
+    const basePkg = baseState.packages?.[id] ?? null;
+    const planItem = plannedPublishById.get(id) ?? null;
+    const nextActive = nextPkg.latest_stable_version ?? nextPkg.latest_prerelease_version;
+    const baseActive = basePkg ? (basePkg.latest_stable_version ?? basePkg.latest_prerelease_version) : null;
+
+    if (planItem) {
+      const matchesTarget = nextPkg.kind === 'curated'
+        ? Array.isArray(nextPkg.exported_versions) && nextPkg.exported_versions.includes(planItem.to_version)
+        : nextActive === planItem.to_version;
+      const matchesBase = basePkg !== null && nextActive === baseActive;
+      if (!matchesTarget && !matchesBase) {
+        issues.push({
+          code: 'BLOCK_RELEASE_STATE_PLAN_MISMATCH',
+          plugin_id: id,
+          message: `Ledger refresh version '${String(nextActive)}' for ${id} does not match planned release '${planItem.to_version}'`,
+        });
+      }
+      if (matchesTarget && nextPkg.kind === 'official' && wsPlugin.version !== planItem.to_version) {
+        issues.push({
+          code: 'BLOCK_RELEASE_STATE_PLAN_MISMATCH',
+          plugin_id: id,
+          message: `Ledger refresh advances ${id} to '${planItem.to_version}' but workspace manifest is '${wsPlugin.version}'`,
+        });
+      }
+      if (planDeleted && !matchesTarget) {
+        issues.push({
+          code: 'BLOCK_RELEASE_STATE_PLAN_MISMATCH',
+          plugin_id: id,
+          message: `Cannot delete market/release-plan.json before ledger refresh records planned ${id}@${planItem.to_version}`,
+        });
+      }
+      // Preserve frozen historical curated exports and digests when advancing a curated package.
+      if (basePkg && nextPkg.kind === 'curated') {
+        for (const oldVer of basePkg.exported_versions ?? []) {
+          if (!(nextPkg.exported_versions ?? []).includes(oldVer)) {
+            issues.push({
+              code: 'BLOCK_INVALID_LEDGER_REFRESH',
+              plugin_id: id,
+              message: `Curated ledger refresh dropped historical version ${id}@${oldVer}`,
+            });
+          }
+          if (basePkg.version_digests?.[oldVer] && nextPkg.version_digests?.[oldVer] !== basePkg.version_digests[oldVer]) {
+            issues.push({
+              code: 'BLOCK_INVALID_LEDGER_REFRESH',
+              plugin_id: id,
+              message: `Curated ledger refresh altered immutable historical digest for ${id}@${oldVer}`,
+            });
+          }
+        }
+      }
+    } else {
+      if (!basePkg) {
+        issues.push({
+          code: 'BLOCK_RELEASE_STATE_MANUAL_EDIT',
+          plugin_id: id,
+          message: `Ledger refresh introduced unplanned plugin '${id}' without a merged market/release-plan.json entry`,
+        });
+        continue;
+      }
+      if (nextActive !== baseActive || (baseActive && nextActive && compareSemver(nextActive, baseActive) !== 0)) {
+        issues.push({
+          code: 'BLOCK_RELEASE_STATE_MANUAL_EDIT',
+          plugin_id: id,
+          message: `Ledger refresh changed unplanned plugin ${id} version (${String(baseActive)} -> ${String(nextActive)})`,
+        });
+      }
+      if (basePkg.archive_sha256 && nextPkg.archive_sha256 !== basePkg.archive_sha256) {
+        issues.push({
+          code: 'BLOCK_INVALID_LEDGER_REFRESH',
+          plugin_id: id,
+          message: `Ledger refresh altered immutable archive_sha256 for unchanged plugin ${id}@${String(baseActive)}`,
+        });
+      }
+      const baseExports = [...new Set(basePkg.exported_versions ?? [])].sort();
+      const nextExports = [...new Set(nextPkg.exported_versions ?? [])].sort();
+      if (JSON.stringify(baseExports) !== JSON.stringify(nextExports)) {
+        issues.push({
+          code: 'BLOCK_RELEASE_STATE_MANUAL_EDIT',
+          plugin_id: id,
+          message: `Ledger refresh altered exported_versions for unplanned plugin ${id}`,
+        });
+      }
+      if (nextPkg.kind === 'curated') {
+        for (const [oldVer, oldSha] of Object.entries(basePkg.version_digests ?? {})) {
+          if (nextPkg.version_digests?.[oldVer] !== oldSha) {
+            issues.push({
+              code: 'BLOCK_INVALID_LEDGER_REFRESH',
+              plugin_id: id,
+              message: `Ledger refresh altered immutable curated digest for ${id}@${oldVer}`,
+            });
+          }
+        }
+      }
+    }
+
+    // If workspace source digests are recorded, they MUST match the exact workspace graph and source_sha.
+    const hasDigests = nextPkg.input_digest !== null || nextPkg.content_digest !== null || nextPkg.source_sha !== null;
+    if (hasDigests || nextState.baseline_mode === 'verified_source_snapshot') {
+      const node = graph.nodes.get(id);
+      if (!GIT_SHA_RE.test(String(nextState.last_release_source_sha ?? '')) || nextPkg.source_sha !== nextState.last_release_source_sha) {
+        issues.push({
+          code: 'BLOCK_INVALID_LEDGER_REFRESH',
+          plugin_id: id,
+          message: `Ledger refresh with workspace digests must record a valid source_sha matching last_release_source_sha`,
+        });
+      }
+      if (!node || nextPkg.input_digest !== node.inputDigest || nextPkg.content_digest !== node.contentDigest) {
+        issues.push({
+          code: 'BLOCK_INVALID_LEDGER_REFRESH',
+          plugin_id: id,
+          message: `Ledger refresh workspace digests for ${id} do not match current source tree`,
+        });
+      }
+    }
+  }
+
+  return issues;
+}
 
 function readGitFileAtRef(repoRoot, ref, relPath) {
   try {
@@ -106,6 +320,7 @@ export function evaluatePrGovernanceGate({
   planPath = 'market/release-plan.json',
   policyPath = 'market/host-compatibility.json',
   baseReleaseState = undefined,
+  baseReleasePlan = undefined,
   baseVersionsOverride = null,
 }) {
   const root = path.resolve(repoRoot);
@@ -129,9 +344,16 @@ export function evaluatePrGovernanceGate({
       const txt = readGitFileAtRef(root, baseRef, releaseStatePath);
       return txt ? JSON.parse(txt) : null;
     })();
+  const basePlanRaw = baseReleasePlan !== undefined
+    ? baseReleasePlan
+    : (() => {
+      const txt = readGitFileAtRef(root, baseRef, planPath);
+      return txt ? JSON.parse(txt) : null;
+    })();
 
-  // 1) Unified Release PR path (PR creates or modifies market/release-plan.json)
-  if (files.includes(planPath)) {
+  // 1) Unified Release PR path (PR creates or modifies market/release-plan.json on disk)
+  const isReleasePlanWrite = files.includes(planPath) && existsSync(absPlanPath);
+  if (isReleasePlanWrite) {
     const liveBaseline = baseStateRaw
       ? normalizeBaselineDocument(baseStateRaw, {
         trustedKeyIds: inventory.trustedPublisherKeyIds,
@@ -192,17 +414,58 @@ export function evaluatePrGovernanceGate({
     };
   }
 
+  // 1b) Post-Publication Ledger Refresh PR path:
+  //     PR touches ONLY market/release-state.json (and optionally deletes the fulfilled market/release-plan.json).
+  //     Verified offline here against the merged plan & workspace, and cryptographically verified
+  //     against live signed v2/index.json in Plugin Market Index PR preview (publish-dispatch).
+  const isLedgerRefreshPr = !isReleasePlanWrite
+    && files.includes(releaseStatePath)
+    && baseStateRaw !== null
+    && existsSync(absStatePath)
+    && files.every((f) => f === releaseStatePath || f === planPath);
+  if (isLedgerRefreshPr) {
+    const issues = [];
+    try {
+      const nextState = loadReleaseState(absStatePath);
+      issues.push(...validatePostPublicationLedgerRefresh({
+        nextState,
+        baseState: baseStateRaw,
+        basePlan: basePlanRaw,
+        planDeleted: files.includes(planPath) && !existsSync(absPlanPath),
+        inventory,
+        graph,
+      }));
+    } catch (err) {
+      issues.push({ code: 'BLOCK_INVALID_RELEASE_STATE', plugin_id: '*', message: err.message });
+    }
+    return {
+      schema_version: 1,
+      pr_kind: 'ledger_refresh_pr',
+      mode,
+      status: issues.length === 0 ? 'LEDGER_REFRESH_PR_OK' : 'BLOCKED',
+      blockers: issues,
+      warnings: [],
+    };
+  }
+
   // 2) Ordinary Dev PR path
   const blockers = [];
   const warnings = [];
 
-  // 2a) Guard market/release-state.json against direct edits outside a Release PR
+  // 2a) Guard market/release-state.json and unreflected market/release-plan.json deletion in ordinary PRs
+  if (files.includes(planPath) && !existsSync(absPlanPath) && basePlanRaw !== null) {
+    blockers.push({
+      code: 'BLOCK_PLAN_DELETE_WITHOUT_LEDGER_REFRESH',
+      plugin_id: '*',
+      message: `Deleting ${planPath} requires a Post-Publication Ledger Refresh PR updating ${releaseStatePath} from signed live v2/index.json`,
+    });
+  }
   if (files.includes(releaseStatePath)) {
     if (baseStateRaw !== null) {
       blockers.push({
         code: 'BLOCK_RELEASE_STATE_MANUAL_EDIT',
         plugin_id: '*',
-        message: `${releaseStatePath} may only be updated by the unified Release PR (must accompany ${planPath})`,
+        message: `${releaseStatePath} may only be updated by a dedicated Post-Publication Ledger Refresh PR (touching only ${releaseStatePath} and optional fulfilled ${planPath} removal)`,
       });
     } else if (existsSync(absStatePath)) {
       // Initial Stage 4B bootstrap PR adding market/release-state.json for the first time

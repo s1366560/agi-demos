@@ -18,7 +18,7 @@ import { evaluateMarketDrift, readPublishedReleasesFromState } from '../check-ma
 import { publishedOfficialPlugins } from '../check-market-publication.mjs';
 import { loadChangesets } from './changesets.mjs';
 import { detectChanges } from './change-detector.mjs';
-import { resolvePluginGraph } from './dependency-graph.mjs';
+import { affectedPluginsForFiles, resolvePluginGraph } from './dependency-graph.mjs';
 import { TRUSTED_KEY_ID, UNTRUSTED_KEY_ID, createSyntheticWorkspace } from './fixtures.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
 import { createMockMarketAdapter } from './mock-market.mjs';
@@ -126,11 +126,19 @@ function withOfficialCuratedCatalogFn(fx) {
   fx.write(rel, `pub fn official_curated_plugins() -> Vec<CuratedPluginEntry> {\n  vec![json_tools()]\n}\n${prev}`);
 }
 
-function planWithState(root, state) {
+function planWithState(root, state, changedFiles = []) {
   const inventory = loadWorkspaceInventory(root);
   const graph = resolvePluginGraph(root, inventory);
   const changesets = loadChangesets(root, { knownPluginIds: new Set(inventory.byId.keys()) });
-  const detections = detectChanges({ inventory, graph, baseline: state, changesets, mode: 'plan' });
+  const changedFilesImpact = affectedPluginsForFiles(graph, changedFiles);
+  const detections = detectChanges({
+    inventory,
+    graph,
+    baseline: state,
+    changesets,
+    changedFilesImpact,
+    mode: 'plan',
+  });
   const plan = buildReleasePlan({
     inventory,
     graph,
@@ -353,7 +361,11 @@ test('Stage 4B S2: plan/state separation, 3 normal resume states (A/B/C), signed
   const partialV2 = makeLiveV2Index(fx, {
     signerKeyId: kp.keyId,
     overrides: {
-      'agistack.lsp': { topVersion: '0.3.7', versions: ['0.3.7', '0.3.6'] },
+      'agistack.lsp': {
+        topVersion: '0.3.7',
+        versions: ['0.3.7', '0.3.6'],
+        sha256ByVer: { '0.3.7': 'c'.repeat(64), '0.3.6': 'a'.repeat(64) },
+      },
       'agistack.bot': { topVersion: '0.4.0', versions: ['0.4.0'] },
     },
   });
@@ -389,8 +401,16 @@ test('Stage 4B S2: plan/state separation, 3 normal resume states (A/B/C), signed
   const doneV2 = makeLiveV2Index(fx, {
     signerKeyId: kp.keyId,
     overrides: {
-      'agistack.lsp': { topVersion: '0.3.7', versions: ['0.3.7', '0.3.6'] },
-      'agistack.bot': { topVersion: '0.4.1', versions: ['0.4.1', '0.4.0'] },
+      'agistack.lsp': {
+        topVersion: '0.3.7',
+        versions: ['0.3.7', '0.3.6'],
+        sha256ByVer: { '0.3.7': 'c'.repeat(64), '0.3.6': 'a'.repeat(64) },
+      },
+      'agistack.bot': {
+        topVersion: '0.4.1',
+        versions: ['0.4.1', '0.4.0'],
+        sha256ByVer: { '0.4.1': 'd'.repeat(64), '0.4.0': 'a'.repeat(64) },
+      },
     },
   });
   const doneBytes = Buffer.from(JSON.stringify(doneV2));
@@ -534,10 +554,10 @@ test('Stage 4B S3: manual bumps blocked (official + curated), curated frozen his
     ['2.0.0', '2.0.1', '2.0.2'],
   );
 
-  // 5) Direct manual edit to market/release-state.json outside Release PR -> BLOCK_RELEASE_STATE_MANUAL_EDIT
+  // 5) Direct manual edit to market/release-state.json mixed into a dev PR -> BLOCK_RELEASE_STATE_MANUAL_EDIT
   const stateEdit = evaluatePrGovernanceGate({
     repoRoot: fx.root,
-    changedFiles: ['market/release-state.json'],
+    changedFiles: ['market/release-state.json', 'plugins/agistack.bot/backend/src/lib.rs'],
     baseReleaseState: initialState,
     baseVersionsOverride: { 'agistack.agent-runtime': '0.3.14', 'agistack.bot': '0.4.0', 'agistack.lsp': '0.3.6' },
   });
@@ -734,7 +754,13 @@ test('Stage 4B S6: CLI signed publish-dispatch, plan, and anti-falsification ini
     '--out', path.join(fx.root, 'market/release-state.json'),
   ], { encoding: 'utf8' });
 
-  const planDoc = JSON.parse(execFileSync('node', [cliPath, 'plan', '--root', fx.root, '--format', 'json'], { encoding: 'utf8' }));
+  // Bootstrap ledger without --base-ref/--changed-files fails closed on formal plan
+  assert.throws(
+    () => execFileSync('node', [cliPath, 'plan', '--root', fx.root, '--format', 'json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
+    (err) => err.status === 1 && String(err.stdout).includes('BLOCK_MISSING_CHANGE_IMPACT_EVIDENCE'),
+  );
+  // With explicit --changed-files= (empty change set), bootstrap ledger plans cleanly as NO_CHANGES
+  const planDoc = JSON.parse(execFileSync('node', [cliPath, 'plan', '--root', fx.root, '--changed-files=', '--format', 'json'], { encoding: 'utf8' }));
   assert.equal(planDoc.status, 'NO_CHANGES');
   assert.equal(planDoc.summary.publish, 0);
 

@@ -86,7 +86,39 @@ function buildReuseTargetsFromState(releaseState, extraTargets = []) {
   );
 }
 
-function verifyReuseTargetsLive(reuseTargets, liveBaseline, publishedAssetsByTag, trustedKeyIds) {
+function buildLiveShaByTag(parsedV2) {
+  const byTag = new Map();
+  for (const pkg of parsedV2?.packages ?? []) {
+    if (!pkg || typeof pkg.id !== 'string') continue;
+    for (const v of pkg.versions ?? []) {
+      if (typeof v?.version === 'string' && typeof v?.sha256 === 'string') {
+        byTag.set(`${pkg.id}@${v.version}`, v.sha256.toLowerCase());
+      }
+    }
+  }
+  return byTag;
+}
+
+function expectedStateArchiveSha(releaseState, pluginId, version) {
+  const statePkg = releaseState?.packages?.[pluginId];
+  if (!statePkg || typeof statePkg !== 'object') return null;
+  if (statePkg.version_digests && typeof statePkg.version_digests[version] === 'string') {
+    return statePkg.version_digests[version].toLowerCase();
+  }
+  const active = statePkg.latest_stable_version ?? statePkg.latest_prerelease_version;
+  if (version === active && typeof statePkg.archive_sha256 === 'string') {
+    return statePkg.archive_sha256.toLowerCase();
+  }
+  return null;
+}
+
+function verifyReuseTargetsLive(
+  reuseTargets,
+  liveBaseline,
+  publishedAssetsByTag,
+  trustedKeyIds,
+  { liveShaByTag = null, releaseState = null } = {},
+) {
   const blockers = [];
   const indexRepairTargets = [];
   for (const target of reuseTargets) {
@@ -119,6 +151,7 @@ function verifyReuseTargetsLive(reuseTargets, liveBaseline, publishedAssetsByTag
         // Immutable GitHub Release asset still exists; allow index-only regeneration where
         // `agistack-host plugin index-gen` independently verifies every .agipkg signature.
         indexRepairTargets.push(target.tag);
+        continue;
       }
     } else if (!inLiveVersions) {
       blockers.push({
@@ -126,6 +159,18 @@ function verifyReuseTargetsLive(reuseTargets, liveBaseline, publishedAssetsByTag
         plugin_id: target.plugin_id,
         message: `Published release ${target.tag} (${target.pkg_file}) is missing, untrusted, or corrupted in live index/GitHub Releases`,
       });
+      continue;
+    }
+    if (liveShaByTag && releaseState) {
+      const liveSha = liveShaByTag.get(target.tag) ?? null;
+      const stateSha = expectedStateArchiveSha(releaseState, target.plugin_id, target.version);
+      if (liveSha && stateSha && liveSha !== stateSha) {
+        blockers.push({
+          code: 'BLOCK_RELEASE_STATE_LIVE_DIGEST_MISMATCH',
+          plugin_id: target.plugin_id,
+          message: `market/release-state.json digest (${stateSha}) for ${target.tag} does not match live signed v2/index.json (${liveSha})`,
+        });
+      }
     }
   }
   return { blockers, indexRepairTargets };
@@ -192,6 +237,7 @@ export function evaluatePublishDispatch({
     trustedKeyIds: [...trustedKeyIds],
     sourceLabel: 'live-v2-index',
   });
+  const liveShaByTag = buildLiveShaByTag(parsedV2);
   const publishedAssetsByTag = buildPublishedAssetIndex(githubReleases);
   const hostCompatibilityPolicy = existsSync(absPolicyPath)
     ? JSON.parse(readFileSync(absPolicyPath, 'utf8'))
@@ -234,6 +280,7 @@ export function evaluatePublishDispatch({
       liveBaseline,
       publishedAssetsByTag,
       trustedKeyIds,
+      { liveShaByTag, releaseState },
     );
     if (missingReuse.length > 0) {
       return {
@@ -318,6 +365,7 @@ export function evaluatePublishDispatch({
       liveBaseline,
       publishedAssetsByTag,
       trustedKeyIds,
+      { liveShaByTag, releaseState },
     );
     if (missingReuse.length > 0) {
       return {
@@ -441,6 +489,7 @@ export function evaluatePublishDispatch({
     liveBaseline,
     publishedAssetsByTag,
     trustedKeyIds,
+    { liveShaByTag, releaseState },
   );
   if (missingReuse.length > 0) {
     return {

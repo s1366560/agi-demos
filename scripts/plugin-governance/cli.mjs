@@ -173,8 +173,10 @@ function runPlanMode(root, opts, mode) {
   const baseVersions = typeof opts['base-ref'] === 'string'
     ? readBaseRefVersions(root, opts['base-ref'], inv.officialPlugins)
     : null;
-  let changedFilesList = opts['changed-files']
-    ? String(opts['changed-files']).split(',').map((s) => s.trim()).filter(Boolean)
+  let changedFilesList = opts['changed-files'] !== undefined
+    ? (opts['changed-files'] === true
+      ? []
+      : String(opts['changed-files']).split(',').map((s) => s.trim()).filter(Boolean))
     : null;
   if (!changedFilesList && typeof opts['base-ref'] === 'string') {
     changedFilesList = readGitChangedFiles(root, opts['base-ref']);

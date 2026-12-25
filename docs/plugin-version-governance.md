@@ -383,12 +383,12 @@ Stage 4B 切换后，`market/release-state.json` 记录当前已签名发布的�
      node scripts/plugin-governance/cli.mjs pr-gate --base-ref origin/main
      ```
 2. **统一 Release PR（唯一正式版本分配，计划与已发布状态严格分离）**：
-   - 基于最新绿色 `main` 运行 `plan` 生成计划，随后 `apply-plan --plan <file> --write` 事务式同步清单、`Cargo.lock`、归档已消费 changeset，并**仅写入 `market/release-plan.json`**；在真实签名发布并部署上线前，**绝不预修改 `market/release-state.json`** 或清空既有真实 `archive_sha256`/历史回执。
+   - 基于最新绿色 `main` 运行 `plan` 生成计划（在 bootstrap 无历史摘要基线上必须显式传入 `--base-ref <ref>`、`--changed-files <list>` 或 Layer-2 payload 校验，缺变更影响证据时 fail-closed 阻断 `BLOCK_MISSING_CHANGE_IMPACT_EVIDENCE`，避免共享依赖修改被静默复用）；随后执行 `apply-plan --plan <file> --write` 事务式同步清单、`Cargo.lock`、归档已消费 changeset，并**仅写入 `market/release-plan.json`**；在真实签名发布并部署上线前，**绝不预修改 `market/release-state.json`** 或清空既有真实 `archive_sha256`/历史回执。
    - `pr-gate --pr-merge` 与 `Plugin Market Index` 预检按 `HEAD^1:market/release-state.json` 及线上受信签名 `v2/index.json` + `.sig` 校验计划完整性、`content_digest`（在拼装生成 MCP 二进制前的干净检出树上）、版本一致性、计划/状态分离约束与 Client-First 门禁。
-3. **主线串行发布、未变复用与发布后状态账本**：
+3. **主线串行发布、未变复用与发布后账本刷新 PR**：
    - 仅 `Plugin Market Index`（`main` 上）拥有官方插件发布归属；`plugin-release.yml` 硬拒绝绕过 `main` 抢发 `agistack.*` 官方插件。
    - `plugin-programs.yml` 与 `plugin-market-index.yml` 共用同一份校验 `v2/index.json` + `v2/index.json.sig` 与 GitHub Releases 的 `publish-dispatch`：`INDEX_ONLY_REUSE_PUBLISHED` / `PLAN_ALREADY_FULFILLED_INDEX_ONLY`（`publish_targets = []`，不重打包、不覆写既有 Release，同时允许在不可变 GitHub Release 资产完好时仅修复索引）；`EXECUTE_RELEASE_PLAN` 仅打包签名尚未完成上线的计划项，并通过 Phase 1 `--same-payload-as` 全量验签后再执行 Phase 2 写入与原子双索引 Pages 部署。
-   - 发布上线后，`market/release-state.json` 仅由真实已签名线上 `v2/index.json` + `.sig` 回读刷新（`init-release-state` 默认 bootstrap 模式保留未知历史 `source_sha`/`input_digest`/`content_digest` 为 `null`，仅在干净 `HEAD === --source-sha` 时允许显式 `--record-workspace-digests`），确保账本绝不伪造未发布的来源摘要。
+   - 发布上线后，通过独立**发布后账本刷新 PR**（仅更新 `market/release-state.json` 及可选移除已完成的 `market/release-plan.json`）在干净 `main` 上执行 `init-release-state --v2-index ... --v2-sig ... --record-workspace-digests --source-sha "$(git rev-parse HEAD)" --out market/release-state.json`：`pr-gate` 以 `ledger_refresh_pr` 路径校验已合入计划授权、未变包 `archive_sha256` 不可变与工作区摘要一致，`Plugin Market Index` 预检则用真实 Ed25519 签名线上 `v2/index.json` 逐包核对版本与 `archive_sha256`/`version_digests`，未发布伪造摘要或错位版本均 fail-closed 阻断。
 
 ---
 
