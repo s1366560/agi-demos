@@ -1,7 +1,8 @@
 // Stage 4B offline lifecycle tests for:
-//   1) Digestless bootstrap change-impact enforcement (shared-SDK changes must never silently reuse).
-//   2) Verified Post-Publication Ledger Refresh PR path (offline pr-gate + signed live-v2 publish-dispatch)
-//      and subsequent release planning against refreshed verified workspace digests.
+//   L1) Digestless bootstrap change-impact enforcement (shared-SDK changes must never silently reuse).
+//   L2) Verified Post-Publication Ledger Refresh PR path (offline pr-gate + signed live-v2 dispatch)
+//       and subsequent release planning with preserved unpublished source changes.
+//   L3) Multi-version official stable + prerelease receipt binding (no false digest mismatch).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
@@ -11,6 +12,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { publishedOfficialPlugins } from '../check-market-publication.mjs';
 import { VERDICT } from './change-detector.mjs';
+import { resolvePluginGraph } from './dependency-graph.mjs';
 import { createSyntheticWorkspace } from './fixtures.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
 import { evaluatePrGovernanceGate } from './pr-gate.mjs';
@@ -130,7 +132,6 @@ test('Stage 4B L1: digestless bootstrap ledger blocks plan without impact eviden
   );
 
   // 3) Same workspace WITH --base-ref <baseSha>: detects BOTH Bot (PLAN_BUMP) and Agent Runtime (PLAN_TRANSITIVE_PATCH)
-  //    while safely reusing unaffected LSP and curated plugins.
   const planDoc = runCliJson(['plan', '--root', fx.root, '--base-ref', baseSha, '--format', 'json']);
   assert.equal(planDoc.status, 'READY', JSON.stringify(planDoc.blockers));
   const byId = new Map(planDoc.items.map((i) => [i.plugin_id, i]));
@@ -143,7 +144,7 @@ test('Stage 4B L1: digestless bootstrap ledger blocks plan without impact eviden
   assert.equal(byId.get('agistack-plugin-json-tools').action, 'reuse');
 });
 
-test('Stage 4B L2: post-publication ledger refresh PR unblocks online checks & verified-digest subsequent planning, and rejects premature/forged refreshes', (t) => {
+test('Stage 4B L2: post-publication ledger refresh preserves unpublished post-release dev edits and rejects forged/premature refreshes', (t) => {
   const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.14', botVersion: '0.4.0', lspVersion: '0.3.6' });
   const kp = makeSigner();
   fx.write('market/trusted-publishers.json', JSON.stringify({ [kp.keyId]: kp.pubB64 }, null, 2));
@@ -169,15 +170,30 @@ test('Stage 4B L2: post-publication ledger refresh PR unblocks online checks & v
     summary: 'Fix bot runtime',
     changes: [{ plugin_id: 'agistack.bot', bump: 'patch' }],
   });
-  const plan1 = runCliJson(['plan', '--root', fx.root, '--base-ref', baseSha, '--format', 'json']);
+  const plan1 = runCliJson(['plan', '--root', fx.root, '--base-ref', baseSha, '--source-sha', baseSha, '--format', 'json']);
   assert.equal(plan1.status, 'READY');
   applyReleasePlanTransaction({ repoRoot: fx.root, plan: plan1, inventory: loadWorkspaceInventory(fx.root) });
   git('add', '-A');
   git('commit', '-q', '-m', `chore(plugins): release bot 0.4.1 (${plan1.plan_id})`);
   const releasedMainSha = git('rev-parse', 'HEAD');
   const mergedPlan = JSON.parse(readFileSync(path.join(fx.root, 'market/release-plan.json'), 'utf8'));
+  const botPublishedContentDigest = mergedPlan.items.find((i) => i.plugin_id === 'agistack.bot').content_digest;
 
-  // 2) Simulate real post-publish signed live v2/index.json containing agistack.bot@0.4.1 with new archive_sha256
+  // 2) Simulate an ordinary Dev PR landing on main BETWEEN publication of bot@0.4.1 and the ledger refresh PR!
+  //    It edits Bot's unpublished source + adds a changeset AND touches shared crates/plugin-sdk.
+  fx.write('plugins/agistack.bot/backend/src/lib.rs', 'pub fn run_bot() -> u32 { 402 }\n');
+  fx.write('crates/plugin-sdk/src/lib.rs', 'pub fn sdk_ver() -> u32 { 2 }\n');
+  fx.writeChangeset('post-release-dev.json', {
+    schema_version: 1,
+    id: 'post-release-dev',
+    summary: 'Follow-up Bot change landed before ledger refresh',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'patch' }],
+  });
+  git('add', '-A');
+  git('commit', '-q', '-m', 'feat(bot,sdk): follow-up unpublished dev PR before ledger refresh');
+  const postDevMainSha = git('rev-parse', 'HEAD');
+
+  // 3) Simulate real post-publish signed live v2/index.json containing agistack.bot@0.4.1 (built from releasedMainSha)
   const newBotSha = 'c'.repeat(64);
   const liveAfterV2 = makeLiveV2(fx, kp.keyId, {
     'agistack.bot': {
@@ -189,15 +205,6 @@ test('Stage 4B L2: post-publication ledger refresh PR unblocks online checks & v
   });
   const liveAfterBytes = Buffer.from(JSON.stringify(liveAfterV2));
   const liveAfterSig = kp.signBytes(liveAfterBytes);
-  const tmpV2 = path.join(fx.root, '.tmp-live-v2.json');
-  const tmpV2Sig = path.join(fx.root, '.tmp-live-v2.json.sig');
-  writeFileSync(tmpV2, liveAfterBytes);
-  writeFileSync(tmpV2Sig, liveAfterSig);
-
-  // 3) Run init-release-state --record-workspace-digests on clean released main HEAD -> Post-Publication Ledger Refresh PR
-  //    (Remove temp files before init-release-state? Keep them outside repoRoot or verify on clean tree via tmpdir.)
-  rmSync(tmpV2);
-  rmSync(tmpV2Sig);
   const extV2 = path.join(path.dirname(fx.root), `${path.basename(fx.root)}-v2.json`);
   const extV2Sig = `${extV2}.sig`;
   t.after(() => {
@@ -207,26 +214,34 @@ test('Stage 4B L2: post-publication ledger refresh PR unblocks online checks & v
   writeFileSync(extV2, liveAfterBytes);
   writeFileSync(extV2Sig, liveAfterSig);
 
+  // 4) Run init-release-state (even with --record-workspace-digests!) AFTER post-release dev PR landed:
+  //    MUST stamp bot's verified plan1 content_digest (NOT postDevMainSha!) and keep unchanged plugins null.
   execFileSync('node', [
     CLI_PATH, 'init-release-state',
     '--root', fx.root,
     '--v2-index', extV2,
     '--v2-sig', extV2Sig,
     '--record-workspace-digests',
-    '--source-sha', releasedMainSha,
+    '--source-sha', postDevMainSha,
     '--out', path.join(fx.root, 'market/release-state.json'),
   ], { encoding: 'utf8' });
-  // Optional cleanup of fulfilled market/release-plan.json in the same ledger refresh PR
   rmSync(path.join(fx.root, 'market/release-plan.json'));
 
   const refreshedState = JSON.parse(readFileSync(path.join(fx.root, 'market/release-state.json'), 'utf8'));
-  assert.equal(refreshedState.baseline_mode, 'verified_source_snapshot');
-  assert.equal(refreshedState.last_release_source_sha, releasedMainSha);
+  const postDevGraph = resolvePluginGraph(fx.root, loadWorkspaceInventory(fx.root));
+  assert.equal(refreshedState.baseline_mode, 'stage4b_hybrid');
   assert.equal(refreshedState.packages['agistack.bot'].latest_stable_version, '0.4.1');
   assert.equal(refreshedState.packages['agistack.bot'].archive_sha256, newBotSha);
-  assert.match(refreshedState.packages['agistack.bot'].content_digest, /^[a-f0-9]{64}$/);
+  // Crucially: bot's recorded content_digest is the PUBLISHED 0.4.1 digest, NOT postDevMainSha's unpublished digest!
+  assert.equal(refreshedState.packages['agistack.bot'].content_digest, botPublishedContentDigest);
+  assert.notEqual(refreshedState.packages['agistack.bot'].content_digest, postDevGraph.nodes.get('agistack.bot').contentDigest);
+  assert.equal(refreshedState.packages['agistack.bot'].input_digest, null);
+  // Unchanged plugins preserve their previous honest null provenance (NOT overwritten with postDevMainSha!)
+  assert.equal(refreshedState.packages['agistack.agent-runtime'].content_digest, null);
+  assert.equal(refreshedState.packages['agistack.agent-runtime'].input_digest, null);
+  assert.equal(refreshedState.packages['agistack.agent-runtime'].source_sha, null);
 
-  // 4) Post-Publication Ledger Refresh PR passes BOTH offline pr-gate AND online signed publish-dispatch
+  // 5) Post-Publication Ledger Refresh PR passes BOTH offline pr-gate AND online signed publish-dispatch
   const refreshGate = evaluatePrGovernanceGate({
     repoRoot: fx.root,
     changedFiles: ['market/release-plan.json', 'market/release-state.json'],
@@ -250,30 +265,44 @@ test('Stage 4B L2: post-publication ledger refresh PR unblocks online checks & v
   const pubAfter = publishedOfficialPlugins(path.join(fx.root, 'plugins'), path.join(fx.root, 'market/release-state.json'));
   assert.equal(pubAfter.find((p) => p.id === 'agistack.bot').version, '0.4.1');
 
-  // 5) NEGATIVE 1: Premature ledger refresh BEFORE live signed v2 has 0.4.1 -> publish-dispatch BLOCKS
-  const prematureDisp = evaluatePublishDispatch({
+  // 6) NEGATIVE: Swallowing postDevMainSha's unpublished digest into bot OR unchanged agent-runtime -> pr-gate BLOCKS!
+  const swallowedBot = structuredClone(refreshedState);
+  swallowedBot.packages['agistack.bot'].content_digest = postDevGraph.nodes.get('agistack.bot').contentDigest;
+  fx.write('market/release-state.json', `${JSON.stringify(swallowedBot, null, 2)}\n`);
+  const swallowedBotGate = evaluatePrGovernanceGate({
     repoRoot: fx.root,
-    v2Bytes: baseV2Bytes,
-    v2SigBytes: baseV2Sig,
-    requireV2Signature: true,
+    changedFiles: ['market/release-plan.json', 'market/release-state.json'],
+    baseReleaseState: initState,
+    baseReleasePlan: mergedPlan,
   });
+  assert.equal(swallowedBotGate.status, 'BLOCKED');
+  assert.ok(swallowedBotGate.blockers.some((b) => b.code === 'BLOCK_INVALID_LEDGER_REFRESH' && b.plugin_id === 'agistack.bot'));
+
+  const swallowedAgent = structuredClone(refreshedState);
+  swallowedAgent.packages['agistack.agent-runtime'].content_digest = postDevGraph.nodes.get('agistack.agent-runtime').contentDigest;
+  fx.write('market/release-state.json', `${JSON.stringify(swallowedAgent, null, 2)}\n`);
+  const swallowedAgentGate = evaluatePrGovernanceGate({
+    repoRoot: fx.root,
+    changedFiles: ['market/release-plan.json', 'market/release-state.json'],
+    baseReleaseState: initState,
+    baseReleasePlan: mergedPlan,
+  });
+  assert.equal(swallowedAgentGate.status, 'BLOCKED');
+  assert.ok(swallowedAgentGate.blockers.some((b) => b.code === 'BLOCK_INVALID_LEDGER_REFRESH' && b.plugin_id === 'agistack.agent-runtime'));
+
+  // 7) NEGATIVE: Premature refresh (live v2 lacks 0.4.1), forged archive_sha256, unplanned bump, plan-only delete -> ALL BLOCKED
+  fx.write('market/release-state.json', `${JSON.stringify(refreshedState, null, 2)}\n`);
+  const prematureDisp = evaluatePublishDispatch({ repoRoot: fx.root, v2Bytes: baseV2Bytes, v2SigBytes: baseV2Sig, requireV2Signature: true });
   assert.equal(prematureDisp.status, 'BLOCKED');
   assert.ok(prematureDisp.blockers.some((b) => b.code === 'BLOCK_MISSING_PUBLISHED_RELEASE' && b.plugin_id === 'agistack.bot'));
 
-  // 6) NEGATIVE 2: Forged archive_sha256 differing from live signed v2 -> publish-dispatch BLOCKS
   const forgedState = structuredClone(refreshedState);
   forgedState.packages['agistack.bot'].archive_sha256 = 'd'.repeat(64);
   fx.write('market/release-state.json', `${JSON.stringify(forgedState, null, 2)}\n`);
-  const forgedDisp = evaluatePublishDispatch({
-    repoRoot: fx.root,
-    v2Bytes: liveAfterBytes,
-    v2SigBytes: liveAfterSig,
-    requireV2Signature: true,
-  });
+  const forgedDisp = evaluatePublishDispatch({ repoRoot: fx.root, v2Bytes: liveAfterBytes, v2SigBytes: liveAfterSig, requireV2Signature: true });
   assert.equal(forgedDisp.status, 'BLOCKED');
   assert.ok(forgedDisp.blockers.some((b) => b.code === 'BLOCK_RELEASE_STATE_LIVE_DIGEST_MISMATCH' && b.plugin_id === 'agistack.bot'));
 
-  // 7) NEGATIVE 3: Unplanned version bump inside ledger refresh PR -> pr-gate BLOCKS
   const unplannedState = structuredClone(refreshedState);
   unplannedState.packages['agistack.agent-runtime'].latest_stable_version = '0.3.15';
   fx.write('market/release-state.json', `${JSON.stringify(unplannedState, null, 2)}\n`);
@@ -286,7 +315,6 @@ test('Stage 4B L2: post-publication ledger refresh PR unblocks online checks & v
   assert.equal(unplannedGate.status, 'BLOCKED');
   assert.ok(unplannedGate.blockers.some((b) => b.code === 'BLOCK_RELEASE_STATE_MANUAL_EDIT' && b.plugin_id === 'agistack.agent-runtime'));
 
-  // 8) NEGATIVE 4: Deleting market/release-plan.json without refreshing release-state.json -> pr-gate BLOCKS
   fx.write('market/release-state.json', `${JSON.stringify(refreshedState, null, 2)}\n`);
   const delOnlyGate = evaluatePrGovernanceGate({
     repoRoot: fx.root,
@@ -297,22 +325,89 @@ test('Stage 4B L2: post-publication ledger refresh PR unblocks online checks & v
   assert.equal(delOnlyGate.status, 'BLOCKED');
   assert.ok(delOnlyGate.blockers.some((b) => b.code === 'BLOCK_PLAN_DELETE_WITHOUT_LEDGER_REFRESH'));
 
-  // 9) SUBSEQUENT PLANNING: after refreshed verified-digest ledger lands on main, plain `cli.mjs plan`
-  //    (WITHOUT --base-ref/--changed-files) detects shared-SDK changes automatically via verified digests!
+  // 8) SUBSEQUENT PLANNING after ledger refresh: post-release unpublished Bot edit + shared SDK edit are BOTH detected
+  //    (zero silent REUSE_PUBLISHED, zero false BLOCK_EMPTY_BUMP)!
   git('add', '-A');
   git('commit', '-q', '-m', 'chore(market): refresh published release-state after bot 0.4.1');
-  const noopPlan = runCliJson(['plan', '--root', fx.root, '--format', 'json']);
-  assert.equal(noopPlan.status, 'NO_CHANGES');
-
-  fx.write('crates/plugin-sdk/src/lib.rs', 'pub fn sdk_ver() -> u32 { 3 }\n');
-  const nextPlan = runCliJson(['plan', '--root', fx.root, '--format', 'json']);
+  const nextPlan = runCliJson(['plan', '--root', fx.root, '--base-ref', releasedMainSha, '--format', 'json']);
   assert.equal(nextPlan.status, 'READY', JSON.stringify(nextPlan.blockers));
   const nextById = new Map(nextPlan.items.map((i) => [i.plugin_id, i]));
   assert.equal(nextById.get('agistack.bot').action, 'publish');
+  assert.equal(nextById.get('agistack.bot').verdict, VERDICT.PLAN_BUMP);
   assert.equal(nextById.get('agistack.bot').from_version, '0.4.1');
   assert.equal(nextById.get('agistack.bot').to_version, '0.4.2');
   assert.equal(nextById.get('agistack.agent-runtime').action, 'publish');
+  assert.equal(nextById.get('agistack.agent-runtime').verdict, VERDICT.PLAN_TRANSITIVE_PATCH);
   assert.equal(nextById.get('agistack.agent-runtime').from_version, '0.3.14');
   assert.equal(nextById.get('agistack.agent-runtime').to_version, '0.3.15');
   assert.equal(nextById.get('agistack.lsp').action, 'reuse');
+});
+
+test('Stage 4B L3: official stable + newer prerelease binds archive receipts to their exact release versions', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.14', botVersion: '0.4.0-rc.1', lspVersion: '0.3.6' });
+  const kp = makeSigner();
+  fx.write('market/trusted-publishers.json', JSON.stringify({ [kp.keyId]: kp.pubB64 }, null, 2));
+
+  const stableSha = '1'.repeat(64);
+  const preSha = '2'.repeat(64);
+  const dualV2 = makeLiveV2(fx, kp.keyId, {
+    'agistack.bot': {
+      topVersion: '0.3.6',
+      versions: ['0.4.0-rc.1', '0.3.6'],
+      sha256ByVer: { '0.4.0-rc.1': preSha, '0.3.6': stableSha },
+    },
+  });
+  const dualV2Bytes = Buffer.from(JSON.stringify(dualV2));
+  const dualV2Sig = kp.signBytes(dualV2Bytes);
+
+  const state = buildReleaseStateFromLiveIndex({
+    repoRoot: fx.root,
+    v2Bytes: dualV2Bytes,
+    v2SigBytes: dualV2Sig,
+    requireSignature: true,
+  });
+  const botEntry = state.packages['agistack.bot'];
+  assert.equal(botEntry.latest_stable_version, '0.3.6');
+  assert.equal(botEntry.latest_prerelease_version, '0.4.0-rc.1');
+  assert.equal(botEntry.release_tag, 'agistack.bot@0.4.0-rc.1');
+  assert.equal(botEntry.archive_sha256, preSha);
+  assert.deepEqual(botEntry.version_digests, { '0.4.0-rc.1': preSha, '0.3.6': stableSha });
+
+  // 1) Dispatch with per-version version_digests verifies BOTH 0.3.6 and 0.4.0-rc.1 cleanly (ZERO false mismatch)
+  fx.write('market/release-state.json', `${JSON.stringify(state, null, 2)}\n`);
+  const d1 = evaluatePublishDispatch({
+    repoRoot: fx.root,
+    v2Bytes: dualV2Bytes,
+    v2SigBytes: dualV2Sig,
+    requireV2Signature: true,
+  });
+  assert.equal(d1.status, 'READY', JSON.stringify(d1.blockers));
+  assert.equal(d1.mode, DISPATCH_MODE.INDEX_ONLY_REUSE_PUBLISHED);
+  assert.ok(d1.reuse_targets.some((r) => r.tag === 'agistack.bot@0.3.6'));
+  assert.ok(d1.reuse_targets.some((r) => r.tag === 'agistack.bot@0.4.0-rc.1'));
+
+  // 2) Legacy ledger without version_digests still binds archive_sha256 to release_tag (0.4.0-rc.1, NOT 0.3.6)
+  const legacyState = structuredClone(state);
+  delete legacyState.packages['agistack.bot'].version_digests;
+  fx.write('market/release-state.json', `${JSON.stringify(legacyState, null, 2)}\n`);
+  const d2 = evaluatePublishDispatch({
+    repoRoot: fx.root,
+    v2Bytes: dualV2Bytes,
+    v2SigBytes: dualV2Sig,
+    requireV2Signature: true,
+  });
+  assert.equal(d2.status, 'READY', JSON.stringify(d2.blockers));
+
+  // 3) Tampering 0.4.0-rc.1's archive_sha256 STILL fails closed with BLOCK_RELEASE_STATE_LIVE_DIGEST_MISMATCH
+  const badPreState = structuredClone(legacyState);
+  badPreState.packages['agistack.bot'].archive_sha256 = '9'.repeat(64);
+  fx.write('market/release-state.json', `${JSON.stringify(badPreState, null, 2)}\n`);
+  const d3 = evaluatePublishDispatch({
+    repoRoot: fx.root,
+    v2Bytes: dualV2Bytes,
+    v2SigBytes: dualV2Sig,
+    requireV2Signature: true,
+  });
+  assert.equal(d3.status, 'BLOCKED');
+  assert.ok(d3.blockers.some((b) => b.code === 'BLOCK_RELEASE_STATE_LIVE_DIGEST_MISMATCH' && b.plugin_id === 'agistack.bot'));
 });

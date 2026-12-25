@@ -9,6 +9,7 @@ import { normalizeBaselineDocument } from './baseline.mjs';
 import { resolvePluginGraph } from './dependency-graph.mjs';
 import { loadWorkspaceInventory } from './inventory.mjs';
 import { compareSemver, isPrerelease } from './semver.mjs';
+import { computePlanSha256 } from './version-planner.mjs';
 
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const KEY_ID_RE = /^[a-f0-9]{32}$/;
@@ -132,6 +133,8 @@ export function buildReleaseStateFromLiveIndex({
   v2Bytes = null,
   v2SigBytes = null,
   v2Index = null,
+  prevState = null,
+  fulfilledPlan = null,
   sourceSha = null,
   includeWorkspaceDigests = false,
   verifySourceShaMatchesHead = true,
@@ -149,7 +152,17 @@ export function buildReleaseStateFromLiveIndex({
     verifyDetachedEd25519Signature(v2Bytes, v2SigBytes, trustedKeyMap);
   }
 
-  if (includeWorkspaceDigests && verifySourceShaMatchesHead) {
+  if (fulfilledPlan) {
+    if (
+      fulfilledPlan.schema_version !== 1
+      || !Array.isArray(fulfilledPlan.items)
+      || computePlanSha256(fulfilledPlan) !== fulfilledPlan.plan_sha256
+    ) {
+      throw new Error('Cannot refresh release-state: fulfilledPlan failed schema or plan_sha256 verification');
+    }
+  }
+
+  if (includeWorkspaceDigests && !prevState && !fulfilledPlan && verifySourceShaMatchesHead) {
     assertCleanHeadMatchesSourceSha(root, sourceSha);
   }
 
@@ -169,8 +182,14 @@ export function buildReleaseStateFromLiveIndex({
     sourceLabel: 'live-v2-index',
   });
   const rawV2ById = new Map(parsedV2.packages.map((pkg) => [pkg.id, pkg]));
+  const plannedPublishById = new Map(
+    (fulfilledPlan?.items ?? [])
+      .filter((item) => item.action === 'publish')
+      .map((item) => [item.plugin_id, item]),
+  );
 
   const packages = {};
+  let withDigestCount = 0;
   for (const plugin of [...inventory.allPlugins].sort((a, b) => a.id.localeCompare(b.id))) {
     const livePkg = liveBaseline.packages[plugin.id];
     const rawPkg = rawV2ById.get(plugin.id);
@@ -186,8 +205,17 @@ export function buildReleaseStateFromLiveIndex({
       );
     }
 
-    const expectedVersions = plugin.origin === 'curated' ? plugin.exportedVersions : [plugin.version];
     const rawVersionsByVer = new Map((rawPkg.versions ?? []).map((v) => [v.version, v]));
+    const latestStable = plugin.origin === 'curated'
+      ? (livePkg.latest_stable_version ?? null)
+      : (isPrerelease(plugin.version) ? (livePkg.latest_stable_version ?? null) : plugin.version);
+    const latestPre = plugin.origin === 'curated'
+      ? (livePkg.latest_prerelease_version ?? null)
+      : (isPrerelease(plugin.version) ? plugin.version : (livePkg.latest_prerelease_version ?? null));
+    const expectedVersions = plugin.origin === 'curated'
+      ? plugin.exportedVersions
+      : [...new Set([plugin.version, ...(latestStable ? [latestStable] : []), ...(latestPre ? [latestPre] : [])])];
+
     for (const ver of expectedVersions) {
       const rawVer = rawVersionsByVer.get(ver);
       if (!rawVer) {
@@ -208,12 +236,6 @@ export function buildReleaseStateFromLiveIndex({
       : plugin.version;
     const activeRaw = rawVersionsByVer.get(activeVersion);
     const exportedSorted = [...new Set(expectedVersions)].sort((a, b) => compareSemver(b, a));
-    const latestStable = plugin.origin === 'curated'
-      ? (livePkg.latest_stable_version ?? null)
-      : (isPrerelease(plugin.version) ? (livePkg.latest_stable_version ?? null) : plugin.version);
-    const latestPre = plugin.origin === 'curated'
-      ? (livePkg.latest_prerelease_version ?? null)
-      : (isPrerelease(plugin.version) ? plugin.version : (livePkg.latest_prerelease_version ?? null));
 
     const versionDigests = {};
     for (const ver of exportedSorted) {
@@ -221,22 +243,45 @@ export function buildReleaseStateFromLiveIndex({
       versionDigests[ver] = rv.sha256;
     }
 
-    // Bootstrap mode intentionally leaves source_sha / input_digest / content_digest null
-    // so unverified candidate source digests never masquerade as historical release provenance.
-    const verifiedSourceSha = includeWorkspaceDigests ? sourceSha : null;
+    // Never stamp unverified current-checkout source digests onto unchanged or post-release modified
+    // packages: newly published planned items inherit their exact verified planItem.content_digest,
+    // unchanged packages preserve prior published provenance verbatim, and bootstrap stays null.
+    const prevPkg = prevState?.packages?.[plugin.id] ?? null;
+    const planItem = plannedPublishById.get(plugin.id) ?? null;
+    let entrySourceSha = null;
+    let entryInputDigest = null;
+    let entryContentDigest = null;
+    if (planItem) {
+      entryContentDigest = typeof planItem.content_digest === 'string' ? planItem.content_digest : null;
+      entrySourceSha = fulfilledPlan?.base_source_sha ?? null;
+      if (includeWorkspaceDigests && node && entryContentDigest && node.contentDigest === entryContentDigest) {
+        entryInputDigest = node.inputDigest;
+        if (!entrySourceSha && sourceSha) entrySourceSha = sourceSha;
+      }
+    } else if (prevPkg) {
+      entrySourceSha = prevPkg.source_sha ?? null;
+      entryInputDigest = prevPkg.input_digest ?? null;
+      entryContentDigest = prevPkg.content_digest ?? null;
+    } else if (includeWorkspaceDigests) {
+      entrySourceSha = sourceSha;
+      entryInputDigest = node?.inputDigest ?? null;
+      entryContentDigest = node?.contentDigest ?? null;
+    }
+    if (entryContentDigest !== null) withDigestCount += 1;
+
     const entry = {
       kind: plugin.origin,
       latest_stable_version: latestStable,
       latest_prerelease_version: latestPre,
       exported_versions: exportedSorted,
-      source_sha: verifiedSourceSha,
+      source_sha: entrySourceSha,
       published_at: activeRaw?.published_at ?? null,
       schema_version: livePkg.schema_version ?? plugin.schemaVersion ?? null,
-      input_digest: includeWorkspaceDigests ? (node?.inputDigest ?? null) : null,
-      content_digest: includeWorkspaceDigests ? (node?.contentDigest ?? null) : null,
+      input_digest: entryInputDigest,
+      content_digest: entryContentDigest,
       checksums_sha256: livePkg.checksums_sha256 ?? null,
       archive_sha256: activeRaw?.sha256 ?? livePkg.archive_sha256 ?? null,
-      ...(plugin.origin === 'curated' ? { version_digests: versionDigests } : {}),
+      ...((plugin.origin === 'curated' || exportedSorted.length > 1) ? { version_digests: versionDigests } : {}),
       signer_key_id: activeRaw?.signer_key_id ?? livePkg.signer_key_id,
       trusted: true,
       corrupted: false,
@@ -261,10 +306,20 @@ export function buildReleaseStateFromLiveIndex({
     packages[plugin.id] = entry;
   }
 
+  const totalCount = Object.keys(packages).length;
+  const baselineMode = withDigestCount === 0
+    ? 'stage4b_bootstrap'
+    : (withDigestCount === totalCount
+      ? (fulfilledPlan ? 'verified_plan_digests' : 'verified_source_snapshot')
+      : 'stage4b_hybrid');
+  const lastReleaseSourceSha = fulfilledPlan?.base_source_sha
+    ?? prevState?.last_release_source_sha
+    ?? (includeWorkspaceDigests && !prevState ? sourceSha : null);
+
   return {
     schema_version: 1,
-    baseline_mode: includeWorkspaceDigests ? 'verified_source_snapshot' : 'stage4b_bootstrap',
-    last_release_source_sha: includeWorkspaceDigests ? sourceSha : null,
+    baseline_mode: baselineMode,
+    last_release_source_sha: lastReleaseSourceSha,
     generated_from_index_at: parsedV2.generated_at ?? null,
     live_index_sha256: liveIndexSha256,
     trusted_publisher_key_id: inventory.trustedPublisherKeyIds[0] ?? null,

@@ -60,13 +60,23 @@ function isReleasePublishedInLive(pluginId, version, liveBaseline, publishedAsse
   return true;
 }
 
+function receiptVersionForStateEntry(pluginId, statePkg) {
+  if (typeof statePkg?.release_tag === 'string' && statePkg.release_tag.startsWith(`${pluginId}@`)) {
+    const fromTag = statePkg.release_tag.slice(pluginId.length + 1);
+    if (fromTag) return fromTag;
+  }
+  return statePkg?.latest_stable_version ?? statePkg?.latest_prerelease_version ?? null;
+}
+
 function buildReuseTargetsFromState(releaseState, extraTargets = []) {
   const byTag = new Map();
   for (const id of Object.keys(releaseState.packages).sort()) {
     const pkg = releaseState.packages[id];
+    const receiptVer = receiptVersionForStateEntry(id, pkg);
     const versions = pkg.kind === 'curated'
       ? [...new Set(pkg.exported_versions ?? [])].sort((a, b) => compareSemver(b, a))
-      : [pkg.latest_stable_version ?? pkg.latest_prerelease_version].filter(Boolean);
+      : [...new Set([pkg.latest_stable_version, pkg.latest_prerelease_version, receiptVer].filter(Boolean))]
+        .sort((a, b) => compareSemver(b, a));
     for (const version of versions) {
       const tag = `${id}@${version}`;
       byTag.set(tag, {
@@ -105,8 +115,10 @@ function expectedStateArchiveSha(releaseState, pluginId, version) {
   if (statePkg.version_digests && typeof statePkg.version_digests[version] === 'string') {
     return statePkg.version_digests[version].toLowerCase();
   }
-  const active = statePkg.latest_stable_version ?? statePkg.latest_prerelease_version;
-  if (version === active && typeof statePkg.archive_sha256 === 'string') {
+  // Bind top-level archive_sha256 strictly to its recorded release_tag version (never
+  // mis-attributing a prerelease receipt to latest_stable_version or vice versa).
+  const receiptVer = receiptVersionForStateEntry(pluginId, statePkg);
+  if (version === receiptVer && typeof statePkg.archive_sha256 === 'string') {
     return statePkg.archive_sha256.toLowerCase();
   }
   return null;

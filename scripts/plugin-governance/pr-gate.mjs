@@ -104,14 +104,14 @@ function validatePostPublicationLedgerRefresh({
         message: `Ledger refresh for ${id} is missing a valid published_at timestamp`,
       });
     }
-    if (nextPkg.kind === 'curated') {
-      const exportsList = Array.isArray(nextPkg.exported_versions) ? nextPkg.exported_versions : [];
+    const exportsList = Array.isArray(nextPkg.exported_versions) ? nextPkg.exported_versions : [];
+    if (nextPkg.kind === 'curated' || exportsList.length > 1) {
       for (const ver of exportsList) {
         if (!SHA256_RE.test(String(nextPkg.version_digests?.[ver] ?? ''))) {
           issues.push({
             code: 'BLOCK_INVALID_LEDGER_REFRESH',
             plugin_id: id,
-            message: `Curated ledger refresh for ${id}@${ver} is missing verified version_digests.${ver}`,
+            message: `Multi-version ledger refresh for ${id}@${ver} is missing verified version_digests.${ver}`,
           });
         }
       }
@@ -121,17 +121,20 @@ function validatePostPublicationLedgerRefresh({
     const planItem = plannedPublishById.get(id) ?? null;
     const nextActive = nextPkg.latest_stable_version ?? nextPkg.latest_prerelease_version;
     const baseActive = basePkg ? (basePkg.latest_stable_version ?? basePkg.latest_prerelease_version) : null;
+    const nextReceiptVer = typeof nextPkg.release_tag === 'string' && nextPkg.release_tag.startsWith(`${id}@`)
+      ? nextPkg.release_tag.slice(id.length + 1)
+      : nextActive;
 
     if (planItem) {
       const matchesTarget = nextPkg.kind === 'curated'
-        ? Array.isArray(nextPkg.exported_versions) && nextPkg.exported_versions.includes(planItem.to_version)
-        : nextActive === planItem.to_version;
-      const matchesBase = basePkg !== null && nextActive === baseActive;
+        ? exportsList.includes(planItem.to_version)
+        : (nextReceiptVer === planItem.to_version || exportsList.includes(planItem.to_version));
+      const matchesBase = basePkg !== null && nextActive === baseActive && (nextPkg.latest_prerelease_version ?? null) === (basePkg.latest_prerelease_version ?? null);
       if (!matchesTarget && !matchesBase) {
         issues.push({
           code: 'BLOCK_RELEASE_STATE_PLAN_MISMATCH',
           plugin_id: id,
-          message: `Ledger refresh version '${String(nextActive)}' for ${id} does not match planned release '${planItem.to_version}'`,
+          message: `Ledger refresh version '${String(nextReceiptVer)}' for ${id} does not match planned release '${planItem.to_version}'`,
         });
       }
       if (matchesTarget && nextPkg.kind === 'official' && wsPlugin.version !== planItem.to_version) {
@@ -148,24 +151,50 @@ function validatePostPublicationLedgerRefresh({
           message: `Cannot delete market/release-plan.json before ledger refresh records planned ${id}@${planItem.to_version}`,
         });
       }
-      // Preserve frozen historical curated exports and digests when advancing a curated package.
-      if (basePkg && nextPkg.kind === 'curated') {
+      // Preserve frozen historical exports and per-version digests when advancing a package.
+      if (basePkg) {
         for (const oldVer of basePkg.exported_versions ?? []) {
-          if (!(nextPkg.exported_versions ?? []).includes(oldVer)) {
+          if (nextPkg.kind === 'curated' && !exportsList.includes(oldVer)) {
             issues.push({
               code: 'BLOCK_INVALID_LEDGER_REFRESH',
               plugin_id: id,
               message: `Curated ledger refresh dropped historical version ${id}@${oldVer}`,
             });
           }
-          if (basePkg.version_digests?.[oldVer] && nextPkg.version_digests?.[oldVer] !== basePkg.version_digests[oldVer]) {
+          if (basePkg.version_digests?.[oldVer] && nextPkg.version_digests?.[oldVer] && nextPkg.version_digests[oldVer] !== basePkg.version_digests[oldVer]) {
             issues.push({
               code: 'BLOCK_INVALID_LEDGER_REFRESH',
               plugin_id: id,
-              message: `Curated ledger refresh altered immutable historical digest for ${id}@${oldVer}`,
+              message: `Ledger refresh altered immutable historical digest for ${id}@${oldVer}`,
             });
           }
         }
+      }
+      // Provenance for newly published packages MUST come from the verified planItem.content_digest
+      // (never blindly stamping post-release dev-PR workspace digests as published provenance).
+      if (nextPkg.content_digest !== null && nextPkg.content_digest !== planItem.content_digest) {
+        issues.push({
+          code: 'BLOCK_INVALID_LEDGER_REFRESH',
+          plugin_id: id,
+          message: `Ledger refresh content_digest for published ${id}@${planItem.to_version} must match verified plan content_digest (prevents swallowing post-release unpublished edits)`,
+        });
+      }
+      if (nextPkg.input_digest !== null) {
+        const node = graph.nodes.get(id);
+        if (!node || node.contentDigest !== planItem.content_digest || nextPkg.input_digest !== node.inputDigest) {
+          issues.push({
+            code: 'BLOCK_INVALID_LEDGER_REFRESH',
+            plugin_id: id,
+            message: `Ledger refresh input_digest for ${id} does not match verified published source tree`,
+          });
+        }
+      }
+      if (nextPkg.source_sha !== null && !GIT_SHA_RE.test(String(nextPkg.source_sha))) {
+        issues.push({
+          code: 'BLOCK_INVALID_LEDGER_REFRESH',
+          plugin_id: id,
+          message: `Ledger refresh recorded malformed source_sha '${String(nextPkg.source_sha)}' for ${id}`,
+        });
       }
     } else {
       if (!basePkg) {
@@ -176,7 +205,12 @@ function validatePostPublicationLedgerRefresh({
         });
         continue;
       }
-      if (nextActive !== baseActive || (baseActive && nextActive && compareSemver(nextActive, baseActive) !== 0)) {
+      if (
+        nextActive !== baseActive
+        || (baseActive && nextActive && compareSemver(nextActive, baseActive) !== 0)
+        || (nextPkg.latest_prerelease_version ?? null) !== (basePkg.latest_prerelease_version ?? null)
+        || (nextPkg.release_tag ?? null) !== (basePkg.release_tag ?? null)
+      ) {
         issues.push({
           code: 'BLOCK_RELEASE_STATE_MANUAL_EDIT',
           plugin_id: id,
@@ -191,7 +225,7 @@ function validatePostPublicationLedgerRefresh({
         });
       }
       const baseExports = [...new Set(basePkg.exported_versions ?? [])].sort();
-      const nextExports = [...new Set(nextPkg.exported_versions ?? [])].sort();
+      const nextExports = [...new Set(exportsList)].sort();
       if (JSON.stringify(baseExports) !== JSON.stringify(nextExports)) {
         issues.push({
           code: 'BLOCK_RELEASE_STATE_MANUAL_EDIT',
@@ -199,35 +233,26 @@ function validatePostPublicationLedgerRefresh({
           message: `Ledger refresh altered exported_versions for unplanned plugin ${id}`,
         });
       }
-      if (nextPkg.kind === 'curated') {
-        for (const [oldVer, oldSha] of Object.entries(basePkg.version_digests ?? {})) {
-          if (nextPkg.version_digests?.[oldVer] !== oldSha) {
-            issues.push({
-              code: 'BLOCK_INVALID_LEDGER_REFRESH',
-              plugin_id: id,
-              message: `Ledger refresh altered immutable curated digest for ${id}@${oldVer}`,
-            });
-          }
+      for (const [oldVer, oldSha] of Object.entries(basePkg.version_digests ?? {})) {
+        if (nextPkg.version_digests?.[oldVer] !== oldSha) {
+          issues.push({
+            code: 'BLOCK_INVALID_LEDGER_REFRESH',
+            plugin_id: id,
+            message: `Ledger refresh altered immutable digest for ${id}@${oldVer}`,
+          });
         }
       }
-    }
-
-    // If workspace source digests are recorded, they MUST match the exact workspace graph and source_sha.
-    const hasDigests = nextPkg.input_digest !== null || nextPkg.content_digest !== null || nextPkg.source_sha !== null;
-    if (hasDigests || nextState.baseline_mode === 'verified_source_snapshot') {
-      const node = graph.nodes.get(id);
-      if (!GIT_SHA_RE.test(String(nextState.last_release_source_sha ?? '')) || nextPkg.source_sha !== nextState.last_release_source_sha) {
+      // Unchanged packages MUST preserve their previous published provenance verbatim (never
+      // overwriting null or prior digests with current-HEAD unpublished workspace changes).
+      if (
+        (nextPkg.content_digest ?? null) !== (basePkg.content_digest ?? null)
+        || (nextPkg.input_digest ?? null) !== (basePkg.input_digest ?? null)
+        || (nextPkg.source_sha ?? null) !== (basePkg.source_sha ?? null)
+      ) {
         issues.push({
           code: 'BLOCK_INVALID_LEDGER_REFRESH',
           plugin_id: id,
-          message: `Ledger refresh with workspace digests must record a valid source_sha matching last_release_source_sha`,
-        });
-      }
-      if (!node || nextPkg.input_digest !== node.inputDigest || nextPkg.content_digest !== node.contentDigest) {
-        issues.push({
-          code: 'BLOCK_INVALID_LEDGER_REFRESH',
-          plugin_id: id,
-          message: `Ledger refresh workspace digests for ${id} do not match current source tree`,
+          message: `Ledger refresh altered published source/input/content digests for unchanged plugin ${id} (unpublished workspace changes must not overwrite prior provenance)`,
         });
       }
     }

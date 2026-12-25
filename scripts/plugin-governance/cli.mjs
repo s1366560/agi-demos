@@ -32,7 +32,7 @@ const USAGE = `Usage: node scripts/plugin-governance/cli.mjs <command> [options]
   deps               [--root <dir>] [--plugin <id>] [--changed-files <a,b>] [--json]
   contract-audit     [--root <dir>] [--baseline <file>] [--policy <file>] [--json]
   publisher-gate     [--root <dir>] --v2-index <file> [--policy <file>] [--client-releases <file>] [--trusted-client-keys <file>] [--desktop-release-repo <owner/repo>] [--json]
-  init-release-state [--root <dir>] --v2-index <file> [--v2-sig <file>] [--record-workspace-digests --source-sha <sha>] [--out <file>] [--skip-sig-verify]
+  init-release-state [--root <dir>] --v2-index <file> [--v2-sig <file>] [--prev-state <file>] [--plan <file>] [--bootstrap] [--record-workspace-digests --source-sha <sha>] [--out <file>] [--skip-sig-verify]
   publish-dispatch   [--root <dir>] --v2-index <file> [--v2-sig <file>] [--require-v2-sig] [--release-state <file>] [--plan <file>] [--policy <file>] [--github-releases <file>] [--out <file>] [--github-output <file>]
   pr-gate            [--root <dir>] [--base-ref <ref>] [--pr-merge] [--changed-files <a,b>] [--mode strict|warn] [--policy <file>]
   snapshot-baseline  [--root <dir>]
@@ -285,13 +285,30 @@ function runInitReleaseState(root, opts) {
     : `${v2Path}.sig`;
   const requireSignature = opts['skip-sig-verify'] !== true;
   const includeWorkspaceDigests = opts['record-workspace-digests'] === true;
+  const bootstrapOnly = opts.bootstrap === true;
   const v2Bytes = readFileSync(v2Path);
   const v2SigBytes = existsSync(sigPath) ? readFileSync(sigPath) : null;
   const sourceSha = typeof opts['source-sha'] === 'string' ? opts['source-sha'] : null;
+
+  let prevState = null;
+  let fulfilledPlan = null;
+  if (!bootstrapOnly) {
+    const prevPath = typeof opts['prev-state'] === 'string'
+      ? path.resolve(root, opts['prev-state'])
+      : path.join(root, 'market/release-state.json');
+    if (existsSync(prevPath)) prevState = JSON.parse(readFileSync(prevPath, 'utf8'));
+    const planPath = typeof opts.plan === 'string'
+      ? path.resolve(root, opts.plan)
+      : path.join(root, 'market/release-plan.json');
+    if (existsSync(planPath)) fulfilledPlan = JSON.parse(readFileSync(planPath, 'utf8'));
+  }
+
   const state = buildReleaseStateFromLiveIndex({
     repoRoot: root,
     v2Bytes,
     v2SigBytes,
+    prevState,
+    fulfilledPlan,
     sourceSha,
     includeWorkspaceDigests,
     requireSignature,
