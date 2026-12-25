@@ -1,5 +1,8 @@
 //! Generic plugin state on the same preflighted pool as the other Cloud stores.
-use crate::PgStore;
+use crate::{
+    plugin_registry::artifacts::{lock_active_artifacts_for_admission, ArtifactAdmissionError},
+    PgStore,
+};
 mod publication;
 use agistack_runtime::{
     journal::{DueKey, JournalBatch, JournalEntry, JournalQuery, JournalRetention, JournalScope},
@@ -158,6 +161,16 @@ impl ScopedJournalPort for PgJournal {
         let mut tx = self.0.begin().await.map_err(failure)?;
         check(&k)?;
         if let Some((project, artifact)) = &b.policy_admission {
+            if let Some(project_id) = project.as_deref() {
+                lock_active_artifacts_for_admission(&mut tx, project_id, &[(&k.plugin, artifact)])
+                    .await
+                    .map_err(|err| match err {
+                        ArtifactAdmissionError::NotActive { .. } => {
+                            RuntimeError::Other("policy admission closed".into())
+                        }
+                        ArtifactAdmissionError::Storage(sql_err) => failure(sql_err),
+                    })?;
+            }
             let key = policy_key(&k.plugin, project.as_deref(), artifact)?;
             // A missing row is an existing deployment upgraded in place.
             sqlx::query("INSERT INTO plugin_journal_state(plugin_id,tenant,owner,rev,body) VALUES ($1,'','',1,'open')

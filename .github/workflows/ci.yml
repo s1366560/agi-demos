@@ -70,6 +70,10 @@ jobs:
       - name: Check toolchain consistency
         run: node scripts/check-toolchains.mjs
 
+      - name: Check plugin version governance (changesets, no manual bumps, Release PR plan)
+        if: github.event_name == 'pull_request'
+        run: node scripts/plugin-governance/cli.mjs pr-gate --pr-merge
+
       - name: Run pure-Node script unit tests
         if: steps.impact.outputs.run_script_tests == 'true'
         run: make test-scripts-node

@@ -46,6 +46,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Enforce single-owner official release governance (block official bypass)
+        run: |
+          set -euo pipefail
+          norm_dir="${PLUGIN_DIR#./}"
+          manifest_id=""
+          if [ -f "$PLUGIN_DIR/agistack-plugin.toml" ]; then
+            manifest_id="$(sed -n 's/^id = "\([^"]*\)"/\1/p' "$PLUGIN_DIR/agistack-plugin.toml" | head -n 1)"
+          fi
+          if [[ "$norm_dir" == plugins/agistack.* ]] || [[ "$manifest_id" == agistack.* ]] || [[ "$RELEASE_TAG" == agistack.* ]]; then
+            echo "ERROR: Official first-party plugins (${manifest_id:-$norm_dir}) must not bypass main via plugin-release.yml." >&2
+            echo "Declare changes in .changesets/<id>.json and publish exclusively via the serialized Unified Release PR -> Plugin Market Index on main." >&2
+            exit 1
+          fi
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
         with:

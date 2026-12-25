@@ -115,8 +115,21 @@ pub(crate) async fn run(args: &[String]) -> Result<(), String> {
     let Some((command, tail)) = args.split_first() else {
         return Err(HELP.into());
     };
-    if matches!(command.as_str(), "--help" | "help" | "-h") || tail == ["--help"] {
+    if matches!(command.as_str(), "--help" | "help" | "-h")
+        || matches!(tail, [flag] if matches!(flag.as_str(), "--help" | "-h"))
+    {
         println!("{HELP}");
+        return Ok(());
+    }
+    if matches!(command.as_str(), "--version" | "-V") && tail.is_empty() {
+        let version = crate::host_contracts_cli::host_release_version()?;
+        println!(
+            "{}",
+            crate::cli::format_version_line(
+                &version,
+                agistack_plugins::AGISTACK_PLUGIN_API_VERSION
+            )
+        );
         return Ok(());
     }
     let args = Args::parse(tail, command)?;

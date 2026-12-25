@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { checkVersions, officialPlugins } from '../../../scripts/check-market-publication.mjs';
+import { checkVersions, publishedOfficialPlugins } from '../../../scripts/check-market-publication.mjs';
 import { createEphemeralDirs, REPO_ROOT } from './env.mjs';
 import { verifiedIndex, verifiedPackage } from './public_market.mjs';
 
@@ -13,7 +13,7 @@ export const agent = 'agistack.agent-runtime';
 export function candidates() {
   const { parse } = createRequire(join(REPO_ROOT, 'packages/plugin-sdk/package.json'))('smol-toml');
   const root = join(REPO_ROOT, 'plugins');
-  const sources = officialPlugins(root);
+  const sources = publishedOfficialPlugins(root, join(REPO_ROOT, 'market/release-state.json'));
   const parallel = sources.filter(({ id }) => {
     const manifest = parse(readFileSync(join(root, id, 'agistack-plugin.toml'), 'utf8'));
     return manifest.runtime.parallel && id !== router && id !== agent;

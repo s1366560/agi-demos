@@ -6,6 +6,7 @@ import { GeneralSettingsPane } from '@/host/settings/GeneralSettingsPane';
 import type { NotificationPreferences } from '@/host/notifications/preferences';
 import { NotificationSettingsPane } from '@/host/settings/NotificationSettingsPane';
 import { canOpen, categoryOf, common, searchResult, targetOf, type Access } from '@/host/settings/catalog';
+import { localizeSectionName } from '@/host/layout/viewLabels';
 import { UnifiedSettingsAssembler, type UnifiedSettingsAssemblerProps } from '@/host/UnifiedSettingsAssembler';
 import { useI18n } from '@/i18n/localeRuntime';
 import { SlotEntryBoundary, SlotHost } from '@/slots/SlotRegistry';
@@ -131,8 +132,12 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
     { id: 'agent-loop', label: t('settings.cat.agentLoop'), icon: Workflow, keywords: 'agent 智能体 permissions 权限 预设 preset' },
     { id: 'workspace', label: t('settings.cat.workspace'), icon: FolderCog, keywords: 'workspace 工作区 目录 folder sandbox 沙箱 lsp 语言服务器' },
     { id: 'network', label: t('settings.cat.network'), icon: Globe, keywords: 'network 网络 安全 ssrf proxy 代理 白名单 黑名单 allowlist blocklist policy 策略' },
-    ...catalog.filter(s => categoryOf(s).startsWith('section:')).map(s =>
-      ({ id: categoryOf(s), label: s.plugin_name, icon: Sliders, keywords: '' })),
+    ...catalog.filter(s => categoryOf(s).startsWith('section:')).map(s => ({
+      id: categoryOf(s),
+      label: localizeSectionName(t, s.plugin_id, s.plugin_name),
+      icon: Sliders,
+      keywords: s.plugin_name,
+    })),
     { id: 'security', label: t('settings.cat.security'), icon: Shield, keywords: 'users security 用户 角色 租户 权限' },
     { id: 'inspector', label: t('settings.cat.inspector'), icon: Radio, keywords: 'events routes 事件 路由' },
     { id: 'plugins', label: t('settings.cat.plugins'), icon: Boxes, keywords: 'plugins 插件 市场' },
@@ -164,8 +169,11 @@ function SettingsDialog({ initialCategory = 'general', initialTarget, inactiveSe
   const results = term ? catalog.flatMap(section => searchResult(section, term) ?? []) : [];
   const visible = entries.filter(e => !term || (e.keywords + ' ' + e.label).toLowerCase().includes(term));
   const firstAdmin = visible.find(e => ['security', 'inspector', 'plugins'].includes(e.id));
-  const label = (s: Section) => catalog.some(other => other !== s && other.plugin_name === s.plugin_name)
-    ? s.plugin_name + ' · ' + s.plugin_id : s.plugin_name;
+  const label = (s: Section) => {
+    const display = localizeSectionName(t, s.plugin_id, s.plugin_name);
+    return catalog.some(other => other !== s && other.plugin_name === s.plugin_name)
+      ? display + ' · ' + s.plugin_id : display;
+  };
   const link = (s: Section) => <button key={s.plugin_id} type="button" className="btn ghost sm"
     onClick={() => choose(categoryOf(s), s)}>{label(s)}<ArrowUpRight size={12} /></button>;
 
