@@ -116,8 +116,11 @@ impl Ports for TestPorts {
                     }
                 };
                 if should_hold {
-                    self.tool_hold_entered.notify_waiters();
-                    tokio::time::timeout(Duration::from_secs(5), self.tool_hold_release.notified())
+                    let released = self.tool_hold_release.notified();
+                    tokio::pin!(released);
+                    released.as_mut().enable();
+                    self.tool_hold_entered.notify_one();
+                    tokio::time::timeout(Duration::from_secs(5), released)
                         .await
                         .expect("timed out waiting for tool hold release");
                 }
@@ -157,8 +160,11 @@ impl Ports for TestPorts {
                     }
                 };
                 if should_hold {
-                    self.hold_entered.notify_waiters();
-                    tokio::time::timeout(Duration::from_secs(5), self.hold_release.notified())
+                    let released = self.hold_release.notified();
+                    tokio::pin!(released);
+                    released.as_mut().enable();
+                    self.hold_entered.notify_one();
+                    tokio::time::timeout(Duration::from_secs(5), released)
                         .await
                         .expect("timed out waiting for hold release");
                 }
