@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "20261225-lt01-cloud-edge-selector-ux",
+  "summary": "Clarify Local/Cloud execution location and require inline confirmation for cross-environment switches in cloud-edge UI",
+  "changes": [
+    {
+      "plugin_id": "agistack.cloud-edge",
+      "bump": "patch",
+      "prerelease_tag": null,
+      "reason": "LT-01 minimal UI/UX batch: display pre-session host context and inline cross-environment confirmation in ExecutionTargetSelector without changing routing or permissions"
+    }
+  ]
+}
