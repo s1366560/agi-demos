@@ -117,7 +117,7 @@ test('loadBaseline normalizes both release-state.json and DSH v1 market index.js
       { id: 'agistack-plugin-json-tools', version: '2.0.1', versions: [{ version: '2.0.1', prerelease: false, signer_key_id: TRUSTED_KEY_ID, sha256: 'e'.repeat(64) }] },
     ],
   }, null, 2));
-  const dualPlan = JSON.parse(runCli(['plan', '--root', fx.root, '--baseline', validDualIndexPath, '--format', 'json']));
+  const dualPlan = JSON.parse(runCli(['plan', '--root', fx.root, '--baseline', validDualIndexPath, '--changed-files=', '--format', 'json']));
   assert.equal(dualPlan.status, 'NO_CHANGES');
   const reusedAgent = dualPlan.items.find((i) => i.plugin_id === 'agistack.agent-runtime');
   assert.equal(reusedAgent.verdict, 'REUSE_PUBLISHED');
