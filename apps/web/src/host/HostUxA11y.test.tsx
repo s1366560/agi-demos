@@ -137,27 +137,45 @@ describe('Host UX-04 / UX-05 / UX-07: narrow drawer, zh-CN localization, and ARI
     expect(screen.queryByTestId('host-sidebar')).toBeNull();
     expect(screen.queryByTestId('sidebar-drawer-backdrop')).toBeNull();
 
-    // Open overlay drawer
+    // Open overlay drawer and verify focus moves inside while main becomes inert
+    openBtn.focus();
     fireEvent.click(openBtn);
     const drawer = await screen.findByTestId('host-sidebar');
     expect(drawer).toHaveAttribute('role', 'dialog');
     expect(drawer).toHaveAttribute('aria-modal', 'true');
     expect(screen.getByTestId('sidebar-drawer-backdrop')).toBeInTheDocument();
+    expect(screen.getByRole('main')).toHaveAttribute('inert');
+    await waitFor(() => {
+      expect(drawer.contains(document.activeElement)).toBe(true);
+    });
+
+    // Shift+Tab from first control wraps to last focusable control inside the drawer
+    const firstBtn = screen.getByRole('button', { name: 'Collapse sidebar' });
+    const lastBtn = screen.getByTestId('nav-host:settings');
+    firstBtn.focus();
+    fireEvent.keyDown(drawer, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(lastBtn);
+    fireEvent.keyDown(drawer, { key: 'Tab' });
+    expect(document.activeElement).toBe(firstBtn);
 
     // Selecting a navigation view auto-closes the drawer
     fireEvent.click(screen.getByTestId('nav-view-demo.custom:home'));
     await waitFor(() => {
       expect(screen.queryByTestId('host-sidebar')).toBeNull();
       expect(screen.queryByTestId('sidebar-drawer-backdrop')).toBeNull();
+      expect(screen.getByRole('main')).not.toHaveAttribute('inert');
     });
 
-    // Reopen and dismiss via Escape
-    fireEvent.click(screen.getByRole('button', { name: 'Open sidebar' }));
+    // Reopen and dismiss via Escape; verify focus restores to trigger button
+    const triggerBtn = screen.getByRole('button', { name: 'Open sidebar' });
+    triggerBtn.focus();
+    fireEvent.click(triggerBtn);
     await screen.findByTestId('host-sidebar');
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => {
       expect(screen.queryByTestId('host-sidebar')).toBeNull();
       expect(screen.queryByTestId('sidebar-drawer-backdrop')).toBeNull();
+      expect(document.activeElement).toBe(triggerBtn);
     });
   });
 

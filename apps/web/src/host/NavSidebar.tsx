@@ -1,4 +1,4 @@
-import React, { Suspense, useMemo } from 'react';
+import React, { Suspense, useLayoutEffect, useMemo, useRef } from 'react';
 import { Boxes, LogOut, PanelLeft, Settings } from 'lucide-react';
 import { PluginSdkProvider } from '@agistack/plugin-ui-sdk';
 import { ResizeHandle } from '@agistack/ui-primitives';
@@ -15,6 +15,9 @@ import type { UiAssemblyDto } from '@/generated/UiAssemblyDto';
 import type { UiAssemblyViewDto } from '@/generated/UiAssemblyViewDto';
 import type { activePackageWidgets } from '@/plugins/packages';
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export interface NavSidebarProps {
   assembly: UiAssemblyDto;
   canvasViews: readonly UiAssemblyViewDto[];
@@ -28,6 +31,7 @@ export interface NavSidebarProps {
   hostContext: HostViewContext;
   makeSdk: (pluginId: string) => PluginUiSdk;
   onCollapse: () => void;
+  onRestoreFocus?: () => void;
   onSelectView: (viewId: string) => void;
   onOpenSettings: () => void;
   onDragLeft: (delta: number) => void;
@@ -46,12 +50,60 @@ export function NavSidebar({
   hostContext,
   makeSdk,
   onCollapse,
+  onRestoreFocus,
   onSelectView,
   onOpenSettings,
   onDragLeft,
 }: NavSidebarProps): React.JSX.Element {
   const { t } = useI18n();
+  const asideRef = useRef<HTMLElement>(null);
+  const collapseBtnRef = useRef<HTMLButtonElement>(null);
+  const restoreRef = useRef(onRestoreFocus);
+  restoreRef.current = onRestoreFocus;
   const navSections = useMemo(() => groupCanvasViews(canvasViews), [canvasViews]);
+
+  useLayoutEffect(() => {
+    if (!showLeftDrawer) return;
+    const container = asideRef.current;
+    if (!container) return;
+    const previous =
+      document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+        ? document.activeElement
+        : null;
+    if (!container.contains(document.activeElement)) {
+      collapseBtnRef.current?.focus();
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const current = document.activeElement;
+      if (event.shiftKey) {
+        if (current === first || !container.contains(current)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (current === last || !container.contains(current)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    container.addEventListener('keydown', onKeyDown);
+    return () => {
+      container.removeEventListener('keydown', onKeyDown);
+      queueMicrotask(() => {
+        if (asideRef.current?.contains(document.activeElement)) return;
+        if (previous && previous.isConnected && !previous.closest('[inert]')) {
+          previous.focus();
+          return;
+        }
+        restoreRef.current?.();
+      });
+    };
+  }, [showLeftDrawer]);
+
   const handleSelectView = (viewId: string) => {
     onSelectView(viewId);
     if (showLeftDrawer) onCollapse();
@@ -63,6 +115,7 @@ export function NavSidebar({
 
   return (
     <aside
+      ref={asideRef}
       className="sidebar sidebar-v2"
       data-testid="host-sidebar"
       aria-label={t('shell.primarySidebar')}
@@ -73,6 +126,7 @@ export function NavSidebar({
       <div className="brand-header">
         <div className="brand-identity">
           <button
+            ref={collapseBtnRef}
             type="button"
             className="btn ghost icon-only"
             onClick={onCollapse}

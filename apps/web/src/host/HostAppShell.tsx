@@ -106,6 +106,7 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
   const [pluginTab, setPluginTab] = useState<PluginNavigation['tab']>('installed');
   const [overlayId, setOverlayId] = useState<string>();
   const assemblyRef = useRef(assembly);
+  const openSidebarBtnRef = useRef<HTMLButtonElement>(null);
   const closeOverlay = useCallback(() => setOverlayId(undefined), []);
   const [sidebarOpen, setSidebarOpen] = useState(
     () => typeof window === 'undefined' || window.innerWidth <= 0 || window.innerWidth >= SIDEBAR_DRAWER_BREAKPOINT,
@@ -592,20 +593,22 @@ function MountedShell({ health, principal, initialAssembly }: HostSession): Reac
           hostContext={hostContext}
           makeSdk={makeSdk}
           onCollapse={() => setSidebarOpen(false)}
+          onRestoreFocus={() => { if (!openSidebarBtnRef.current?.closest('[inert]')) openSidebarBtnRef.current?.focus(); }}
           onSelectView={setActiveViewId}
           onOpenSettings={() => openSettings('general')}
           onDragLeft={handleDragLeft}
         />
       )}
 
-      <main id="main-content" className="main-workspace" aria-label={t('shell.mainWorkspace')} inert={rightIsFullscreen}>
+      <main id="main-content" className="main-workspace" aria-label={t('shell.mainWorkspace')} inert={rightIsFullscreen || showLeftDrawer}>
         {/* A fullscreen page owns header.actions. Mount a replacement header
             only on failure, never transiently while that page is loading. */}
         {(!isFullscreenPluginView || !!retry(pending)) && (
           <header className="workspace-header" data-testid="host-workspace-header">
             <div className="workspace-header-left">
-              {(!sidebarOpen || columns.leftAutoCollapsed) && (
+              {(!sidebarOpen || columns.leftAutoCollapsed || columns.leftDrawer) && (
                 <button
+                  ref={openSidebarBtnRef}
                   type="button"
                   className="btn ghost icon-only"
                   onClick={() => setSidebarOpen(true)}
