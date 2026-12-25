@@ -20,11 +20,117 @@ function matchesPrefixOrFile(filePosix, prefixOrFile) {
 export function buildCargoLockIndexFromText(text) {
   const lock = parseCargoLock(text);
   const byName = new Map();
+  let allPackagesValid = true;
   for (const pkg of lock.packages) {
+    if (typeof pkg.name !== 'string' || !pkg.name || typeof pkg.version !== 'string' || !pkg.version) {
+      allPackagesValid = false;
+      continue;
+    }
     if (!byName.has(pkg.name)) byName.set(pkg.name, []);
     byName.get(pkg.name).push(pkg);
   }
-  return { byName, packageCount: lock.packages.length };
+  const valid = allPackagesValid && lock.version !== null && lock.version !== undefined && lock.packages.length > 0;
+  return { byName, packageCount: lock.packages.length, version: lock.version, valid };
+}
+
+export function isPnpmLockCompleteHeader(parsed) {
+  return Boolean(
+    parsed
+    && !parsed.hasParseError
+    && parsed.lockfileVersion
+    && parsed.importers.size > 0
+    && parsed.packages.size > 0
+    && parsed.snapshots.size > 0,
+  );
+}
+
+export function resolveExternalLockSubgraphDetailed(
+  lockIndex,
+  workspaceCrateNames,
+  externalRoots,
+  activeWorkspaceCrates = [],
+) {
+  if (!lockIndex || !lockIndex.valid) {
+    return { entries: [], complete: false, missingReasons: ['invalid_or_missing_cargo_lock'] };
+  }
+  const externalRootSet = new Set(externalRoots);
+  const seen = new Set();
+  const stack = [];
+  const entries = [];
+  const seededNames = new Set();
+  const missingReasons = [];
+
+  for (const wsName of [...new Set(activeWorkspaceCrates)].sort()) {
+    const wsPkg = (lockIndex.byName.get(wsName) ?? []).find((p) => !p.source);
+    if (!wsPkg) {
+      missingReasons.push(`missing_workspace_crate:${wsName}`);
+      continue;
+    }
+    const resolvedExtDeps = [];
+    for (const depSpec of wsPkg.dependencies) {
+      const depName = depSpec.split(/\s+/)[0];
+      if (workspaceCrateNames.has(depName) || !externalRootSet.has(depName)) continue;
+      resolvedExtDeps.push(depSpec);
+      seededNames.add(depName);
+      stack.push(depSpec);
+    }
+    if (resolvedExtDeps.length > 0) {
+      entries.push({
+        name: `workspace:${wsName}`,
+        version: 'workspace',
+        checksum: null,
+        dependencies: [...new Set(resolvedExtDeps)].sort(),
+      });
+    }
+  }
+
+  for (const ext of externalRoots) {
+    if (!seededNames.has(ext)) {
+      if (!lockIndex.byName.has(ext)) {
+        missingReasons.push(`missing_external_root:${ext}`);
+      } else {
+        stack.push(ext);
+      }
+    }
+  }
+
+  while (stack.length > 0) {
+    const depSpec = stack.pop();
+    const parts = depSpec.split(/\s+/);
+    const name = parts[0];
+    const verFilter = parts[1] ?? null;
+    const rawSource = parts[2] ?? null;
+    const sourceFilter = rawSource && rawSource.startsWith('(') && rawSource.endsWith(')')
+      ? rawSource.slice(1, -1)
+      : null;
+    if (workspaceCrateNames.has(name)) continue;
+    const candidates = (lockIndex.byName.get(name) ?? []).filter(
+      (p) => (!verFilter || p.version === verFilter) && (!sourceFilter || p.source === sourceFilter),
+    );
+    if (candidates.length === 0) {
+      missingReasons.push(`missing_package:${depSpec}`);
+      continue;
+    }
+    for (const pkg of candidates) {
+      const key = `${pkg.name}@${pkg.version}@${pkg.source ?? ''}@${pkg.checksum ?? ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({
+        name: pkg.name,
+        version: pkg.version,
+        source: pkg.source ?? null,
+        checksum: pkg.checksum ?? null,
+        dependencies: [...pkg.dependencies].sort(),
+      });
+      for (const child of pkg.dependencies) stack.push(child);
+    }
+  }
+  entries.sort((a, b) => `${a.name}@${a.version}@${a.source ?? ''}`.localeCompare(`${b.name}@${b.version}@${b.source ?? ''}`));
+  return {
+    entries,
+    complete: missingReasons.length === 0,
+    missingReasons: [...new Set(missingReasons)].sort(),
+  };
 }
 
 export function isRustOnlyContractFile(relPosix, contractDir) {
@@ -100,7 +206,7 @@ export function resolveBaseCargoLockIndex(repoRoot, baseOid) {
   if (!text) return null;
   try {
     const idx = buildCargoLockIndexFromText(text);
-    return idx.packageCount > 0 ? idx : null;
+    return idx.valid ? idx : null;
   } catch {
     return null;
   }
@@ -111,7 +217,7 @@ export function resolveBasePnpmLockIndex(repoRoot, baseOid) {
   if (!text) return null;
   try {
     const parsed = parsePnpmLock(text);
-    return parsed.importers.size > 0 ? parsed : null;
+    return isPnpmLockCompleteHeader(parsed) ? parsed : null;
   } catch {
     return null;
   }

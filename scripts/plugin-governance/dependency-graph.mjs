@@ -13,9 +13,11 @@ import {
   collectUiContractDepFiles,
   createBaseRefDiffContext,
   isPluginContractTsOnlyFile,
+  isPnpmLockCompleteHeader,
   isRustOnlyContractFile,
+  resolveExternalLockSubgraphDetailed,
 } from './l1-ref-diff.mjs';
-import { parsePnpmLock, resolveUiLockSubgraph } from './pnpm-lock.mjs';
+import { parsePnpmLock, resolveUiLockSubgraphDetailed } from './pnpm-lock.mjs';
 import { parseToml } from './toml.mjs';
 
 export const MULTI_PLATFORM_TARGETS = Object.freeze([
@@ -326,79 +328,19 @@ function resolveCargoClosure(
 
 function buildLockIndex(repoRoot) {
   const lockPath = path.join(repoRoot, 'Cargo.lock');
-  if (!existsSync(lockPath)) return null;
-  return buildCargoLockIndexFromText(readFileSync(lockPath, 'utf8'));
-}
-
-function resolveExternalLockSubgraph(
-  lockIndex,
-  workspaceCrateNames,
-  externalRoots,
-  activeWorkspaceCrates = [],
-) {
-  if (!lockIndex) return [];
-  const externalRootSet = new Set(externalRoots);
-  const seen = new Set();
-  const stack = [];
-  const entries = [];
-  const seededNames = new Set();
-
-  // Seed from active workspace crates' resolved Cargo.lock dependency edges (preserving
-  // exact version disambiguators when multiple versions of an external crate are retained)
-  for (const wsName of [...new Set(activeWorkspaceCrates)].sort()) {
-    const wsPkg = (lockIndex.byName.get(wsName) ?? []).find((p) => !p.source);
-    if (!wsPkg) continue;
-    const resolvedExtDeps = [];
-    for (const depSpec of wsPkg.dependencies) {
-      const depName = depSpec.split(/\s+/)[0];
-      if (workspaceCrateNames.has(depName) || !externalRootSet.has(depName)) continue;
-      resolvedExtDeps.push(depSpec);
-      seededNames.add(depName);
-      stack.push(depSpec);
-    }
-    if (resolvedExtDeps.length > 0) {
-      entries.push({
-        name: `workspace:${wsName}`,
-        version: 'workspace',
-        checksum: null,
-        dependencies: [...new Set(resolvedExtDeps)].sort(),
-      });
-    }
+  if (!existsSync(lockPath)) {
+    return { byName: new Map(), packageCount: 0, version: null, valid: false, status: 'missing', rawHash: null };
   }
-
-  for (const ext of externalRoots) {
-    if (!seededNames.has(ext)) stack.push(ext);
+  const raw = readFileSync(lockPath, 'utf8');
+  const rawHash = sha256Text(raw);
+  try {
+    const idx = buildCargoLockIndexFromText(raw);
+    return idx.valid
+      ? { ...idx, status: 'valid', rawHash }
+      : { ...idx, status: 'invalid', rawHash };
+  } catch {
+    return { byName: new Map(), packageCount: 0, version: null, valid: false, status: 'unparseable', rawHash };
   }
-
-  while (stack.length > 0) {
-    const depSpec = stack.pop();
-    const parts = depSpec.split(/\s+/);
-    const name = parts[0];
-    const verFilter = parts[1] ?? null;
-    const rawSource = parts[2] ?? null;
-    const sourceFilter = rawSource && rawSource.startsWith('(') && rawSource.endsWith(')')
-      ? rawSource.slice(1, -1)
-      : null;
-    if (workspaceCrateNames.has(name)) continue;
-    const candidates = (lockIndex.byName.get(name) ?? []).filter(
-      (p) => (!verFilter || p.version === verFilter) && (!sourceFilter || p.source === sourceFilter),
-    );
-    for (const pkg of candidates) {
-      const key = `${pkg.name}@${pkg.version}@${pkg.source ?? ''}@${pkg.checksum ?? ''}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      entries.push({
-        name: pkg.name,
-        version: pkg.version,
-        source: pkg.source ?? null,
-        checksum: pkg.checksum ?? null,
-        dependencies: [...pkg.dependencies].sort(),
-      });
-      for (const child of pkg.dependencies) stack.push(child);
-    }
-  }
-  entries.sort((a, b) => `${a.name}@${a.version}@${a.source ?? ''}`.localeCompare(`${b.name}@${b.version}@${b.source ?? ''}`));
-  return entries;
 }
 
 function isVersionStrippableManifest(relPath) {
@@ -472,8 +414,18 @@ function collectOwnPackagedFiles(repoRoot, plugin) {
 
 function buildPnpmLockIndex(repoRoot) {
   const lockPath = path.join(repoRoot, 'pnpm-lock.yaml');
-  if (!existsSync(lockPath)) return null;
-  return parsePnpmLock(readFileSync(lockPath, 'utf8'));
+  if (!existsSync(lockPath)) {
+    return { parsed: null, valid: false, status: 'missing', rawHash: null };
+  }
+  const raw = readFileSync(lockPath, 'utf8');
+  const rawHash = sha256Text(raw);
+  try {
+    const parsed = parsePnpmLock(raw);
+    const valid = isPnpmLockCompleteHeader(parsed);
+    return { parsed, valid, status: valid ? 'valid' : 'invalid', rawHash };
+  } catch {
+    return { parsed: null, valid: false, status: 'unparseable', rawHash };
+  }
 }
 
 function resolveUiContractDirs(repoRoot, plugin, allOfficialPlugins) {
@@ -503,7 +455,8 @@ export function resolvePluginGraph(repoRoot, inventory) {
   const crates = loadWorkspaceCrates(root, inventory.workspaceMembers);
   const workspaceCrateNames = new Set(crates.byName.keys());
   const lockIndex = buildLockIndex(root);
-  const pnpmLock = buildPnpmLockIndex(root);
+  const pnpmLockState = buildPnpmLockIndex(root);
+  const requireBundlerImporter = existsSync(path.join(root, 'packages/plugin-bundler/package.json'));
   const nodes = new Map();
 
   for (const plugin of inventory.allPlugins) {
@@ -564,17 +517,20 @@ export function resolvePluginGraph(repoRoot, inventory) {
       const info = crates.byDir.get(dir);
       if (info?.name) activeWorkspaceCrates.push(info.name);
     }
-    const lockSubgraph = resolveExternalLockSubgraph(
-      lockIndex,
-      workspaceCrateNames,
-      externalRoots,
-      activeWorkspaceCrates,
-    );
-    const uiLockSubgraph = usesUiBundler
-      ? resolveUiLockSubgraph(pnpmLock, `${plugin.dir}/ui`, {
+    const usesCargoLock = plugin.origin === 'official'
+      && (plugin.kind === 'wasm_module' || plugin.kind === 'mcp')
+      && (activeWorkspaceCrates.length > 0 || externalRoots.length > 0);
+    const lockRes = usesCargoLock
+      ? resolveExternalLockSubgraphDetailed(lockIndex, workspaceCrateNames, externalRoots, activeWorkspaceCrates)
+      : { entries: [], complete: true, missingReasons: [] };
+    const lockSubgraph = lockRes.entries;
+    const uiLockRes = usesUiBundler
+      ? resolveUiLockSubgraphDetailed(pnpmLockState.parsed, `${plugin.dir}/ui`, {
         externalModules: SHARED_UI_EXTERNAL_MODULES,
+        requireBundlerImporter,
       })
-      : [];
+      : { entries: [], complete: true, missingReasons: [] };
+    const uiLockSubgraph = uiLockRes.entries;
     const depFiles = [];
     for (const dir of workspaceCrateDirs) {
       walkFiles(
@@ -599,13 +555,28 @@ export function resolvePluginGraph(repoRoot, inventory) {
       ? hashFileList(root, depFiles, { stripVersion: true })
       : dependenciesHash;
 
+    const lockSubgraphHash = !usesCargoLock
+      ? sha256Text('[]')
+      : (!lockIndex.valid
+        ? sha256Text(JSON.stringify({ invalid_cargo_lock: lockIndex.status, rawHash: lockIndex.rawHash }))
+        : (!lockRes.complete
+          ? sha256Text(JSON.stringify({ incomplete_cargo_lock: lockRes.missingReasons, entries: lockSubgraph }))
+          : sha256Text(JSON.stringify(lockSubgraph))));
+    const uiLockSubgraphHash = !usesUiBundler
+      ? sha256Text('[]')
+      : (!pnpmLockState.valid
+        ? sha256Text(JSON.stringify({ invalid_pnpm_lock: pnpmLockState.status, rawHash: pnpmLockState.rawHash }))
+        : (!uiLockRes.complete
+          ? sha256Text(JSON.stringify({ incomplete_pnpm_lock: uiLockRes.missingReasons, entries: uiLockSubgraph }))
+          : sha256Text(JSON.stringify(uiLockSubgraph))));
+
     const components = {
       own: hashFileList(root, ownFiles, { stripVersion: false }),
       ownWithoutVersion: hashFileList(root, ownFiles, { stripVersion: true }),
       dependencies: dependenciesHash,
       dependenciesWithoutVersion,
-      lockSubgraph: sha256Text(JSON.stringify(lockSubgraph)),
-      uiLockSubgraph: sha256Text(JSON.stringify(uiLockSubgraph)),
+      lockSubgraph: lockSubgraphHash,
+      uiLockSubgraph: uiLockSubgraphHash,
       toolchain: sha256Text(JSON.stringify(inventory.toolchain)),
     };
     const inputDigest = sha256Text(JSON.stringify({
@@ -634,6 +605,9 @@ export function resolvePluginGraph(repoRoot, inventory) {
       dir: plugin.dir,
       targetVariants,
       workspaceCrateDirs,
+      usesCargoLock,
+      lockSubgraphComplete: lockRes.complete,
+      uiLockSubgraphComplete: uiLockRes.complete,
       externalRoots: [...externalRoots].sort(),
       activeWorkspaceCrates: [...new Set(activeWorkspaceCrates)].sort(),
       uiContractDirs,
@@ -651,8 +625,9 @@ export function resolvePluginGraph(repoRoot, inventory) {
   return {
     repoRoot: root,
     workspaceCrateNames,
-    hasCargoLock: Boolean(lockIndex && lockIndex.packageCount > 0),
-    hasPnpmLock: Boolean(pnpmLock && pnpmLock.importers.size > 0),
+    hasCargoLock: lockIndex.valid,
+    hasPnpmLock: pnpmLockState.valid,
+    requireBundlerImporter,
     nodes,
   };
 }
@@ -727,31 +702,44 @@ export function affectedPluginsForFiles(graph, changedFiles, options = {}) {
       ) {
         add(node.id, `global_input:${file}`);
       }
-      if (file === 'Cargo.lock' && node.lockSubgraph.length > 0) {
+      if (file === 'Cargo.lock' && node.usesCargoLock) {
         const baseLock = refCtx.getBaseCargoLock();
-        if (!baseLock) {
+        if (!graph.hasCargoLock) {
+          add(node.id, 'lockfile:Cargo.lock(missing_or_invalid_head)');
+        } else if (!node.lockSubgraphComplete) {
+          add(node.id, 'lockfile:Cargo.lock(incomplete_head)');
+        } else if (!baseLock) {
           add(node.id, 'lockfile:Cargo.lock');
         } else {
-          const baseSubgraph = resolveExternalLockSubgraph(
+          const baseRes = resolveExternalLockSubgraphDetailed(
             baseLock,
             graph.workspaceCrateNames,
             node.externalRoots,
             node.activeWorkspaceCrates,
           );
-          if (sha256Text(JSON.stringify(baseSubgraph)) !== node.components.lockSubgraph) {
+          if (!baseRes.complete) {
+            add(node.id, 'lockfile:Cargo.lock(incomplete_base)');
+          } else if (sha256Text(JSON.stringify(baseRes.entries)) !== node.components.lockSubgraph) {
             add(node.id, 'lockfile:Cargo.lock(subgraph_changed)');
           }
         }
       }
       if (file === 'pnpm-lock.yaml' && node.uiBundlerDirs.length > 0) {
         const basePnpm = refCtx.getBasePnpmLock();
-        if (!basePnpm) {
+        if (!graph.hasPnpmLock) {
+          add(node.id, 'lockfile:pnpm-lock.yaml(missing_or_invalid_head)');
+        } else if (!node.uiLockSubgraphComplete) {
+          add(node.id, 'lockfile:pnpm-lock.yaml(incomplete_head)');
+        } else if (!basePnpm) {
           add(node.id, 'lockfile:pnpm-lock.yaml');
         } else {
-          const baseUiSubgraph = resolveUiLockSubgraph(basePnpm, `${node.dir}/ui`, {
+          const baseUiRes = resolveUiLockSubgraphDetailed(basePnpm, `${node.dir}/ui`, {
             externalModules: SHARED_UI_EXTERNAL_MODULES,
+            requireBundlerImporter: graph.requireBundlerImporter,
           });
-          if (sha256Text(JSON.stringify(baseUiSubgraph)) !== node.components.uiLockSubgraph) {
+          if (!baseUiRes.complete) {
+            add(node.id, 'lockfile:pnpm-lock.yaml(incomplete_base)');
+          } else if (sha256Text(JSON.stringify(baseUiRes.entries)) !== node.components.uiLockSubgraph) {
             add(node.id, 'lockfile:pnpm-lock.yaml(subgraph_changed)');
           }
         }

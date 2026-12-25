@@ -82,6 +82,8 @@ export function parsePnpmLock(text) {
   const importers = new Map();
   const packages = new Map();
   const snapshots = new Map();
+  let lockfileVersion = null;
+  let hasParseError = false;
 
   let section = null;
   let curImporter = null;
@@ -99,7 +101,15 @@ export function parsePnpmLock(text) {
 
     if (indent === 0) {
       const pair = splitYamlPair(trimmed);
-      section = pair ? pair[0] : null;
+      if (!pair) {
+        hasParseError = true;
+        section = null;
+        continue;
+      }
+      section = pair[0];
+      if (section === 'lockfileVersion' && pair[1]) {
+        lockfileVersion = unquoteYamlKey(pair[1]);
+      }
       curImporter = null;
       curImporterGroup = null;
       curImporterDep = null;
@@ -191,7 +201,7 @@ export function parsePnpmLock(text) {
     }
   }
 
-  return { importers, packages, snapshots };
+  return { lockfileVersion, hasParseError, importers, packages, snapshots };
 }
 
 function resolveSnapshotKey(snapshots, depName, depVer) {
@@ -202,24 +212,35 @@ function resolveSnapshotKey(snapshots, depName, depVer) {
   return combined;
 }
 
-export function resolveUiLockSubgraph(
+export function resolveUiLockSubgraphDetailed(
   pnpmLock,
   pluginUiDir,
-  { externalModules = [], bundlerDir = 'packages/plugin-bundler' } = {},
+  { externalModules = [], bundlerDir = 'packages/plugin-bundler', requireBundlerImporter = false } = {},
 ) {
-  if (!pnpmLock) return [];
+  if (
+    !pnpmLock
+    || pnpmLock.hasParseError
+    || !pnpmLock.lockfileVersion
+    || pnpmLock.importers.size === 0
+    || pnpmLock.packages.size === 0
+    || pnpmLock.snapshots.size === 0
+  ) {
+    return { entries: [], complete: false, missingReasons: ['invalid_or_incomplete_pnpm_lock'] };
+  }
+
   const externalSet = new Set(externalModules);
   const visitedImporters = new Set();
   const visitedSnapshots = new Set();
   const collected = new Map();
   const snapQueue = [];
+  const missingReasons = [];
 
   const enqueueDep = (fromImporterDir, depName, depVer, rootEdges) => {
     if (isExternalModule(depName, externalSet)) return;
     if (depVer.startsWith('link:')) {
       const targetDir = path.posix.normalize(path.posix.join(fromImporterDir, depVer.slice(5)));
       rootEdges.push(`${depName}->link:${targetDir}`);
-      walkImporter(targetDir, { includeBundlerDev: false });
+      walkImporter(targetDir, { includeBundlerDev: false, required: true });
       return;
     }
     const childSnap = resolveSnapshotKey(pnpmLock.snapshots, depName, depVer);
@@ -227,12 +248,15 @@ export function resolveUiLockSubgraph(
     snapQueue.push(childSnap);
   };
 
-  function walkImporter(importerDir, { includeBundlerDev }) {
+  function walkImporter(importerDir, { includeBundlerDev, required = false }) {
     const norm = path.posix.normalize(importerDir);
     if (visitedImporters.has(norm)) return;
     visitedImporters.add(norm);
     const imp = pnpmLock.importers.get(norm);
-    if (!imp) return;
+    if (!imp) {
+      if (required) missingReasons.push(`missing_importer:${norm}`);
+      return;
+    }
     const rootEdges = [];
     for (const [depName, depVer] of imp.dependencies.entries()) {
       enqueueDep(norm, depName, depVer, rootEdges);
@@ -240,8 +264,12 @@ export function resolveUiLockSubgraph(
     for (const [depName, depVer] of imp.optionalDependencies.entries()) {
       enqueueDep(norm, depName, depVer, rootEdges);
     }
-    if (includeBundlerDev && imp.devDependencies.has('vite')) {
-      enqueueDep(norm, 'vite', imp.devDependencies.get('vite'), rootEdges);
+    if (includeBundlerDev) {
+      if (imp.devDependencies.has('vite')) {
+        enqueueDep(norm, 'vite', imp.devDependencies.get('vite'), rootEdges);
+      } else if (required) {
+        missingReasons.push(`missing_bundler_vite:${norm}`);
+      }
     }
     if (rootEdges.length > 0) {
       const importerKey = `importer:${norm}`;
@@ -255,9 +283,9 @@ export function resolveUiLockSubgraph(
     }
   }
 
-  walkImporter(pluginUiDir, { includeBundlerDev: false });
-  if (bundlerDir && pnpmLock.importers.has(bundlerDir)) {
-    walkImporter(bundlerDir, { includeBundlerDev: true });
+  walkImporter(pluginUiDir, { includeBundlerDev: false, required: true });
+  if (bundlerDir && (requireBundlerImporter || pnpmLock.importers.has(bundlerDir))) {
+    walkImporter(bundlerDir, { includeBundlerDev: true, required: requireBundlerImporter });
   }
 
   while (snapQueue.length > 0) {
@@ -272,7 +300,13 @@ export function resolveUiLockSubgraph(
     const canonicalId = canonicalizeSnapshotKey(snapKey, externalSet);
     const pkgMeta = pnpmLock.packages.get(baseKey);
     const resolution = pkgMeta?.resolution ?? null;
+    if (!pkgMeta || !resolution) {
+      missingReasons.push(`missing_package_resolution:${baseKey}`);
+    }
     const snap = pnpmLock.snapshots.get(snapKey) ?? pnpmLock.snapshots.get(baseKey);
+    if (!snap) {
+      missingReasons.push(`missing_snapshot:${snapKey}`);
+    }
     const edges = [];
 
     if (snap) {
@@ -305,5 +339,14 @@ export function resolveUiLockSubgraph(
     }
   }
 
-  return [...collected.values()].sort((a, b) => a.id.localeCompare(b.id));
+  const entries = [...collected.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return {
+    entries,
+    complete: missingReasons.length === 0,
+    missingReasons: [...new Set(missingReasons)].sort(),
+  };
+}
+
+export function resolveUiLockSubgraph(pnpmLock, pluginUiDir, options = {}) {
+  return resolveUiLockSubgraphDetailed(pnpmLock, pluginUiDir, options).entries;
 }

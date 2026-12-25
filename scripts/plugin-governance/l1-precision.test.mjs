@@ -103,6 +103,8 @@ function buildSyntheticWorkspace(dir, overrides = {}) {
     '      vite:',
     '        specifier: ^6.3.5',
     '        version: 6.3.5',
+    '  packages/plugin-contracts: {}',
+    '  plugins/agistack.alpha/contracts: {}',
     '  plugins/agistack.alpha/ui:',
     '    dependencies:',
     "      '@agistack/plugin-contracts':",
