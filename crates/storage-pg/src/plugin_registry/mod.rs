@@ -4,6 +4,7 @@
 
 pub mod artifacts;
 pub mod desired;
+pub mod pins;
 pub mod pins_gc;
 pub mod replicas;
 pub mod sync_broker;
@@ -23,8 +24,8 @@ pub use desired::{
     PluginDesiredSnapshot, PluginMarketIndexRecord, PluginTrustedPublisherRecord,
 };
 pub use pins_gc::{
-    AcquirePinInput, PluginArtifactPinRecord, PluginS3GcQueueEntry, RestoreCleanupSummary,
-    StageGcOptions,
+    AcquirePinInput, BackupBarrierStatus, PluginArtifactPinRecord, PluginS3GcQueueEntry,
+    RestoreCleanupSummary, StageGcOptions,
 };
 pub use replicas::{ClusterSyncSummary, PluginReplicaStateRecord, UpsertReplicaStateInput};
 pub use sync_broker::{
@@ -32,8 +33,8 @@ pub use sync_broker::{
     PLUGIN_SYNC_NOTIFY_CHANNEL,
 };
 pub use tasks::{
-    EnqueuePluginTaskInput, EnqueueTaskOutcome, NewPluginHubLog, PluginHubLogRecord,
-    PluginTaskRecord,
+    EnqueuePluginTaskInput, EnqueueTaskOutcome, FinishPluginTaskInput, NewPluginHubLog,
+    PluginHubLogRecord, PluginTaskRecord,
 };
 
 /// Top-level S3 sub-namespace aligned 1:1 with `agistack-storage-s3::PLUGIN_ARTIFACT_NAMESPACE`.

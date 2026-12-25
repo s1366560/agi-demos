@@ -46,7 +46,9 @@ fn migration_0016_is_expand_only_and_enforces_rfc_invariants() {
         "ON DELETE RESTRICT ON UPDATE RESTRICT",
         "idx_plugin_artifacts_live_dir",
         "idx_plugin_tasks_active_plugin",
+        "idx_plugin_tasks_single_running",
         "idx_plugin_tasks_idempotency",
+        "idx_plugin_s3_gc_queue_active_lease",
         "CHECK (gc_state IN ('staging', 'active', 'deleting', 'deleted'))",
         "CHECK (required_gc_state = 'active')",
     ] {
@@ -428,7 +430,50 @@ async fn pg_live_0016_migrations_cas_composite_fk_tombstone_and_backup_barrier()
         "proj_a GC must never impact proj_b artifact"
     );
 
-    // 6. Concurrent re-upload while g1 is 'deleting' MUST bump to g2 (never reuse g1).
+    // 6. Stage 2 leased claim blocks backup barrier acknowledgement until drained, and freezes
+    // any new claims while the barrier is installed; concurrent re-upload on deleting g1 -> g2
+    // and artifact-first Stage 3 confirm_s3_deleted complete without deadlock.
+    let claimed_gc = reg_a
+        .claim_gc_queue_batch("gc-worker-1", 10_000, 3_050, 10)
+        .await
+        .unwrap();
+    assert_eq!(claimed_gc.len(), 1);
+    assert_eq!(claimed_gc[0].lease_owner.as_deref(), Some("gc-worker-1"));
+
+    // acquire_pin(BackupSnapshot) fails closed while an in-flight Stage 2 deletion lease exists.
+    assert!(reg_a
+        .acquire_pin(&AcquirePinInput {
+            pin_id: "bak-unquiesced".into(),
+            pin_kind: PluginPinKind::BackupSnapshot,
+            archive_sha256: None,
+            holder_id: "backup-job-2".into(),
+            expires_at_ms: 20_000,
+            now_ms: 3_060,
+        })
+        .await
+        .is_err());
+
+    // acquire_backup_barrier installs the freeze pin immediately and reports 1 in-flight deletion.
+    let barrier = reg_a
+        .acquire_backup_barrier(&AcquirePinInput {
+            pin_id: "bak-drain".into(),
+            pin_kind: PluginPinKind::BackupSnapshot,
+            archive_sha256: None,
+            holder_id: "backup-job-2".into(),
+            expires_at_ms: 20_000,
+            now_ms: 3_070,
+        })
+        .await
+        .unwrap();
+    assert!(!barrier.is_quiesced());
+    assert_eq!(barrier.in_flight_gc_deletions, 1);
+    assert!(reg_a
+        .claim_gc_queue_batch("gc-worker-2", 10_000, 3_080, 10)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Concurrent re-upload while g1 is 'deleting' MUST bump to g2 (never reuse g1).
     let reupload = reg_a
         .reserve_artifact_generation(&ReserveArtifactInput {
             now_ms: 3_100,
@@ -453,8 +498,11 @@ async fn pg_live_0016_migrations_cas_composite_fk_tombstone_and_backup_barrier()
     let act2 = reg_a.activate_artifact(SHA_A, 2).await.unwrap().unwrap();
     assert_eq!(act2.gc_state, PluginArtifactGcState::Active);
 
-    // Delayed Stage 3 confirm_s3_deleted for g1 removes g1 outbox WITHOUT regressing active g2!
+    // Delayed artifact-first Stage 3 confirm_s3_deleted for g1 drains the in-flight deletion
+    // and removes the g1 outbox WITHOUT regressing active g2!
     assert!(reg_a.confirm_s3_deleted(SHA_A, 1).await.unwrap());
+    assert_eq!(reg_a.has_in_flight_gc_deletions(3_150).await.unwrap(), 0);
+    assert!(reg_a.release_pin("bak-drain").await.unwrap());
     assert!(reg_a.list_gc_queue(3_200, 10).await.unwrap().is_empty());
     let after_g1_del = reg_a.get_artifact(SHA_A).await.unwrap().unwrap();
     assert_eq!(after_g1_del.storage_generation, 2);
@@ -563,16 +611,16 @@ async fn pg_live_0016_tasks_replicas_restore_cleanup_and_notify_broker() {
         .await
         .unwrap());
     assert!(reg
-        .finish_task(
-            &t1_id,
-            "pod-a",
-            1,
-            PluginTaskStatus::Succeeded,
-            Some(1),
-            None,
-            None,
-            7_200,
-        )
+        .finish_task(&FinishPluginTaskInput {
+            task_id: &t1_id,
+            replica_id: "pod-a",
+            expected_epoch: 1,
+            final_status: PluginTaskStatus::Succeeded,
+            target_desired_revision: Some(1),
+            result_json: None,
+            error_message: None,
+            now_ms: 7_200,
+        })
         .await
         .unwrap()
         .is_none());
@@ -580,6 +628,29 @@ async fn pg_live_0016_tasks_replicas_restore_cleanup_and_notify_broker() {
         .append_task_log(&t1_id, "pod-b", 2, "verified ed25519")
         .await
         .unwrap());
+
+    // Scoped serial FIFO: while task-1 is running with a live lease on pod-b, a second pending
+    // task for a different plugin in the same (project, profile) MUST NOT be claimed concurrently.
+    let t_second_id = format!("task-second-{suffix}");
+    let enq_second = reg
+        .enqueue_task(&EnqueuePluginTaskInput {
+            task_id: t_second_id.clone(),
+            batch_id: None,
+            plugin_id: "agistack.second".into(),
+            operation: PluginTaskOperation::Install,
+            idempotency_key: None,
+            expected_patch_revision: None,
+            request_json: json!({}),
+            now_ms: 7_100,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(enq_second, EnqueueTaskOutcome::Enqueued(_)));
+    let concurrent_claim = reg.claim_next_task("pod-c", 5_000, 3, 7_200).await.unwrap();
+    assert!(
+        concurrent_claim.is_none(),
+        "scoped serial FIFO must block claiming a second task while head lease is live"
+    );
 
     // 2. Replica telemetry + draining exclusion + post-restore cleanup.
     reg.ensure_head(1_000).await.unwrap();
@@ -646,6 +717,28 @@ async fn pg_live_0016_tasks_replicas_restore_cleanup_and_notify_broker() {
         reg.get_task(&t1_id).await.unwrap().unwrap().status,
         PluginTaskStatus::Failed
     );
+
+    // Once the interrupted head task is failed, the queued second task becomes claimable in FIFO order.
+    let second_claim = reg
+        .claim_next_task("pod-c", 5_000, 3, 9_050)
+        .await
+        .unwrap()
+        .expect("second FIFO task becomes claimable once running head terminates");
+    assert_eq!(second_claim.task_id, t_second_id);
+    assert!(reg
+        .finish_task(&FinishPluginTaskInput {
+            task_id: &t_second_id,
+            replica_id: "pod-c",
+            expected_epoch: second_claim.lease_epoch,
+            final_status: PluginTaskStatus::Succeeded,
+            target_desired_revision: Some(1),
+            result_json: None,
+            error_message: None,
+            now_ms: 9_080,
+        })
+        .await
+        .unwrap()
+        .is_some());
 
     // 3. Hub logs bounded append/read + LISTEN/NOTIFY roundtrip.
     let log = reg

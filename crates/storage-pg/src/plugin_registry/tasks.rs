@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{postgres::PgRow, Row};
 
+use crate::sql_util::advisory_lock_key;
+
 use super::{
     is_pg_unique_violation, PgPluginRegistryStore, PluginTaskOperation, PluginTaskStatus,
     MAX_HUB_LOG_ROWS, MAX_TASK_LOG_LINES,
@@ -54,6 +56,18 @@ pub enum EnqueueTaskOutcome {
     Enqueued(PluginTaskRecord),
     Deduplicated(PluginTaskRecord),
     ActivePluginConflict,
+}
+
+#[derive(Debug, Clone)]
+pub struct FinishPluginTaskInput<'a> {
+    pub task_id: &'a str,
+    pub replica_id: &'a str,
+    pub expected_epoch: i64,
+    pub final_status: PluginTaskStatus,
+    pub target_desired_revision: Option<i64>,
+    pub result_json: Option<&'a Value>,
+    pub error_message: Option<&'a str>,
+    pub now_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,9 +259,24 @@ impl PgPluginRegistryStore {
         row.as_ref().map(map_task_row).transpose()
     }
 
-    /// Claim the next eligible FIFO pending task or reclaim a running task whose lease expired
-    /// (`lease_expires_at_ms < now_ms` and `attempt_count < max_attempts`), atomically bumping
-    /// `lease_epoch` and `attempt_count` under `FOR UPDATE SKIP LOCKED`.
+    fn task_queue_lock_key(&self) -> i64 {
+        advisory_lock_key(
+            &format!("plugin_tasks:{}", self.project_id),
+            &self.profile_name,
+        )
+    }
+
+    /// Claim the next eligible FIFO task for `(project_id, profile_name)` while preserving
+    /// strict scoped serial execution (RFC 0001 Section 5.3):
+    /// - Acquires a per-`(project_id, profile_name)` PG advisory transaction lock.
+    /// - If a `running` task already exists in this scope:
+    ///   - While its lease is live (`lease_expires_at_ms >= now_ms`), returns `Ok(None)` so no
+    ///     subsequent pending task can execute out of order.
+    ///   - When its lease has expired and `attempt_count < max_attempts`, reclaims that head task
+    ///     in place (`lease_epoch + 1`, `attempt_count + 1`).
+    ///   - When its lease has expired and `attempt_count >= max_attempts`, returns `Ok(None)`
+    ///     until [`Self::fail_exhausted_expired_tasks`] transitions it to `failed`.
+    /// - Only when zero `running` tasks exist does it claim the earliest `pending` task.
     pub async fn claim_next_task(
         &self,
         replica_id: &str,
@@ -266,34 +295,58 @@ impl PgPluginRegistryStore {
             .begin()
             .await
             .map_err(|e| CoreError::Storage(format!("pg claim task tx: {e}")))?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(self.task_queue_lock_key())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg lock plugin task queue: {e}")))?;
 
-        let candidate: Option<(String,)> = sqlx::query_as(
-            "SELECT task_id FROM plugin_tasks
-             WHERE project_id = $1 AND profile_name = $2
-               AND (
-                   status = 'pending'
-                   OR (status = 'running'
-                       AND lease_expires_at_ms IS NOT NULL
-                       AND lease_expires_at_ms < $3
-                       AND attempt_count < $4)
-               )
+        let running_head: Option<(String, Option<i64>, i32)> = sqlx::query_as(
+            "SELECT task_id, lease_expires_at_ms, attempt_count
+             FROM plugin_tasks
+             WHERE project_id = $1 AND profile_name = $2 AND status = 'running'
              ORDER BY created_at_ms ASC, task_id ASC
              LIMIT 1
-             FOR UPDATE SKIP LOCKED",
+             FOR UPDATE",
         )
         .bind(&self.project_id)
         .bind(&self.profile_name)
-        .bind(now_ms)
-        .bind(max_attempts)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| CoreError::Storage(format!("pg select claimable task: {e}")))?;
+        .map_err(|e| CoreError::Storage(format!("pg inspect running task head: {e}")))?;
 
-        let Some((task_id,)) = candidate else {
-            tx.commit()
+        let target_task_id = match running_head {
+            Some((task_id, lease_expires_at_ms, attempt_count)) => {
+                let lease_live = lease_expires_at_ms.is_some_and(|exp| exp >= now_ms);
+                if lease_live || attempt_count >= max_attempts {
+                    tx.commit().await.map_err(|e| {
+                        CoreError::Storage(format!("pg close busy task queue tx: {e}"))
+                    })?;
+                    return Ok(None);
+                }
+                task_id
+            }
+            None => {
+                let next_pending: Option<(String,)> = sqlx::query_as(
+                    "SELECT task_id FROM plugin_tasks
+                     WHERE project_id = $1 AND profile_name = $2 AND status = 'pending'
+                     ORDER BY created_at_ms ASC, task_id ASC
+                     LIMIT 1
+                     FOR UPDATE",
+                )
+                .bind(&self.project_id)
+                .bind(&self.profile_name)
+                .fetch_optional(&mut *tx)
                 .await
-                .map_err(|e| CoreError::Storage(format!("pg close empty claim tx: {e}")))?;
-            return Ok(None);
+                .map_err(|e| CoreError::Storage(format!("pg select pending task head: {e}")))?;
+                let Some((task_id,)) = next_pending else {
+                    tx.commit()
+                        .await
+                        .map_err(|e| CoreError::Storage(format!("pg close empty claim tx: {e}")))?;
+                    return Ok(None);
+                };
+                task_id
+            }
         };
 
         let expires_at_ms = now_ms.saturating_add(lease_ttl_ms);
@@ -308,7 +361,7 @@ impl PgPluginRegistryStore {
              WHERE task_id = $1
              RETURNING *",
         )
-        .bind(&task_id)
+        .bind(&target_task_id)
         .bind(replica_id.trim())
         .bind(expires_at_ms)
         .bind(now_ms)
@@ -408,20 +461,12 @@ impl PgPluginRegistryStore {
 
     /// Transition a running task to a terminal status (`succeeded`, `failed`, or `cancelled`)
     /// strictly fenced by `(claimed_by_replica, lease_epoch)`.
-    #[allow(clippy::too_many_arguments)]
     pub async fn finish_task(
         &self,
-        task_id: &str,
-        replica_id: &str,
-        expected_epoch: i64,
-        final_status: PluginTaskStatus,
-        target_desired_revision: Option<i64>,
-        result_json: Option<&Value>,
-        error_message: Option<&str>,
-        now_ms: i64,
+        input: &FinishPluginTaskInput<'_>,
     ) -> CoreResult<Option<PluginTaskRecord>> {
         if matches!(
-            final_status,
+            input.final_status,
             PluginTaskStatus::Pending | PluginTaskStatus::Running
         ) {
             return Err(CoreError::Plan(
@@ -444,16 +489,16 @@ impl PgPluginRegistryStore {
                AND lease_epoch = $5
              RETURNING *",
         )
-        .bind(task_id.trim())
+        .bind(input.task_id.trim())
         .bind(&self.project_id)
         .bind(&self.profile_name)
-        .bind(replica_id.trim())
-        .bind(expected_epoch)
-        .bind(final_status.as_str())
-        .bind(target_desired_revision)
-        .bind(result_json)
-        .bind(error_message)
-        .bind(now_ms)
+        .bind(input.replica_id.trim())
+        .bind(input.expected_epoch)
+        .bind(input.final_status.as_str())
+        .bind(input.target_desired_revision)
+        .bind(input.result_json)
+        .bind(input.error_message)
+        .bind(input.now_ms)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| CoreError::Storage(format!("pg finish plugin task: {e}")))?;
@@ -467,6 +512,16 @@ impl PgPluginRegistryStore {
         now_ms: i64,
         reason: &str,
     ) -> CoreResult<u64> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg fail exhausted tasks tx: {e}")))?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(self.task_queue_lock_key())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg lock task queue for fail: {e}")))?;
         let done = sqlx::query(
             "UPDATE plugin_tasks
              SET status = 'failed',
@@ -484,9 +539,12 @@ impl PgPluginRegistryStore {
         .bind(max_attempts)
         .bind(now_ms)
         .bind(reason)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| CoreError::Storage(format!("pg fail exhausted expired tasks: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg commit fail exhausted tasks: {e}")))?;
         Ok(done.rows_affected())
     }
 

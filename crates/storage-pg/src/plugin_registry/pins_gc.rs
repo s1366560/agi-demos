@@ -1,37 +1,16 @@
-//! Strong-reference artifact pins (`plugin_artifact_pins`), three-stage tombstone GC
-//! outbox (`plugin_s3_gc_queue`), and post-restore cleanup (RFC 0001 v1.1 Sections 5.4 & 8.2).
+//! Three-stage tombstone GC outbox (`plugin_s3_gc_queue`), leased Stage 2 deletion claims,
+//! artifact-first Stage 3 deletion confirmation, and post-restore cleanup
+//! (RFC 0001 v1.1 Sections 5.4 & 8.2).
+//!
+//! Deadlock-free total lock order across all plugin artifact & GC transactions:
+//! `gc_barrier_xact_lock(project_id)` -> `plugin_artifacts` -> `plugin_s3_gc_queue`.
 
 use agistack_core::ports::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgRow, Row};
 
-use super::{
-    is_pg_foreign_key_violation, validate_archive_sha256, validate_storage_generation,
-    PgPluginRegistryStore, PluginPinKind,
-};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginArtifactPinRecord {
-    pub project_id: String,
-    pub pin_id: String,
-    pub pin_kind: PluginPinKind,
-    pub archive_sha256: Option<String>,
-    pub holder_id: String,
-    pub expires_at_ms: i64,
-    pub created_at_ms: i64,
-}
-
-#[derive(Debug, Clone)]
-pub struct AcquirePinInput {
-    pub pin_id: String,
-    pub pin_kind: PluginPinKind,
-    /// `None` for project-wide `backup_snapshot` barrier; `Some(sha256)` for artifact-scoped
-    /// pin protected by composite active-state FK (`ON DELETE RESTRICT ON UPDATE RESTRICT`).
-    pub archive_sha256: Option<String>,
-    pub holder_id: String,
-    pub expires_at_ms: i64,
-    pub now_ms: i64,
-}
+pub use super::pins::{AcquirePinInput, BackupBarrierStatus, PluginArtifactPinRecord};
+use super::{validate_archive_sha256, validate_storage_generation, PgPluginRegistryStore};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginS3GcQueueEntry {
@@ -42,6 +21,8 @@ pub struct PluginS3GcQueueEntry {
     pub enqueued_at_ms: i64,
     pub last_attempt_ms: Option<i64>,
     pub attempt_count: i32,
+    pub lease_owner: Option<String>,
+    pub lease_expires_at_ms: Option<i64>,
 }
 
 /// Parameters controlling Stage 1 GC eligibility evaluation.
@@ -62,19 +43,6 @@ pub struct RestoreCleanupSummary {
     pub failed_interrupted_tasks: u64,
 }
 
-fn map_pin_row(row: &PgRow) -> CoreResult<PluginArtifactPinRecord> {
-    let kind_raw: String = row.get("pin_kind");
-    Ok(PluginArtifactPinRecord {
-        project_id: row.get("project_id"),
-        pin_id: row.get("pin_id"),
-        pin_kind: PluginPinKind::parse(&kind_raw)?,
-        archive_sha256: row.get("archive_sha256"),
-        holder_id: row.get("holder_id"),
-        expires_at_ms: row.get("expires_at_ms"),
-        created_at_ms: row.get("created_at_ms"),
-    })
-}
-
 fn map_gc_queue_row(row: &PgRow) -> PluginS3GcQueueEntry {
     PluginS3GcQueueEntry {
         project_id: row.get("project_id"),
@@ -84,119 +52,15 @@ fn map_gc_queue_row(row: &PgRow) -> PluginS3GcQueueEntry {
         enqueued_at_ms: row.get("enqueued_at_ms"),
         last_attempt_ms: row.get("last_attempt_ms"),
         attempt_count: row.get("attempt_count"),
+        lease_owner: row.get("lease_owner"),
+        lease_expires_at_ms: row.get("lease_expires_at_ms"),
     }
 }
 
 impl PgPluginRegistryStore {
-    /// Acquire a strong-reference pin or project-wide `backup_snapshot` barrier.
-    pub async fn acquire_pin(
-        &self,
-        input: &AcquirePinInput,
-    ) -> CoreResult<PluginArtifactPinRecord> {
-        if input.pin_id.trim().is_empty() || input.holder_id.trim().is_empty() {
-            return Err(CoreError::Plan(
-                "plugin artifact pin_id and holder_id must be non-empty".into(),
-            ));
-        }
-        if let Some(sha) = input.archive_sha256.as_deref() {
-            validate_archive_sha256(sha)?;
-        } else if input.pin_kind != PluginPinKind::BackupSnapshot {
-            return Err(CoreError::Plan(
-                "rollback_hold and policy_hold pins require a non-empty archive_sha256".into(),
-            ));
-        }
-        let row = sqlx::query(
-            "INSERT INTO plugin_artifact_pins
-                (project_id, pin_id, pin_kind, required_gc_state, archive_sha256, holder_id, expires_at_ms, created_at_ms)
-             VALUES ($1, $2, $3, 'active', $4, $5, $6, $7)
-             ON CONFLICT (project_id, pin_id) DO UPDATE SET
-                pin_kind = EXCLUDED.pin_kind,
-                archive_sha256 = EXCLUDED.archive_sha256,
-                holder_id = EXCLUDED.holder_id,
-                expires_at_ms = EXCLUDED.expires_at_ms
-             RETURNING *",
-        )
-        .bind(&self.project_id)
-        .bind(input.pin_id.trim())
-        .bind(input.pin_kind.as_str())
-        .bind(input.archive_sha256.as_deref())
-        .bind(input.holder_id.trim())
-        .bind(input.expires_at_ms)
-        .bind(input.now_ms)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| {
-            if is_pg_foreign_key_violation(&e) {
-                CoreError::Plan(format!(
-                    "cannot pin non-active or missing plugin artifact: {e}"
-                ))
-            } else {
-                CoreError::Storage(format!("pg acquire plugin artifact pin: {e}"))
-            }
-        })?;
-        map_pin_row(&row)
-    }
-
-    pub async fn release_pin(&self, pin_id: &str) -> CoreResult<bool> {
-        let done = sqlx::query(
-            "DELETE FROM plugin_artifact_pins
-             WHERE project_id = $1 AND pin_id = $2",
-        )
-        .bind(&self.project_id)
-        .bind(pin_id.trim())
-        .execute(&self.pool)
-        .await
-        .map_err(|e| CoreError::Storage(format!("pg release plugin artifact pin: {e}")))?;
-        Ok(done.rows_affected() > 0)
-    }
-
-    /// Reap expired leaked pins (`expires_at_ms <= now_ms`) so composite FKs only hold
-    /// live references while keeping normal backup/rollback correctness pin-driven.
-    pub async fn prune_expired_pins(&self, now_ms: i64) -> CoreResult<u64> {
-        let done = sqlx::query(
-            "DELETE FROM plugin_artifact_pins
-             WHERE project_id = $1 AND expires_at_ms <= $2",
-        )
-        .bind(&self.project_id)
-        .bind(now_ms)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| CoreError::Storage(format!("pg prune expired plugin pins: {e}")))?;
-        Ok(done.rows_affected())
-    }
-
-    /// Returns `true` when any unexpired `backup_snapshot` barrier is active for this project,
-    /// freezing both Stage 1 tombstoning and Stage 2 physical S3 deletions.
-    pub async fn has_active_backup_barrier(&self, now_ms: i64) -> CoreResult<bool> {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                SELECT 1 FROM plugin_artifact_pins
-                WHERE project_id = $1
-                  AND pin_kind = 'backup_snapshot'
-                  AND expires_at_ms > $2
-             )",
-        )
-        .bind(&self.project_id)
-        .bind(now_ms)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| CoreError::Storage(format!("pg check backup barrier: {e}")))?;
-        Ok(exists)
-    }
-
     /// Stage 1 GC (RFC 0001 v1.1 Section 5.4):
-    /// Atomically transitions eligible unreferenced `'active'` (past `gc_after_ms`) or stale
-    /// `'staging'` (past `staging_orphan_grace_ms`) rows to `gc_state = 'deleting'` and enqueues
-    /// their exact `(project_id, archive_sha256, storage_generation, s3_object_key)` into
-    /// `plugin_s3_gc_queue`.
-    ///
-    /// Hard barriers checked inside the transaction:
-    /// 1. Active `backup_snapshot` pin freezes the entire project pass (returns empty).
-    /// 2. Any reference in `plugin_desired_packages.{current,previous}_archive_sha256` or
-    ///    `plugin_artifact_pins` (also enforced unconditionally by composite `ON UPDATE RESTRICT`).
-    /// 3. Any soft reference in pending/running `plugin_tasks`, live `plugin_replica_state`,
-    ///    retained `session_document_bindings`, live `client_ui_leases`, or non-retired
-    ///    `:policy:` `plugin_journal_state`.
+    /// Serialized against `acquire_backup_barrier` via per-project advisory lock
+    /// (`gc_barrier_xact_lock -> plugin_artifacts -> plugin_s3_gc_queue`).
     pub async fn stage_unreferenced_for_gc(
         &self,
         opts: StageGcOptions,
@@ -209,6 +73,11 @@ impl PgPluginRegistryStore {
             .begin()
             .await
             .map_err(|e| CoreError::Storage(format!("pg stage gc tx: {e}")))?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(self.gc_barrier_lock_key())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg lock gc barrier for stage 1: {e}")))?;
 
         let backup_active: bool = sqlx::query_scalar(
             "SELECT EXISTS (
@@ -351,15 +220,162 @@ impl PgPluginRegistryStore {
         Ok(queued)
     }
 
-    /// List pending S3 deletions from `plugin_s3_gc_queue` (empty when backup barrier is active).
+    /// Stage 2 GC lease claim: atomically claims eligible `plugin_s3_gc_queue` entries under
+    /// `gc_barrier_xact_lock`, returning empty whenever a `backup_snapshot` barrier is active.
+    ///
+    /// S3 deletion workers MUST claim via this method (never delete from read-only `list_gc_queue`)
+    /// so `acquire_backup_barrier` can observe and drain every in-flight S3 deletion cleanly.
+    pub async fn claim_gc_queue_batch(
+        &self,
+        worker_id: &str,
+        lease_ttl_ms: i64,
+        now_ms: i64,
+        limit: i64,
+    ) -> CoreResult<Vec<PluginS3GcQueueEntry>> {
+        if worker_id.trim().is_empty() || lease_ttl_ms <= 0 || limit <= 0 {
+            return Err(CoreError::Plan(
+                "claim_gc_queue_batch requires non-empty worker_id and positive lease_ttl_ms/limit"
+                    .into(),
+            ));
+        }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg claim gc batch tx: {e}")))?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(self.gc_barrier_lock_key())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg lock gc barrier for stage 2: {e}")))?;
+
+        let backup_active: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM plugin_artifact_pins
+                WHERE project_id = $1
+                  AND pin_kind = 'backup_snapshot'
+                  AND expires_at_ms > $2
+             )",
+        )
+        .bind(&self.project_id)
+        .bind(now_ms)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| CoreError::Storage(format!("pg claim gc backup barrier check: {e}")))?;
+        if backup_active {
+            tx.commit()
+                .await
+                .map_err(|e| CoreError::Storage(format!("pg close backup-frozen claim tx: {e}")))?;
+            return Ok(Vec::new());
+        }
+
+        let lease_expires_at_ms = now_ms.saturating_add(lease_ttl_ms);
+        let rows = sqlx::query(
+            "WITH claimed AS (
+                SELECT project_id, archive_sha256, storage_generation
+                FROM plugin_s3_gc_queue
+                WHERE project_id = $1
+                  AND (lease_expires_at_ms IS NULL OR lease_expires_at_ms <= $2)
+                ORDER BY enqueued_at_ms ASC, archive_sha256 ASC, storage_generation ASC
+                LIMIT $3
+                FOR UPDATE SKIP LOCKED
+             )
+             UPDATE plugin_s3_gc_queue q
+             SET lease_owner = $4,
+                 lease_expires_at_ms = $5,
+                 last_attempt_ms = $2,
+                 attempt_count = q.attempt_count + 1
+             FROM claimed c
+             WHERE q.project_id = c.project_id
+               AND q.archive_sha256 = c.archive_sha256
+               AND q.storage_generation = c.storage_generation
+             RETURNING q.*",
+        )
+        .bind(&self.project_id)
+        .bind(now_ms)
+        .bind(limit)
+        .bind(worker_id.trim())
+        .bind(lease_expires_at_ms)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| CoreError::Storage(format!("pg claim s3 gc queue batch: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg commit claim gc batch: {e}")))?;
+        Ok(rows.iter().map(map_gc_queue_row).collect())
+    }
+
+    /// Release an active Stage 2 GC deletion lease early when an S3 delete attempt fails
+    /// without removing the object, allowing pending backup barriers to drain immediately.
+    pub async fn release_gc_lease(
+        &self,
+        archive_sha256: &str,
+        storage_generation: i64,
+        worker_id: &str,
+    ) -> CoreResult<bool> {
+        validate_archive_sha256(archive_sha256)?;
+        validate_storage_generation(storage_generation)?;
+        let done = sqlx::query(
+            "UPDATE plugin_s3_gc_queue
+             SET lease_owner = NULL,
+                 lease_expires_at_ms = NULL
+             WHERE project_id = $1
+               AND archive_sha256 = $2
+               AND storage_generation = $3
+               AND lease_owner = $4",
+        )
+        .bind(&self.project_id)
+        .bind(archive_sha256)
+        .bind(storage_generation)
+        .bind(worker_id.trim())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| CoreError::Storage(format!("pg release s3 gc lease: {e}")))?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// Read-only inspection of pending `plugin_s3_gc_queue` entries (empty when a backup
+    /// barrier is active). For S3 deletion workers, use [`Self::claim_gc_queue_batch`].
     pub async fn list_gc_queue(
         &self,
         now_ms: i64,
         limit: i64,
     ) -> CoreResult<Vec<PluginS3GcQueueEntry>> {
-        if limit <= 0 || self.has_active_backup_barrier(now_ms).await? {
+        if limit <= 0 {
             return Ok(Vec::new());
         }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg list gc queue tx: {e}")))?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(self.gc_barrier_lock_key())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg lock gc barrier for list: {e}")))?;
+
+        let backup_active: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM plugin_artifact_pins
+                WHERE project_id = $1
+                  AND pin_kind = 'backup_snapshot'
+                  AND expires_at_ms > $2
+             )",
+        )
+        .bind(&self.project_id)
+        .bind(now_ms)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| CoreError::Storage(format!("pg list gc backup check: {e}")))?;
+        if backup_active {
+            tx.commit()
+                .await
+                .map_err(|e| CoreError::Storage(format!("pg close backup-frozen list tx: {e}")))?;
+            return Ok(Vec::new());
+        }
+
         let rows = sqlx::query(
             "SELECT * FROM plugin_s3_gc_queue
              WHERE project_id = $1
@@ -368,9 +384,12 @@ impl PgPluginRegistryStore {
         )
         .bind(&self.project_id)
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| CoreError::Storage(format!("pg list s3 gc queue: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg commit list gc queue: {e}")))?;
         Ok(rows.iter().map(map_gc_queue_row).collect())
     }
 
@@ -400,9 +419,11 @@ impl PgPluginRegistryStore {
 
     /// Stage 3 GC (RFC 0001 v1.1 Section 5.4):
     /// Called strictly AFTER physical S3 `DeleteObject(.g<storage_generation>)` succeeded.
-    /// Removes the outbox entry and transitions `plugin_artifacts` to `'deleted'` ONLY if it
-    /// still sits at `(gc_state = 'deleting', storage_generation = $gen)` -- retaining the
-    /// monotonic `storage_generation` watermark and leaving any newer `.g<gen+1>` row untouched.
+    /// Locks `plugin_artifacts` BEFORE deleting `plugin_s3_gc_queue` (matching
+    /// `reserve_artifact_generation` and `stage_unreferenced_for_gc` lock order to avoid
+    /// deadlocks during concurrent re-uploads), transitions matching `(deleting, gen)` to
+    /// `'deleted'` while preserving the monotonic `storage_generation` watermark, and removes
+    /// the outbox row.
     pub async fn confirm_s3_deleted(
         &self,
         archive_sha256: &str,
@@ -416,6 +437,39 @@ impl PgPluginRegistryStore {
             .await
             .map_err(|e| CoreError::Storage(format!("pg confirm s3 deleted tx: {e}")))?;
 
+        // Lock artifact row FIRST to maintain strict `plugin_artifacts -> plugin_s3_gc_queue`
+        // lock order with `reserve_artifact_generation`.
+        let artifact_row: Option<(i64, String)> = sqlx::query_as(
+            "SELECT storage_generation, gc_state
+             FROM plugin_artifacts
+             WHERE project_id = $1 AND archive_sha256 = $2
+             FOR UPDATE",
+        )
+        .bind(&self.project_id)
+        .bind(archive_sha256)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| CoreError::Storage(format!("pg lock artifact for confirm delete: {e}")))?;
+
+        if let Some((cur_gen, cur_state)) = artifact_row {
+            if cur_gen == storage_generation && cur_state == "deleting" {
+                sqlx::query(
+                    "UPDATE plugin_artifacts
+                     SET gc_state = 'deleted'
+                     WHERE project_id = $1
+                       AND archive_sha256 = $2
+                       AND storage_generation = $3
+                       AND gc_state = 'deleting'",
+                )
+                .bind(&self.project_id)
+                .bind(archive_sha256)
+                .bind(storage_generation)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| CoreError::Storage(format!("pg finalize deleted tombstone: {e}")))?;
+            }
+        }
+
         let removed = sqlx::query(
             "DELETE FROM plugin_s3_gc_queue
              WHERE project_id = $1 AND archive_sha256 = $2 AND storage_generation = $3",
@@ -427,21 +481,6 @@ impl PgPluginRegistryStore {
         .await
         .map_err(|e| CoreError::Storage(format!("pg delete s3 gc queue item: {e}")))?;
 
-        sqlx::query(
-            "UPDATE plugin_artifacts
-             SET gc_state = 'deleted'
-             WHERE project_id = $1
-               AND archive_sha256 = $2
-               AND storage_generation = $3
-               AND gc_state = 'deleting'",
-        )
-        .bind(&self.project_id)
-        .bind(archive_sha256)
-        .bind(storage_generation)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| CoreError::Storage(format!("pg finalize deleted tombstone: {e}")))?;
-
         tx.commit()
             .await
             .map_err(|e| CoreError::Storage(format!("pg commit confirm s3 deleted: {e}")))?;
@@ -449,8 +488,8 @@ impl PgPluginRegistryStore {
     }
 
     /// Post-restore PG cleanup (`AgiStackRestore`, RFC 0001 Section 8.2):
-    /// Purges stale `plugin_replica_state` rows and `backup_snapshot` pins, and transitions
-    /// any interrupted `running` tasks to `failed` so ghost replicas/tasks cannot mislead UI.
+    /// Purges stale `plugin_replica_state` rows and `backup_snapshot` pins, clears stale GC
+    /// worker leases, and transitions any interrupted `running` tasks to `failed`.
     pub async fn cleanup_after_restore(
         &self,
         now_ms: i64,
@@ -461,6 +500,11 @@ impl PgPluginRegistryStore {
             .begin()
             .await
             .map_err(|e| CoreError::Storage(format!("pg restore cleanup tx: {e}")))?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(self.gc_barrier_lock_key())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg lock gc barrier for restore: {e}")))?;
 
         let cleared_replicas = sqlx::query(
             "DELETE FROM plugin_replica_state
@@ -482,6 +526,17 @@ impl PgPluginRegistryStore {
         .await
         .map_err(|e| CoreError::Storage(format!("pg clear restored backup pins: {e}")))?
         .rows_affected();
+
+        sqlx::query(
+            "UPDATE plugin_s3_gc_queue
+             SET lease_owner = NULL,
+                 lease_expires_at_ms = NULL
+             WHERE project_id = $1",
+        )
+        .bind(&self.project_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| CoreError::Storage(format!("pg clear restored gc leases: {e}")))?;
 
         let failed_interrupted_tasks = sqlx::query(
             "UPDATE plugin_tasks

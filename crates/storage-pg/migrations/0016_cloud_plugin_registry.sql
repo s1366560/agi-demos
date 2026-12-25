@@ -190,6 +190,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_plugin_tasks_active_plugin
     ON plugin_tasks (project_id, profile_name, plugin_id)
     WHERE status IN ('pending', 'running');
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_plugin_tasks_single_running
+    ON plugin_tasks (project_id, profile_name)
+    WHERE status = 'running';
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_plugin_tasks_idempotency
     ON plugin_tasks (project_id, profile_name, idempotency_key)
     WHERE idempotency_key IS NOT NULL;
@@ -270,8 +274,14 @@ CREATE TABLE IF NOT EXISTS plugin_s3_gc_queue (
     enqueued_at_ms BIGINT NOT NULL,
     last_attempt_ms BIGINT,
     attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    lease_owner TEXT,
+    lease_expires_at_ms BIGINT,
     PRIMARY KEY (project_id, archive_sha256, storage_generation)
 );
 
 CREATE INDEX IF NOT EXISTS idx_plugin_s3_gc_queue_enqueued
     ON plugin_s3_gc_queue (project_id, enqueued_at_ms ASC);
+
+CREATE INDEX IF NOT EXISTS idx_plugin_s3_gc_queue_active_lease
+    ON plugin_s3_gc_queue (project_id, lease_expires_at_ms)
+    WHERE lease_expires_at_ms IS NOT NULL;
