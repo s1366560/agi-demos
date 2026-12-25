@@ -15,6 +15,11 @@ import type { UpdateSessionMetaRequest } from '@agistack/plugin-contracts/genera
 import { useI18n, type HostRuntimeBridgeApi, type PluginUiSdk } from '@agistack/plugin-ui-sdk';
 
 import { useReviewNotifications, type ReviewState } from './useReviewNotifications';
+import {
+  askUserCopy,
+  classifyAskUserResolveError,
+  type ResolveApprovalOutcome,
+} from './askUserFeedback';
 
 type RestoreIssue = 'catalog' | 'history' | 'creation';
 
@@ -43,7 +48,7 @@ export interface AgentRuntimeActions {
     callId: string,
     decision: string,
     text?: string,
-  ) => Promise<void>;
+  ) => Promise<ResolveApprovalOutcome | void>;
 }
 
 interface PendingTargetedRefresh {
@@ -67,7 +72,8 @@ export function useAgentRuntimeController(
   sdk: PluginUiSdk,
   hostRuntime: HostRuntimeBridgeApi,
 ): AgentRuntimeActions {
-  const zh = useI18n().locale === 'zh-CN';
+  const locale = useI18n().locale;
+  const zh = locale === 'zh-CN';
   const { workspace, workspaceRevision, applyDraftMode, createSocket, restoreStage, defaultWorkspaceRoot, refreshByTool, onResume } = useAgentPorts();
   const {session, start, edit, restore, create, finish, sending} = useWorkspaceDraft(workspace,workspaceRevision);
   const wsRef = useRef<SessionSocket | null>(null);
@@ -663,16 +669,21 @@ export function useAgentRuntimeController(
   }, [activeSessionId, client, openCreatedSession]);
 
   const handleResolveApproval = useCallback(
-    async (callId: string, decision: string, text?: string): Promise<void> => {
-      if (!activeSessionId) return;
+    async (callId: string, decision: string, text?: string): Promise<ResolveApprovalOutcome | void> => {
+      if (!activeSessionId) return { status: 'not_submitted' };
       const sid = activeSessionId;
       const state = useSessionStore.getState();
       if (state.resolvingApprovalsBySession[sid]?.[callId]) {
-        return;
+        return { status: 'not_submitted' };
       }
       const approval = state.approvalsBySession[sid]?.find((a) => a.call_id === callId);
       const turn = state.snapshotsBySession[sid]?.current_turn;
-      if (!approval || turn === undefined) { await refreshApprovals(sid); return; }
+      const copy = askUserCopy(locale);
+      if (!approval || turn === undefined) {
+        await refreshApprovals(sid);
+        return { status: 'not_submitted', message: decision === 'answer' ? copy.notSubmittedStale : undefined };
+      }
+      const isQuestion = approval.kind === 'ask_user';
       const storage = owner(sid);
       const id = crypto.randomUUID();
       const epoch = getSessionStoreResetEpoch();
@@ -681,17 +692,26 @@ export function useAgentRuntimeController(
       try {
         if (!await storage.remember({id,kind:'approval',turn})) {
           clearApprovalResolving(sid,callId);
-          return;
+          return { status: 'not_submitted', message: isQuestion ? copy.notSubmittedBlocked : undefined };
         }
-        if (useSessionStore.getState().resolvingApprovalsBySession[sid]?.[callId] === undefined) return;
+        if (useSessionStore.getState().resolvingApprovalsBySession[sid]?.[callId] === undefined) {
+          return { status: 'not_submitted' };
+        }
         await client.resolveApproval(sid, callId, {
           decision, text: text ?? null, operation_id:id, expected_turn:turn, expected_approval_ms:approval.created_at_ms,
         });
         await storage.forget(id);
-      } catch {
-        if (epoch !== getSessionStoreResetEpoch()) return;
+        return { status: 'submitted', message: isQuestion ? copy.received : undefined };
+      } catch (err) {
+        if (epoch !== getSessionStoreResetEpoch()) return { status: 'unconfirmed' };
         clearApprovalResolving(sid, callId);
+        if (isQuestion) {
+          const outcome = classifyAskUserResolveError(err, locale);
+          if (outcome.message) hostRuntime.notify(outcome.message);
+          return outcome;
+        }
         hostRuntime.notify(zh ? '审批结果尚未确认，请核对回执。' : 'Approval outcome unknown. Check the receipt.');
+        return { status: 'unconfirmed' };
       } finally {
         if (epoch === getSessionStoreResetEpoch()) {
           await refreshApprovals(sid);
@@ -705,6 +725,7 @@ export function useAgentRuntimeController(
       owner,
       client,
       hostRuntime,
+      locale,
       zh,
       markApprovalResolving,
       refreshApprovals,

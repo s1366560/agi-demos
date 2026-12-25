@@ -23,7 +23,7 @@ export function AgentChatPluginView({ sdk, host }: ClientPluginViewProps): React
       onCancel={turn => void agentRuntime.handleCancel(turn)}
       onFork={(atSeq) => void agentRuntime.handleFork(atSeq)}
       onResolveApproval={(callId, decision, text) =>
-        void agentRuntime.handleResolveApproval(callId, decision, text)
+        agentRuntime.handleResolveApproval(callId, decision, text)
       }
       onOpenPermissionsSettings={() => host.onOpenSettings('agent-loop', {
         viewId: 'agistack.agent-runtime:permissions-config', tab: 'permissions',

@@ -2,7 +2,7 @@ import { render } from '@/integration/render';
 import { PlanProvider, usePlan } from '@agistack/plan-todo-ui/provider';
 import { useEffect } from 'react';
 import { createPluginUiSdk } from '@/integration/packages';
-import { act, fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatWorkbench } from '@/integration/views';
@@ -411,6 +411,133 @@ describe('ChatWorkbench', () => {
     expect(screen.getByTestId('hitl-resolution-c-bash-1')).toBeInTheDocument();
     expect(screen.getByTestId('running-status')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Stop/i })).toBeInTheDocument();
+  });
+
+  it('keeps ask_user visible while submitting, preserves draft on failure, and shows honest status on receipt', async () => {
+    const store = useSessionStore.getState();
+    store.setActiveSession('sess-ask-ui');
+    let failFirst = true;
+    const askApproval = {
+      call_id: 'c-ask-1',
+      session_id: 'sess-ask-ui',
+      tool_name: 'ask_user',
+      kind: 'ask_user',
+      reason: 'Choose synthetic read-only branch',
+      raw_arguments: '{}',
+      options: ['Option A with long English text for layout verification'],
+      created_at_ms: 1700000000500,
+    };
+    store.setApprovals('sess-ask-ui', [askApproval]);
+
+    const onResolveApproval = vi.fn(async (callId: string, decision: string, text?: string) => {
+      useSessionStore
+        .getState()
+        .markApprovalResolving('sess-ask-ui', callId, 'ask_user', decision, text);
+      if (failFirst) {
+        failFirst = false;
+        useSessionStore.getState().clearApprovalResolving('sess-ask-ui', callId);
+        // Simulate offline/failed refreshApprovals: store approvals remain empty,
+        // yet pure-UI retention keeps the card, draft, and error alert visible.
+        return {
+          status: 'not_submitted' as const,
+          message: 'Question state changed or expired. Your reply was not submitted; your draft is kept and state refreshed.',
+        };
+      }
+      useSessionStore.getState().setApprovals('sess-ask-ui', [askApproval]);
+      return {
+        status: 'submitted' as const,
+        message: 'Reply received. Waiting for the session to continue; receipt alone does not mean the task is complete.',
+      };
+    });
+
+    render(
+      <ChatWorkbench
+        onSend={vi.fn()}
+        onSteer={vi.fn()}
+        onCancel={vi.fn()}
+        onFork={vi.fn()}
+        onResolveApproval={onResolveApproval}
+      />,
+    );
+
+    const input = screen.getByLabelText('Your reply');
+    fireEvent.change(input, { target: { value: 'Synthetic custom reply' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit Answer/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('hitl-question-feedback')).toHaveAttribute('role', 'alert');
+    });
+    expect(screen.getByTestId('approval-card-c-ask-1')).toBeInTheDocument();
+    expect(screen.getByTestId('hitl-question-dismiss')).toBeInTheDocument();
+    expect(input).toHaveValue('Synthetic custom reply');
+
+    fireEvent.click(screen.getByRole('button', { name: /Submit Answer/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('hitl-question-feedback')).toHaveAttribute('role', 'status');
+    });
+    expect(screen.getByTestId('hitl-question-feedback')).toHaveTextContent(
+      'receipt alone does not mean the task is complete',
+    );
+    expect(screen.queryByTestId('hitl-question-dismiss')).not.toBeInTheDocument();
+    expect(input).toHaveValue('');
+    expect(onResolveApproval).toHaveBeenCalledTimes(2);
+
+    // Once the server consumes the ask_user prompt, the card unmounts cleanly.
+    act(() => {
+      useSessionStore.getState().setApprovals('sess-ask-ui', []);
+    });
+    expect(screen.queryByTestId('approval-card-c-ask-1')).not.toBeInTheDocument();
+  });
+
+  it('allows dismissing a retained offline/expired ask_user card to return to the normal composer', async () => {
+    const store = useSessionStore.getState();
+    store.setActiveSession('sess-ask-dismiss');
+    store.setApprovals('sess-ask-dismiss', [
+      {
+        call_id: 'c-ask-exp',
+        session_id: 'sess-ask-dismiss',
+        tool_name: 'ask_user',
+        kind: 'ask_user',
+        reason: 'Expired synthetic question',
+        raw_arguments: '{}',
+        options: [],
+        created_at_ms: 1700000000600,
+      },
+    ]);
+
+    const onResolveApproval = vi.fn(async (callId: string, decision: string, text?: string) => {
+      useSessionStore
+        .getState()
+        .markApprovalResolving('sess-ask-dismiss', callId, 'ask_user', decision, text);
+      useSessionStore.getState().clearApprovalResolving('sess-ask-dismiss', callId);
+      return {
+        status: 'not_submitted' as const,
+        message: 'Question state changed or expired. Your reply was not submitted; your draft is kept and state refreshed.',
+      };
+    });
+
+    render(
+      <ChatWorkbench
+        onSend={vi.fn()}
+        onSteer={vi.fn()}
+        onCancel={vi.fn()}
+        onFork={vi.fn()}
+        onResolveApproval={onResolveApproval}
+      />,
+    );
+
+    const input = screen.getByLabelText('Your reply');
+    fireEvent.change(input, { target: { value: 'Draft to recover' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit Answer/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('hitl-question-dismiss')).toBeInTheDocument();
+    });
+    expect(input).toHaveValue('Draft to recover');
+
+    fireEvent.click(screen.getByTestId('hitl-question-dismiss'));
+    expect(screen.queryByTestId('approval-card-c-ask-exp')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument();
   });
 
   it('keeps Stop and Steer active during tool execution, preserves per-session drafts, and respects IME composition', async () => {

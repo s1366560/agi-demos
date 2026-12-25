@@ -15,6 +15,7 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 
 import { ApprovalCard } from './ApprovalCard';
+import { useAskUserUiState, type ResolveApprovalHandler } from './useAskUserUiState';
 import { ChatStatusCards } from './ChatStatusCards';
 import { ComposerDock } from './composer/ComposerDock';
 import { ComposerGate } from './composer/ComposerGate';
@@ -61,7 +62,7 @@ export interface ChatWorkbenchProps {
   onSteer: (message: string, turn?: number) => void | Promise<boolean | void>;
   onCancel: (turn?: number) => void;
   onFork: (atSeq?: number) => void;
-  onResolveApproval?: (callId: string, decision: string, text?: string) => void | Promise<void>;
+  onResolveApproval?: ResolveApprovalHandler;
   onOpenPermissionsSettings?: () => void;
   onChangeExecutionMode?: (mode: 'execute' | 'plan') => void;
   onApprovePlan?: (approve: boolean, feedback?: string) => void | Promise<void>;
@@ -183,10 +184,14 @@ export function ChatWorkbench({
     () => new Set(Object.keys(resolvingApprovals)),
     [resolvingApprovals],
   );
-  const effectiveApprovals = useMemo(
-    () => approvals.filter((ap) => !resolvingIds.has(ap.call_id)),
-    [approvals, resolvingIds],
+  const askUserUi = useAskUserUiState(
+    activeSessionId,
+    approvals,
+    resolvingIds,
+    locale,
+    onResolveApproval,
   );
+  const effectiveApprovals = askUserUi.visibleApprovals;
   const unresolvedHitlCalls = useMemo(
     () => (snapshot?.pending_hitl_calls ?? []).filter((cid) => !resolvingIds.has(cid)),
     [resolvingIds, snapshot?.pending_hitl_calls],
@@ -470,16 +475,30 @@ export function ChatWorkbench({
           />
         ) : hasHitlGate ? (
           <ComposerGate>
-            {effectiveApprovals.map((ap) => (
-              <ApprovalCard
-                key={ap.call_id}
-                approval={ap}
-                busy={Boolean(resolvingApprovals[ap.call_id])}
-                onResolve={(callId, decision, text) =>
-                  onResolveApproval?.(callId, decision, text)
-                }
-              />
-            ))}
+            {effectiveApprovals.map((ap) => {
+              const isAsk = ap.kind === 'ask_user';
+              return (
+                <ApprovalCard
+                  key={ap.call_id}
+                  approval={ap}
+                  busy={Boolean(resolvingApprovals[ap.call_id])}
+                  draft={isAsk ? askUserUi.draftFor(ap.call_id) : undefined}
+                  onDraftChange={isAsk ? (v) => askUserUi.setDraftFor(ap.call_id, v) : undefined}
+                  feedback={isAsk ? askUserUi.feedbackFor(ap.call_id) : undefined}
+                  onFeedbackChange={
+                    isAsk ? (next) => askUserUi.setFeedbackFor(ap.call_id, next) : undefined
+                  }
+                  onDismiss={
+                    isAsk && askUserUi.canDismiss(ap.call_id)
+                      ? () => askUserUi.dismiss(ap.call_id)
+                      : undefined
+                  }
+                  onResolve={(_callId, decision, text) =>
+                    askUserUi.resolveApproval(ap, decision, text)
+                  }
+                />
+              );
+            })}
 
             {needsReview && activeSessionId && (
               unresolvedHitlCalls.length > 0 ? (
