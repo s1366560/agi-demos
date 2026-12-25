@@ -87,7 +87,7 @@ export const E2E_TEST_OWNER = new Map(
 // so every official plugin always exercises catalog plus its functional E2E suites.
 export const PLUGIN_E2E_SUITES = Object.freeze({
   'agistack.agent-runtime': Object.freeze(['catalog', 'tools-e2e', 'sessions', 'automation']),
-  'agistack.bot': Object.freeze(['catalog', 'tools-e2e', 'sessions', 'automation']),
+  'agistack.bot': Object.freeze(['catalog', 'tools-e2e', 'automation']),
   'agistack.bot-acp': Object.freeze(['catalog', 'automation']),
   'agistack.bot-agent-bridge': Object.freeze(['catalog', 'automation']),
   'agistack.browser': Object.freeze(['catalog', 'tools-e2e']),

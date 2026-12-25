@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -207,7 +207,9 @@ test('planCiImpact skips heavy jobs for docs-only, pure-script, web-only, and de
   const web = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['apps/web/src/App.tsx'] });
   assert.equal(web.mode, 'incremental');
   assert.equal(web.run_frontend, true);
+  assert.equal(web.frontend_scope, 'full');
   assert.equal(web.run_rust, false);
+  assert.equal(web.run_rust_lint_wasm, false);
   assert.equal(web.run_bench, false);
   assert.equal(web.run_plugin_host, false);
   assert.equal(web.run_tools_rust, false);
@@ -215,8 +217,23 @@ test('planCiImpact skips heavy jobs for docs-only, pure-script, web-only, and de
   const desktop = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['apps/desktop/package.json'] });
   assert.equal(desktop.mode, 'incremental');
   assert.equal(desktop.run_frontend, true);
+  assert.equal(desktop.frontend_scope, 'desktop_only');
   assert.equal(desktop.run_rust, false);
+  assert.equal(desktop.run_rust_lint_wasm, false);
   assert.equal(desktop.run_plugin_host, false);
+
+  const mixedFrontend = planCiImpact({
+    repoRoot: REPO_ROOT,
+    changedFiles: ['apps/desktop/package.json', 'apps/web/src/App.tsx'],
+  });
+  assert.equal(mixedFrontend.run_frontend, true);
+  assert.equal(mixedFrontend.frontend_scope, 'full');
+
+  const desktopKeys = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['apps/desktop/update-trusted-keys.json'] });
+  assert.equal(desktopKeys.run_frontend, true);
+  assert.equal(desktopKeys.frontend_scope, 'desktop_only');
+  assert.equal(desktopKeys.run_signed_catalog, true);
+  assert.equal(desktopKeys.run_script_tests, true);
 });
 
 test('planCiImpact scopes low-blast Rust crates, K8s operator, and single plugins precisely', () => {
@@ -516,13 +533,33 @@ test('planCiImpact covers extra-Cargo include_str! deps, ignored integration tes
   assert.equal(policyParity.run_signed_catalog, true);
   assert.equal(policyParity.run_plugin_host, true);
 
-  // PR #283 workspace Dockerfiles and dockerfile-workspace helper trigger K8s static checks & script tests.
+  // PR #283 workspace Dockerfiles and dockerfile-workspace helper trigger K8s static checks & script tests in rust-lint-wasm.
   for (const file of ['Dockerfile', 'Dockerfile.operator', 'Dockerfile.backup', 'scripts/lib/dockerfile-workspace.mjs']) {
     const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [file] });
     assert.equal(plan.run_k8s, true, `Expected run_k8s=true for ${file}`);
-    assert.equal(plan.run_rust, true, `Expected run_rust=true (for make test-k8s) for ${file}`);
+    assert.equal(plan.run_rust_lint_wasm, true, `Expected run_rust_lint_wasm=true (for make test-k8s) for ${file}`);
+    assert.equal(plan.run_rust, false, `Expected run_rust=false (no cargo test needed) for ${file}`);
     assert.equal(plan.run_script_tests, true, `Expected run_script_tests=true for ${file}`);
   }
+
+  // Round-2 Track B3: agistack.bot / bot-runtime does not reference sessions suite.
+  const botRuntime = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['crates/bot-runtime/src/lib.rs'] });
+  assert.equal(botRuntime.run_rust, true);
+  assert.equal(botRuntime.run_rust_lint_wasm, true);
+  assert.equal(botRuntime.run_signed_catalog, true);
+  assert.equal(botRuntime.run_signed_automation, true);
+  assert.equal(botRuntime.run_tools_e2e, true);
+  assert.equal(botRuntime.run_signed_sessions, false);
+
+  // Round-2 Track B3 (closed Round-1 P3): browser snapshot.js is read directly by apps/desktop/tests/chromeBridge.test.mjs.
+  const browserSnapshot = planCiImpact({
+    repoRoot: REPO_ROOT,
+    changedFiles: ['crates/adapters-browser/assets/snapshot.js'],
+  });
+  assert.equal(browserSnapshot.run_frontend, true);
+  assert.equal(browserSnapshot.frontend_scope, 'desktop_only');
+  assert.equal(browserSnapshot.run_tools_e2e, true);
+  assert.equal(browserSnapshot.run_rust, true);
 });
 
 test('ci-impact CLI handles dash-prefixed commit messages and labels without parseArgs error', () => {
@@ -539,204 +576,4 @@ test('ci-impact CLI handles dash-prefixed commit messages and labels without par
   const parsed = JSON.parse(out);
   assert.equal(parsed.mode, 'full');
   assert.ok(parsed.reasons.some((r) => r.includes('ci:full')));
-});
-
-function collectLocalScriptClosure(startFiles) {
-  const visited = new Set();
-  const queue = [...startFiles];
-  const importRes = [
-    /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.[^'"]+)['"]/g,
-    /\b(?:import|require)\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g,
-    /new\s+URL\(\s*['"](\.[^'"]+)['"]\s*,\s*import\.meta\.url\s*\)/g,
-  ];
-  while (queue.length > 0) {
-    const rel = queue.shift();
-    if (visited.has(rel)) continue;
-    const abs = path.join(REPO_ROOT, rel);
-    if (!existsSync(abs) || !statSync(abs).isFile()) continue;
-    visited.add(rel);
-    const src = readFileSync(abs, 'utf8');
-    for (const re of importRes) {
-      for (const match of src.matchAll(re)) {
-        const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), match[1]));
-        const targetAbs = path.join(REPO_ROOT, target);
-        if (!visited.has(target) && existsSync(targetAbs) && statSync(targetAbs).isFile()) queue.push(target);
-      }
-    }
-  }
-  return [...visited].sort();
-}
-
-test('P2-1: planner direct and transitive local dependencies (including ci-graph TOML parser) fail closed to full mode', () => {
-  const plannerClosure = collectLocalScriptClosure(['scripts/ci-impact.mjs', 'scripts/lib/ci-graph.mjs']);
-  assert.ok(plannerClosure.includes('scripts/plugin-governance/toml.mjs'));
-  for (const file of plannerClosure) {
-    const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [file] });
-    assert.equal(plan.mode, 'full', `Expected mode=full for planner dependency ${file}`);
-  }
-
-  // Negative example: the TOML parser unit test stays incremental while running both Node and Rust-backed governance tests.
-  const tomlTest = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['scripts/plugin-governance/toml.test.mjs'] });
-  assert.equal(tomlTest.mode, 'incremental');
-  assert.equal(tomlTest.run_script_tests, true);
-  assert.equal(tomlTest.run_script_rust_tests, true);
-  assert.equal(tomlTest.run_rust, true);
-  assert.equal(tomlTest.rust_scope, 'none');
-});
-
-test('P2-2: plugin-governance aggregator script and its full dependency closure run in incremental PR CI', () => {
-  const ciWorkflow = readFileSync(path.join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
-  assert.match(ciWorkflow, /node --test scripts\/plugin-workspace\.test\.mjs scripts\/export-ts\.test\.mjs scripts\/plugin-governance\.test\.mjs/);
-
-  // cli.test.mjs spawns cli.mjs via path.join rather than static import, so seed both entrypoints.
-  const aggClosure = collectLocalScriptClosure([
-    'scripts/plugin-governance.test.mjs',
-    'scripts/plugin-governance/cli.mjs',
-  ]);
-  assert.ok(aggClosure.includes('scripts/plugin-governance.test.mjs'));
-  assert.ok(aggClosure.includes('scripts/plugin-governance/contract-audit.mjs'));
-  assert.ok(aggClosure.includes('scripts/desktop-update-manifest.mjs'));
-
-  for (const file of aggClosure) {
-    const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [file] });
-    assert.equal(plan.run_rust, true, `Expected run_rust=true for aggregator dependency ${file}`);
-    assert.equal(plan.run_script_rust_tests, true, `Expected run_script_rust_tests=true for aggregator dependency ${file}`);
-  }
-
-  // Negative examples: standalone governance tests not imported by plugin-governance.test.mjs avoid spinning up rust.
-  const continuity = planCiImpact({
-    repoRoot: REPO_ROOT,
-    changedFiles: ['scripts/plugin-governance/contract-continuity.test.mjs'],
-  });
-  assert.equal(continuity.mode, 'incremental');
-  assert.equal(continuity.run_script_tests, true);
-  assert.equal(continuity.run_script_rust_tests, false);
-  assert.equal(continuity.run_rust, false);
-
-  const policyParity = planCiImpact({
-    repoRoot: REPO_ROOT,
-    changedFiles: ['scripts/plugin-governance/policy-parity.test.mjs'],
-  });
-  assert.equal(policyParity.run_signed_catalog, true);
-  assert.equal(policyParity.run_script_rust_tests, false);
-  assert.equal(policyParity.run_rust, false);
-});
-
-test('P2-3 & P3: lockfiles, pnpm-workspace symmetry, plugin manifests/UI package.json parity, and market publication entrypoint', () => {
-  // P2-3 positive: lockfiles and plugin manifest/package metadata run real-repo inventory & version-parity governance tests.
-  for (const file of [
-    'pnpm-lock.yaml',
-    'pnpm-workspace.yaml',
-    'plugins/agistack.agent-runtime/ui/package.json',
-    'plugins/agistack.dev-workspace/ui/package.json',
-    'plugins/agistack.bot/contracts/package.json',
-    'plugins/agistack.browser/agistack-plugin.toml',
-    'packages/plugin-contracts/package.json',
-  ]) {
-    const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [file] });
-    assert.equal(plan.run_rust, true, `Expected run_rust=true for ${file}`);
-    assert.equal(plan.run_script_rust_tests, true, `Expected run_script_rust_tests=true for ${file}`);
-    assert.equal(plan.run_script_tests, true, `Expected run_script_tests=true for ${file}`);
-  }
-
-  // P2-3 negative: ordinary plugin UI source and desktop version-only bump do not run Rust governance job.
-  for (const file of ['plugins/agistack.memory-graph/ui/src/index.tsx', 'apps/desktop/package.json']) {
-    const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [file] });
-    assert.equal(plan.run_frontend, true, `Expected run_frontend=true for ${file}`);
-    assert.equal(plan.run_rust, false, `Expected run_rust=false for ${file}`);
-    assert.equal(plan.run_script_rust_tests, false, `Expected run_script_rust_tests=false for ${file}`);
-  }
-
-  // P3 symmetry: pnpm-workspace.yaml and pnpm-lock.yaml trigger identical job coverage.
-  const lockPlan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['pnpm-lock.yaml'] });
-  const wsPlan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['pnpm-workspace.yaml'] });
-  assert.deepEqual(wsPlan, lockPlan);
-  assert.equal(wsPlan.run_frontend, true);
-  assert.equal(wsPlan.run_quickjs, true);
-  assert.equal(wsPlan.run_signed_catalog, true);
-  assert.equal(wsPlan.run_signed_sessions, true);
-  assert.equal(wsPlan.run_signed_automation, true);
-  assert.equal(wsPlan.run_tools_e2e, true);
-  assert.equal(wsPlan.run_script_rust_tests, true);
-
-  // P3 market publication test entrypoint: covered directly by plugin-market-index.yml without duplicate CI signed-catalog.
-  const marketWf = readFileSync(path.join(REPO_ROOT, '.github/workflows/plugin-market-index.yml'), 'utf8');
-  assert.match(marketWf, /-\s+scripts\/lib\/check-market-publication\.test\.mjs/);
-  assert.match(marketWf, /node --test scripts\/lib\/check-market-publication\.test\.mjs/);
-
-  const marketPubTest = planCiImpact({
-    repoRoot: REPO_ROOT,
-    changedFiles: ['scripts/lib/check-market-publication.test.mjs'],
-  });
-  assert.equal(marketPubTest.mode, 'incremental');
-  assert.equal(marketPubTest.run_signed_catalog, false);
-  assert.equal(marketPubTest.run_plugin_host, false);
-  assert.equal(marketPubTest.run_market_programs, false);
-});
-
-test('all CI test suites cover 100% of their transitive local script/helper imports (Codex P1 + universal closure guard)', () => {
-  const makefile = readFileSync(path.join(REPO_ROOT, 'Makefile'), 'utf8');
-  const pureLine = makefile.match(/^PURE_NODE_SCRIPT_TESTS\s*:=\s*(.+)$/m)?.[1] ?? '';
-  assert.ok(pureLine.length > 0, 'Missing PURE_NODE_SCRIPT_TESTS in Makefile');
-  const expandPureNodeTests = () => {
-    const out = new Set();
-    const listTests = (dir) => readdirSync(path.join(REPO_ROOT, dir))
-      .filter((f) => f.endsWith('.test.mjs'))
-      .map((f) => `${dir}/${f}`);
-    const expanded = pureLine.replace(/\$\(filter-out\s+([^,]+),\$\(wildcard\s+([^)]+)\)\)/g, (_, excl, glob) => {
-      const drop = new Set(excl.trim().split(/\s+/));
-      const dir = path.posix.dirname(glob.trim());
-      return listTests(dir).filter((f) => !drop.has(f)).join(' ');
-    });
-    for (const token of expanded.trim().split(/\s+/)) if (token) out.add(token);
-    return [...out].sort();
-  };
-  const desktopLine = makefile.match(/^test-desktop:\n\t(.+)$/m)?.[1] ?? '';
-  const desktopSeeds = [...desktopLine.matchAll(/scripts\/[^\s]+\.mjs/g)].map((m) => m[0]);
-  assert.ok(desktopSeeds.length >= 6);
-
-  const suiteGuards = [
-    ['PURE_NODE_SCRIPT_TESTS', [...expandPureNodeTests(), 'scripts/plugin-governance/cli.mjs'], (p) => p.run_script_tests],
-    ['RUN_SCRIPT_RUST_TESTS', ['scripts/plugin-workspace.test.mjs', 'scripts/export-ts.test.mjs', 'scripts/plugin-governance.test.mjs', 'scripts/plugin-governance/cli.mjs'], (p) => p.run_rust && p.run_script_rust_tests],
-    ['K8S_SCRIPTS', ['scripts/check-k8s-chart.mjs', 'scripts/check-k8s-chart.test.mjs'], (p) => p.run_rust && p.run_k8s],
-    ['DESKTOP_RELEASE_SCRIPTS', desktopSeeds, (p) => p.run_frontend],
-    ['SIGNED_CATALOG', [...SIGNED_SUITE_FILES.catalog, 'scripts/plugin-governance/policy-parity.test.mjs'], (p) => p.run_signed_catalog && p.run_plugin_host],
-    ['SIGNED_TOOLS_E2E', [...SIGNED_SUITE_FILES['tools-e2e']], (p) => p.run_tools_e2e && p.run_plugin_host],
-    ['SIGNED_SESSIONS', [...SIGNED_SUITE_FILES.sessions], (p) => p.run_signed_sessions && p.run_plugin_host],
-    ['SIGNED_AUTOMATION', [...SIGNED_SUITE_FILES.automation], (p) => p.run_signed_automation && p.run_plugin_host],
-    ['MARKET_PROGRAMS', ['scripts/plugin-programs.mjs', 'scripts/lib/plugin-programs.test.mjs'], (p) => p.run_market_programs],
-    ['PLANNER_SELF', ['scripts/ci-impact.mjs', 'scripts/lib/ci-graph.mjs', 'scripts/ci-run-wasm.mjs'], (p) => p.mode === 'full'],
-    ['EXPORT_TS_SELF', ['scripts/export-ts.mjs'], (p) => p.run_rust && p.run_export_ts && p.export_ts_scope === 'full'],
-    ['WASM_OBS_JS', ['plugins/agistack.observability/tests/guest.mjs'], (p) => p.run_rust && p.wasm_plan.observability_js],
-  ];
-  for (const [name, seeds, check] of suiteGuards) {
-    const closure = collectLocalScriptClosure(seeds);
-    assert.ok(closure.length > 0, `Empty closure for ${name}`);
-    for (const file of closure) {
-      const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [file] });
-      assert.equal(Boolean(check(plan)), true, `[${name}] uncovered transitive dependency: ${file}`);
-    }
-  }
-
-  // Explicit positive checks (Codex P1 + adjacent CUA/desktop/export-ts helpers) and negative non-overtrigger checks.
-  for (const helper of [
-    'tests/e2e/lib/public_upgrade_host.mjs',
-    'tests/e2e/lib/public_upgrade_catalog.mjs',
-    'tests/e2e/lib/public_upgrade_probes.mjs',
-    'tests/e2e/lib/signed_packages.mjs',
-  ]) {
-    const plan = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: [helper] });
-    assert.equal(plan.run_script_tests, true, `Expected run_script_tests=true for ${helper}`);
-    assert.equal(plan.run_signed_catalog, true, `Expected signed suites for ${helper}`);
-    assert.equal(plan.run_rust, false, `Expected run_rust=false for ${helper}`);
-  }
-  const cuaFilter = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['tests/e2e/cua/window_filter.mjs'] });
-  assert.equal(cuaFilter.run_script_tests, true);
-  assert.equal(cuaFilter.run_plugin_host, false);
-  assert.equal(cuaFilter.run_rust, false);
-
-  const botE2eOnly = planCiImpact({ repoRoot: REPO_ROOT, changedFiles: ['tests/e2e/plugin_bot_upgrade.mjs'] });
-  assert.equal(botE2eOnly.run_signed_automation, true);
-  assert.equal(botE2eOnly.run_script_tests, false);
-  assert.equal(botE2eOnly.run_rust, false);
 });

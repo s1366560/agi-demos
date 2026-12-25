@@ -117,6 +117,7 @@ function buildFullPlan(reasons, changedFiles) {
     changed_files_count: changedFiles.length,
     rust_scope: 'full',
     run_rust: true,
+    run_rust_lint_wasm: true,
     rust_packages: [],
     run_script_rust_tests: true,
     run_export_ts: true,
@@ -140,6 +141,7 @@ function buildFullPlan(reasons, changedFiles) {
     run_tools_e2e: true,
     run_plugin_host: true,
     run_frontend: true,
+    frontend_scope: 'full',
     run_script_tests: true,
     run_market_programs: true,
   };
@@ -201,7 +203,8 @@ export function planCiImpact({
 
   let runScriptTests = false;
   let runScriptRustTests = false;
-  let runFrontend = false;
+  let runWebFrontend = false;
+  let runDesktopFrontend = false;
   let runK8s = false;
   let runQuickjs = false;
   let runExportTsFull = false;
@@ -216,6 +219,11 @@ export function planCiImpact({
     const crateDir = findCrateDirForFile(graph, file);
     if (crateDir) {
       directCrates.add(crateDir);
+      classified = true;
+    }
+
+    if (file === 'crates/adapters-browser/assets/snapshot.js') {
+      runDesktopFrontend = true;
       classified = true;
     }
 
@@ -246,10 +254,10 @@ export function planCiImpact({
         || /(?:^|\/)(?:package\.json|tsconfig\.json)$/.test(file)
         || /\.(?:[cm]?[jt]sx?|css)$/.test(file)
       ) {
-        runFrontend = true;
+        runWebFrontend = true;
       }
       if (/^plugins\/agistack\.[^/]+\/contracts\/src\/generated\//.test(file)) {
-        runFrontend = true;
+        runWebFrontend = true;
         generatedDirsTouched.add(`plugins/${pluginId}/contracts/src/generated`);
       }
       if (pluginId === 'agistack.browser' || pluginId === 'agistack.lsp') {
@@ -257,8 +265,17 @@ export function planCiImpact({
       }
     }
 
-    if (/^(?:apps\/web\/|apps\/desktop\/|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)/.test(file)) {
-      runFrontend = true;
+    if (file.startsWith('apps/desktop/')) {
+      runDesktopFrontend = true;
+      classified = true;
+      if (file === 'apps/desktop/update-trusted-keys.json') {
+        signedSuites.add('catalog');
+        runScriptTests = true;
+      }
+    }
+
+    if (/^(?:apps\/web\/|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)/.test(file)) {
+      runWebFrontend = true;
       classified = true;
       if (file.startsWith('apps/web/src/generated/')) {
         runExportTsFull = true;
@@ -273,7 +290,7 @@ export function planCiImpact({
 
     if (/^packages\/([^/]+)\//.test(file)) {
       const pkgDir = file.split('/')[1];
-      runFrontend = true;
+      runWebFrontend = true;
       classified = true;
       if (file.startsWith('packages/plugin-contracts/src/generated/')) {
         generatedDirsTouched.add('packages/plugin-contracts/src/generated');
@@ -316,14 +333,16 @@ export function planCiImpact({
     if (/^scripts\//.test(file)) {
       runScriptTests = true;
       classified = true;
+      if (file.startsWith('scripts/lib/css-hygiene')) {
+        runWebFrontend = true;
+      }
       if (
         file.startsWith('scripts/desktop-')
-        || file.startsWith('scripts/lib/css-hygiene')
         || file === 'scripts/lib/rfc2253-dn.mjs'
         || file === 'scripts/plugin-governance/client-readiness.mjs'
         || file === 'scripts/plugin-governance/semver.mjs'
       ) {
-        runFrontend = true;
+        runDesktopFrontend = true;
       }
       if (file.startsWith('scripts/check-k8s-chart') || file === 'scripts/lib/dockerfile-workspace.mjs') {
         runK8s = true;
@@ -525,7 +544,10 @@ export function planCiImpact({
   }
   const runExportTs = runExportTsFull || exportTsCrates.size > 0;
   const exportTsScope = runExportTsFull ? 'full' : exportTsCrates.size > 0 ? 'scoped' : 'none';
-  if (runExportTs) runFrontend = true;
+  if (runExportTs) runWebFrontend = true;
+
+  const runFrontend = runWebFrontend || runDesktopFrontend;
+  const frontendScope = runWebFrontend ? 'full' : runDesktopFrontend ? 'desktop_only' : 'none';
 
   // Wasm incremental plan.
   const affectedRustPkgSet = new Set(affectedRustPackages);
@@ -542,7 +564,8 @@ export function planCiImpact({
     : affectedRustPackages.length > 0
       ? 'scoped'
       : 'none';
-  const runRust = rustScope !== 'none' || runK8s || runQuickjs || runExportTs || runScriptRustTests || hasAnyWasm;
+  const runRust = rustScope !== 'none' || runExportTs || runScriptRustTests;
+  const runRustLintWasm = rustScope !== 'none' || hasAnyWasm || runK8s || runQuickjs;
 
   const wasmPlan = escalateRustFull
     ? {
@@ -564,7 +587,8 @@ export function planCiImpact({
 
   if (directCrates.size > 0) reasons.push(`changed Rust crates (${directCrates.size}) -> affected (${affectedRustPackages.length})`);
   if (directPlugins.size > 0) reasons.push(`affected plugins: ${[...directPlugins].sort().join(', ')}`);
-  if (runFrontend) reasons.push('frontend/UI/contracts impacted');
+  if (frontendScope === 'desktop_only') reasons.push('desktop shell/release scripts impacted');
+  else if (runFrontend) reasons.push('frontend/UI/contracts impacted');
   if (runK8s) reasons.push('k8s/operator impacted');
   if (runScriptTests) reasons.push('scripts changed');
   if (reasons.length === 0) reasons.push('docs/metadata-only change');
@@ -580,6 +604,7 @@ export function planCiImpact({
     changed_files_count: files.length,
     rust_scope: rustScope,
     run_rust: runRust,
+    run_rust_lint_wasm: runRustLintWasm,
     rust_packages: rustScope === 'scoped' ? affectedRustPackages : [],
     run_script_rust_tests: runScriptRustTests || rustScope !== 'none',
     run_export_ts: runExportTs,
@@ -596,6 +621,7 @@ export function planCiImpact({
     run_tools_e2e: runToolsE2e,
     run_plugin_host: runSignedCatalog || runSignedSessions || runSignedAutomation || runToolsE2e,
     run_frontend: runFrontend,
+    frontend_scope: frontendScope,
     run_script_tests: runScriptTests,
     run_market_programs: runMarketPrograms,
   };
@@ -606,6 +632,7 @@ export function formatGithubOutputs(plan) {
     mode: plan.mode,
     rust_scope: plan.rust_scope,
     run_rust: String(plan.run_rust),
+    run_rust_lint_wasm: String(plan.run_rust_lint_wasm),
     rust_packages: plan.rust_packages.join(','),
     run_script_rust_tests: String(plan.run_script_rust_tests),
     run_export_ts: String(plan.run_export_ts),
@@ -622,6 +649,7 @@ export function formatGithubOutputs(plan) {
     run_tools_e2e: String(plan.run_tools_e2e),
     run_plugin_host: String(plan.run_plugin_host),
     run_frontend: String(plan.run_frontend),
+    frontend_scope: plan.frontend_scope,
     run_script_tests: String(plan.run_script_tests),
     run_market_programs: String(plan.run_market_programs),
   };
@@ -631,6 +659,7 @@ export function formatGithubOutputs(plan) {
 export function formatStepSummary(plan) {
   const rows = [
     ['rust', plan.run_rust ? (plan.rust_scope === 'scoped' ? `run (${plan.rust_packages.length} crates)` : `run (${plan.rust_scope})`) : 'skip'],
+    ['rust-lint-wasm', plan.run_rust_lint_wasm ? (plan.rust_scope === 'scoped' ? `run (${plan.rust_packages.length} crates)` : `run (${plan.rust_scope})`) : 'skip'],
     ['wasm', plan.wasm_plan.mode === 'none' ? 'skip' : `${plan.wasm_plan.mode} (guests: ${plan.wasm_plan.guest_crates.length})`],
     ['export-ts', plan.run_export_ts ? `${plan.export_ts_scope}${plan.export_ts_packages.length ? ` (${plan.export_ts_packages.length} crates)` : ''}` : 'skip'],
     ['k8s', plan.run_k8s ? 'run' : 'skip'],
@@ -642,7 +671,7 @@ export function formatStepSummary(plan) {
     ['signed-sessions', plan.run_signed_sessions ? 'run' : 'skip'],
     ['signed-automation', plan.run_signed_automation ? 'run' : 'skip'],
     ['tools-e2e', plan.run_tools_e2e ? 'run' : 'skip'],
-    ['frontend', plan.run_frontend ? 'run' : 'skip'],
+    ['frontend', plan.run_frontend ? `run (${plan.frontend_scope})` : 'skip'],
     ['script-tests', plan.run_script_tests ? 'run' : 'skip'],
     ['market-programs', plan.run_market_programs ? 'build' : 'skip'],
   ];

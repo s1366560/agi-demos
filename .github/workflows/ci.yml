@@ -21,6 +21,7 @@ jobs:
       mode: ${{ steps.impact.outputs.mode }}
       rust_scope: ${{ steps.impact.outputs.rust_scope }}
       run_rust: ${{ steps.impact.outputs.run_rust }}
+      run_rust_lint_wasm: ${{ steps.impact.outputs.run_rust_lint_wasm }}
       rust_packages: ${{ steps.impact.outputs.rust_packages }}
       run_script_rust_tests: ${{ steps.impact.outputs.run_script_rust_tests }}
       run_export_ts: ${{ steps.impact.outputs.run_export_ts }}
@@ -37,6 +38,7 @@ jobs:
       run_tools_e2e: ${{ steps.impact.outputs.run_tools_e2e }}
       run_plugin_host: ${{ steps.impact.outputs.run_plugin_host }}
       run_frontend: ${{ steps.impact.outputs.run_frontend }}
+      frontend_scope: ${{ steps.impact.outputs.frontend_scope }}
       run_script_tests: ${{ steps.impact.outputs.run_script_tests }}
     steps:
       - uses: actions/checkout@v7
@@ -80,9 +82,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.1
-        with:
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
       - &cargo-cache
         uses: Swatinem/rust-cache@v2
         id: cargo-cache
@@ -94,21 +93,105 @@ jobs:
         name: Exact Cargo cache hit
         if: steps.cargo-cache.outputs.cache-hit == 'true'
         run: echo 'Restored an exact Cargo cache match.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Install cargo-nextest
+        if: ${{ needs.plan.outputs.mode == 'full' || needs.plan.outputs.rust_scope != 'none' }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+          fallback: none
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Check plugin dependencies and repeatable exports before running Rust tests
+        env:
+          CI_MODE: ${{ needs.plan.outputs.mode }}
+          RUST_SCOPE: ${{ needs.plan.outputs.rust_scope }}
+          RUST_PACKAGES: ${{ needs.plan.outputs.rust_packages }}
+          RUN_SCRIPT_RUST_TESTS: ${{ needs.plan.outputs.run_script_rust_tests }}
+          RUN_EXPORT_TS: ${{ needs.plan.outputs.run_export_ts }}
+          EXPORT_TS_SCOPE: ${{ needs.plan.outputs.export_ts_scope }}
+          EXPORT_TS_PACKAGES: ${{ needs.plan.outputs.export_ts_packages }}
+        run: |
+          set -euo pipefail
+          node scripts/plugin-workspace.mjs
+          if [ "$CI_MODE" = "full" ] || [ "$RUN_SCRIPT_RUST_TESTS" = "true" ]; then
+            node --test scripts/plugin-workspace.test.mjs scripts/export-ts.test.mjs scripts/plugin-governance.test.mjs
+          fi
+          if [ "$CI_MODE" = "full" ] || [ "$RUN_EXPORT_TS" = "true" ]; then
+            if [ "$CI_MODE" = "full" ] || [ "$EXPORT_TS_SCOPE" = "full" ]; then
+              node scripts/export-ts.mjs --check
+            else
+              node scripts/export-ts.mjs --check --packages "$EXPORT_TS_PACKAGES"
+            fi
+          fi
+          if [ "$CI_MODE" = "full" ] || [ "$RUST_SCOPE" = "full" ]; then
+            cargo nextest run --workspace --locked --no-tests=pass --no-fail-fast --status-level fail --final-status-level slow
+            cargo test --workspace --locked --doc --quiet
+          elif [ -n "$RUST_PACKAGES" ]; then
+            IFS=',' read -r -a PKGS <<< "$RUST_PACKAGES"
+            ARGS=()
+            for pkg in "${PKGS[@]}"; do
+              ARGS+=(-p "$pkg")
+            done
+            cargo nextest run --locked --no-tests=pass --no-fail-fast --status-level fail --final-status-level slow "${ARGS[@]}"
+            DOC_PKGS="$(node -e '
+              const { execFileSync } = require("node:child_process");
+              const wanted = new Set(process.argv[1].split(",").filter(Boolean));
+              const meta = JSON.parse(execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], { encoding: "utf8", maxBuffer: 32e6 }));
+              const out = meta.packages.filter((p) => wanted.has(p.name) && p.targets.some((t) => t.doctest)).map((p) => p.name);
+              process.stdout.write(out.join(","));
+            ' "$RUST_PACKAGES")"
+            if [ -n "$DOC_PKGS" ]; then
+              IFS=',' read -r -a DPKGS <<< "$DOC_PKGS"
+              DOC_ARGS=()
+              for pkg in "${DPKGS[@]}"; do
+                DOC_ARGS+=(-p "$pkg")
+              done
+              cargo test --locked --doc --quiet "${DOC_ARGS[@]}"
+            fi
+          fi
+
+      - name: Detect changed, deleted and untracked TypeScript contracts
+        run: |
+          changes=$(git status --porcelain --untracked-files=all -- apps/web/src/generated packages/plugin-contracts/src/generated packages/admin-contracts/src/generated 'plugins/*/contracts/src/generated')
+          if [ -n "$changes" ]; then
+            printf '%s\n' "$changes"
+            exit 1
+          fi
+
+  rust-lint-wasm:
+    name: Rust Lint, Wasm32 & Operator
+    needs: plan
+    if: ${{ needs.plan.outputs.run_rust_lint_wasm == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - *cargo-cache
+      - *cache-hit
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
           package-manager-cache: false
 
       - name: Check formatting
+        if: ${{ needs.plan.outputs.mode == 'full' || needs.plan.outputs.rust_scope != 'none' }}
         run: cargo fmt --all -- --check
 
       - name: Strict clippy
+        if: ${{ needs.plan.outputs.mode == 'full' || needs.plan.outputs.rust_scope != 'none' }}
         env:
+          CI_MODE: ${{ needs.plan.outputs.mode }}
           RUST_SCOPE: ${{ needs.plan.outputs.rust_scope }}
           RUST_PACKAGES: ${{ needs.plan.outputs.rust_packages }}
         run: |
           set -euo pipefail
-          if [ "$RUST_SCOPE" = "full" ]; then
+          if [ "$CI_MODE" = "full" ] || [ "$RUST_SCOPE" = "full" ]; then
             cargo clippy --workspace --all-targets -- -D warnings
           elif [ -n "$RUST_PACKAGES" ]; then
             IFS=',' read -r -a PKGS <<< "$RUST_PACKAGES"
@@ -122,6 +205,7 @@ jobs:
           fi
 
       - name: Verify wasm32 core, runtime, ABI and guest SDK
+        if: ${{ needs.plan.outputs.mode == 'full' || !contains(needs.plan.outputs.wasm_plan_json, '"mode":"none"') }}
         env:
           CI_MODE: ${{ needs.plan.outputs.mode }}
           WASM_PLAN_JSON: ${{ needs.plan.outputs.wasm_plan_json }}
@@ -131,43 +215,6 @@ jobs:
             make wasm
           else
             node scripts/ci-run-wasm.mjs --plan-json "$WASM_PLAN_JSON"
-          fi
-
-      - name: Check plugin dependencies and repeatable exports before running Rust tests
-        env:
-          CI_MODE: ${{ needs.plan.outputs.mode }}
-          RUST_SCOPE: ${{ needs.plan.outputs.rust_scope }}
-          RUST_PACKAGES: ${{ needs.plan.outputs.rust_packages }}
-          RUN_SCRIPT_RUST_TESTS: ${{ needs.plan.outputs.run_script_rust_tests }}
-          RUN_EXPORT_TS: ${{ needs.plan.outputs.run_export_ts }}
-          EXPORT_TS_SCOPE: ${{ needs.plan.outputs.export_ts_scope }}
-          EXPORT_TS_PACKAGES: ${{ needs.plan.outputs.export_ts_packages }}
-        run: |
-          set -euo pipefail
-          if [ "$CI_MODE" = "full" ]; then
-            make test-rust
-          else
-            node scripts/plugin-workspace.mjs
-            if [ "$RUN_SCRIPT_RUST_TESTS" = "true" ]; then
-              node --test scripts/plugin-workspace.test.mjs scripts/export-ts.test.mjs scripts/plugin-governance.test.mjs
-            fi
-            if [ "$RUN_EXPORT_TS" = "true" ]; then
-              if [ "$EXPORT_TS_SCOPE" = "full" ]; then
-                node scripts/export-ts.mjs --check
-              else
-                node scripts/export-ts.mjs --check --packages "$EXPORT_TS_PACKAGES"
-              fi
-            fi
-            if [ "$RUST_SCOPE" = "full" ]; then
-              cargo test --workspace --quiet
-            elif [ -n "$RUST_PACKAGES" ]; then
-              IFS=',' read -r -a PKGS <<< "$RUST_PACKAGES"
-              ARGS=()
-              for pkg in "${PKGS[@]}"; do
-                ARGS+=(-p "$pkg")
-              done
-              cargo test --locked --quiet "${ARGS[@]}"
-            fi
           fi
 
       - name: Validate Kubernetes CRDs, Helm chart, and example manifests
@@ -183,14 +230,6 @@ jobs:
         run: |
           pnpm --filter @agistack/plugin-sdk install --frozen-lockfile
           make test-quickjs
-
-      - name: Detect changed, deleted and untracked TypeScript contracts
-        run: |
-          changes=$(git status --porcelain --untracked-files=all -- apps/web/src/generated packages/plugin-contracts/src/generated packages/admin-contracts/src/generated 'plugins/*/contracts/src/generated')
-          if [ -n "$changes" ]; then
-            printf '%s\n' "$changes"
-            exit 1
-          fi
 
   bench:
     name: Compiled latency and RSS benchmarks
@@ -210,7 +249,7 @@ jobs:
   # Keep the original required check names. A skipped dependency only passes when authorized by plan.
   rust-check:
     name: Rust Workspace, Wasm32 & Benchmarks
-    needs: [plan, rust, bench]
+    needs: [plan, rust, rust-lint-wasm, bench]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -224,6 +263,14 @@ jobs:
             test "${{ needs.rust.result }}" = skipped
           else
             echo "Unexpected run_rust output: '${{ needs.plan.outputs.run_rust }}'" >&2
+            exit 1
+          fi
+          if [ "${{ needs.plan.outputs.run_rust_lint_wasm }}" = "true" ]; then
+            test "${{ needs.rust-lint-wasm.result }}" = success
+          elif [ "${{ needs.plan.outputs.run_rust_lint_wasm }}" = "false" ]; then
+            test "${{ needs.rust-lint-wasm.result }}" = skipped
+          else
+            echo "Unexpected run_rust_lint_wasm output: '${{ needs.plan.outputs.run_rust_lint_wasm }}'" >&2
             exit 1
           fi
           if [ "${{ needs.plan.outputs.run_bench }}" = "true" ]; then
@@ -423,13 +470,23 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck web and desktop
-        run: pnpm -r typecheck
+        env:
+          FRONTEND_SCOPE: ${{ needs.plan.outputs.frontend_scope }}
+        run: |
+          set -euo pipefail
+          if [ "$FRONTEND_SCOPE" = "desktop_only" ]; then
+            pnpm --filter @agistack/desktop typecheck
+          else
+            pnpm -r typecheck
+          fi
 
       - name: Test Web, plugin packages and import boundaries
+        if: ${{ needs.plan.outputs.frontend_scope != 'desktop_only' }}
         run: make test-web
 
       - name: Test Electron desktop shell and release scripts
         run: make test-desktop
 
       - name: Build web SPA and enforce <500 KB gzipped JS budget
+        if: ${{ needs.plan.outputs.frontend_scope != 'desktop_only' }}
         run: make ci-web-bundle

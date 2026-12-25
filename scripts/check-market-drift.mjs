@@ -1,0 +1,325 @@
+#!/usr/bin/env node
+// Pure-Node fail-closed drift detector for scheduled Plugin Market Index runs.
+// Verifies live v1/v2 indexes, detached Ed25519 signatures, compatibility policy,
+// checked-in official plugin manifests, and GitHub Releases asset parity without
+// compiling Rust or installing node_modules. Any mismatch or error fails closed
+// to needs_publish=true so the full build-and-verify pipeline runs.
+import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { checkDualIndexPublication, loadCompatibilityPolicy } from './check-market-publication.mjs';
+import { parseToml } from './plugin-governance/toml.mjs';
+
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+const DEFAULT_BASE_URL = 'https://s1366560.github.io/agi-stack';
+
+export function keyIdFromPublicKey(rawPubKey) {
+  return createHash('sha256').update(rawPubKey).digest('hex').slice(0, 32);
+}
+
+export function loadTrustedPublisherKeys(keysPath) {
+  const doc = JSON.parse(readFileSync(keysPath, 'utf8'));
+  const trusted = new Map();
+  if (Array.isArray(doc)) {
+    for (const entry of doc) {
+      if (typeof entry !== 'string' || !entry.trim()) continue;
+      const raw = Buffer.from(entry.trim(), 'base64');
+      if (raw.length === 32) trusted.set(keyIdFromPublicKey(raw), raw);
+    }
+  } else if (doc && typeof doc === 'object') {
+    for (const [keyId, val] of Object.entries(doc)) {
+      const b64 = typeof val === 'string' ? val : val?.public_key_ed25519;
+      if (typeof b64 !== 'string' || !b64.trim()) continue;
+      const raw = Buffer.from(b64.trim(), 'base64');
+      if (raw.length !== 32) throw new Error(`Invalid Ed25519 key length for ${keyId}`);
+      const derived = keyIdFromPublicKey(raw);
+      if (derived !== keyId) throw new Error(`Trusted key ID mismatch: ${keyId} != ${derived}`);
+      trusted.set(derived, raw);
+    }
+  }
+  if (trusted.size === 0) throw new Error(`No trusted publisher keys loaded from ${keysPath}`);
+  return trusted;
+}
+
+export function verifyDetachedIndexSignature(payloadBytes, sigBytes, trustedKeys) {
+  if (!Buffer.isBuffer(payloadBytes) || payloadBytes.length === 0) {
+    throw new Error('Empty index payload');
+  }
+  if (!Buffer.isBuffer(sigBytes) || sigBytes.length === 0 || sigBytes.length > 4096) {
+    throw new Error('Missing or oversized detached signature');
+  }
+  const record = JSON.parse(sigBytes.toString('utf8'));
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    throw new Error('Malformed signature JSON object');
+  }
+  const keys = Object.keys(record).sort();
+  if (keys.join(',') !== 'created_at_utc,key_id,public_key_ed25519,signature') {
+    throw new Error(`Unexpected signature envelope keys: ${keys.join(', ')}`);
+  }
+  const { key_id: keyId, public_key_ed25519: pubB64, created_at_utc: createdAt, signature: sigB64 } = record;
+  if (typeof keyId !== 'string' || typeof pubB64 !== 'string' || typeof createdAt !== 'string' || typeof sigB64 !== 'string') {
+    throw new Error('Signature envelope missing required fields');
+  }
+  if (!createdAt.endsWith('Z') || Number.isNaN(Date.parse(createdAt))) {
+    throw new Error(`Invalid signature timestamp: ${createdAt}`);
+  }
+  const rawPub = Buffer.from(pubB64.trim(), 'base64');
+  if (rawPub.length !== 32) throw new Error('Invalid Ed25519 public key length');
+  if (keyIdFromPublicKey(rawPub) !== keyId) {
+    throw new Error(`Signature key_id ${keyId} does not match embedded public key`);
+  }
+  const trustedRaw = trustedKeys.get(keyId);
+  if (!trustedRaw || !trustedRaw.equals(rawPub)) {
+    throw new Error(`Untrusted market index signer: ${keyId}`);
+  }
+  const sig = Buffer.from(sigB64.trim(), 'base64');
+  const pubKey = createPublicKey({
+    key: Buffer.concat([ED25519_SPKI_PREFIX, rawPub]),
+    format: 'der',
+    type: 'spki',
+  });
+  if (!cryptoVerify(null, payloadBytes, pubKey, sig)) {
+    throw new Error(`Ed25519 signature verification failed for signer ${keyId}`);
+  }
+  return { keyId, createdAt };
+}
+
+export function readOfficialPluginManifests(pluginsDir) {
+  const dirs = readdirSync(pluginsDir)
+    .filter((name) => name.startsWith('agistack.') && existsSync(path.join(pluginsDir, name, 'agistack-plugin.toml')))
+    .sort();
+  if (dirs.length === 0) throw new Error(`No official plugin manifests found in ${pluginsDir}`);
+  return dirs.map((name) => {
+    const manifestPath = path.join(pluginsDir, name, 'agistack-plugin.toml');
+    const parsed = parseToml(readFileSync(manifestPath, 'utf8'));
+    if (parsed.id !== name || typeof parsed.version !== 'string' || !parsed.version) {
+      throw new Error(`Invalid plugin manifest identity in ${manifestPath}`);
+    }
+    return { id: parsed.id, version: parsed.version };
+  });
+}
+
+export function parseGitReleaseSources(sourcesYamlText) {
+  const repos = [];
+  const lines = sourcesYamlText.split(/\r?\n/);
+  let currentKind = null;
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line || line === 'sources:' || line.startsWith('trusted_keys:')) continue;
+    const kindMatch = line.match(/^-\s*kind:\s*(\S+)$/);
+    if (kindMatch) {
+      currentKind = kindMatch[1].replace(/^['"]|['"]$/g, '');
+      if (currentKind !== 'git') {
+        throw new Error(`Unsupported source kind '${currentKind}' for schedule drift preflight`);
+      }
+      continue;
+    }
+    const urlMatch = line.match(/^url:\s*(\S+)$/);
+    if (urlMatch && currentKind === 'git') {
+      const url = urlMatch[1].replace(/^['"]|['"]$/g, '');
+      const ghMatch = url.match(/^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/releases(?:\?.*)?$/);
+      if (!ghMatch) {
+        throw new Error(`Unsupported git release source URL '${url}' for schedule drift preflight`);
+      }
+      repos.push(ghMatch[1]);
+      currentKind = null;
+      continue;
+    }
+    throw new Error(`Unrecognized market/sources.yaml directive: ${line}`);
+  }
+  if (repos.length === 0) throw new Error('No git release sources parsed from market/sources.yaml');
+  return repos;
+}
+
+export function evaluateMarketDrift({
+  v1Bytes,
+  v1SigBytes,
+  v2Bytes,
+  v2SigBytes,
+  trustedKeys,
+  policy,
+  officialReleases,
+  githubReleases,
+}) {
+  const v1Sig = verifyDetachedIndexSignature(v1Bytes, v1SigBytes, trustedKeys);
+  const v2Sig = verifyDetachedIndexSignature(v2Bytes, v2SigBytes, trustedKeys);
+  if (v1Sig.keyId !== v2Sig.keyId) {
+    return { needsPublish: true, reason: `Dual-index signer mismatch: v1=${v1Sig.keyId} vs v2=${v2Sig.keyId}` };
+  }
+
+  const v1 = JSON.parse(v1Bytes.toString('utf8'));
+  const v2 = JSON.parse(v2Bytes.toString('utf8'));
+
+  checkDualIndexPublication({ v1, v2, policy, releases: officialReleases });
+
+  const generatedAtMs = Date.parse(v2.generated_at);
+  if (Number.isNaN(generatedAtMs)) {
+    return { needsPublish: true, reason: `Invalid v2.generated_at timestamp: ${String(v2.generated_at)}` };
+  }
+
+  // Build map of published non-draft .agipkg assets on GitHub Releases.
+  const publishedUrls = new Map();
+  const publishedByTag = new Map();
+  for (const rel of githubReleases) {
+    if (!rel || rel.draft === true) continue;
+    const tag = String(rel.tag_name ?? '');
+    for (const asset of rel.assets ?? []) {
+      const name = String(asset?.name ?? '');
+      const url = String(asset?.browser_download_url ?? '');
+      if (!name.endsWith('.agipkg') || !url) continue;
+      publishedUrls.set(url, { tag, name, updatedAt: asset.updated_at ?? rel.published_at ?? null });
+      if (!publishedByTag.has(tag)) publishedByTag.set(tag, new Set());
+      publishedByTag.get(tag).add(name);
+    }
+  }
+
+  // Verify every checked-in official plugin release exists on GitHub Releases.
+  for (const { id, version } of officialReleases) {
+    const tag = `${id}@${version}`;
+    const expectedAsset = `${id}-${version}.agipkg`;
+    if (!publishedByTag.get(tag)?.has(expectedAsset)) {
+      return { needsPublish: true, reason: `Missing GitHub Release asset ${expectedAsset} under tag ${tag}` };
+    }
+  }
+
+  // Compare live v2 indexed download_urls against GitHub Releases assets and check freshness.
+  const indexedUrls = new Set();
+  for (const pkg of v2.packages ?? []) {
+    for (const ver of pkg.versions ?? []) {
+      indexedUrls.add(ver.download_url);
+    }
+  }
+
+  const unindexedAssets = [];
+  const staleAssets = [];
+  for (const [url, meta] of publishedUrls) {
+    if (!indexedUrls.has(url)) {
+      unindexedAssets.push(`${meta.tag}/${meta.name}`);
+      continue;
+    }
+    if (meta.updatedAt) {
+      const updatedMs = Date.parse(meta.updatedAt);
+      if (!Number.isNaN(updatedMs) && updatedMs > generatedAtMs) {
+        staleAssets.push(`${meta.tag}/${meta.name} (updated ${meta.updatedAt} > index ${v2.generated_at})`);
+      }
+    }
+  }
+
+  const orphanedUrls = [];
+  for (const url of indexedUrls) {
+    if (!publishedUrls.has(url)) {
+      orphanedUrls.push(url);
+    }
+  }
+
+  if (unindexedAssets.length > 0) {
+    return {
+      needsPublish: true,
+      reason: `Unindexed GitHub Release .agipkg asset(s): ${unindexedAssets.slice(0, 5).join(', ')}`,
+    };
+  }
+  if (orphanedUrls.length > 0) {
+    return {
+      needsPublish: true,
+      reason: `Indexed download_url(s) missing from GitHub Releases: ${orphanedUrls.slice(0, 5).join(', ')}`,
+    };
+  }
+  if (staleAssets.length > 0) {
+    return {
+      needsPublish: true,
+      reason: `Release asset(s) updated after live index generation: ${staleAssets.slice(0, 3).join(', ')}`,
+    };
+  }
+
+  return {
+    needsPublish: false,
+    reason: `Zero drift: ${officialReleases.length} official plugins, ${indexedUrls.size} signed assets, and dual v1/v2 indexes verified intact (generated_at=${v2.generated_at}, signer=${v2Sig.keyId}).`,
+    stats: {
+      officialPlugins: officialReleases.length,
+      indexedAssets: indexedUrls.size,
+      generatedAt: v2.generated_at,
+      signerKeyId: v2Sig.keyId,
+    },
+  };
+}
+
+async function fetchBytes(url) {
+  const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(30000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+function fetchGitHubReleases(repo) {
+  const raw = execFileSync('gh', ['api', '--paginate', '--slurp', `repos/${repo}/releases?per_page=100`], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const pages = JSON.parse(raw);
+  return Array.isArray(pages) ? pages.flat() : [];
+}
+
+async function runCli() {
+  const { values } = parseArgs({
+    options: {
+      root: { type: 'string', default: process.cwd() },
+      'base-url': { type: 'string', default: DEFAULT_BASE_URL },
+      'github-output': { type: 'string' },
+      'step-summary': { type: 'string' },
+    },
+  });
+
+  const root = path.resolve(values.root);
+  const baseUrl = values['base-url'].replace(/\/+$/, '');
+  let result;
+
+  try {
+    const repos = parseGitReleaseSources(readFileSync(path.join(root, 'market/sources.yaml'), 'utf8'));
+    const trustedKeys = loadTrustedPublisherKeys(path.join(root, 'market/trusted-publishers.json'));
+    const policy = loadCompatibilityPolicy(path.join(root, 'market/host-compatibility.json'));
+    const officialReleases = readOfficialPluginManifests(path.join(root, 'plugins'));
+
+    const [v1Bytes, v1SigBytes, v2Bytes, v2SigBytes] = await Promise.all([
+      fetchBytes(`${baseUrl}/index.json`),
+      fetchBytes(`${baseUrl}/index.json.sig`),
+      fetchBytes(`${baseUrl}/v2/index.json`),
+      fetchBytes(`${baseUrl}/v2/index.json.sig`),
+    ]);
+
+    const githubReleases = repos.flatMap((repo) => fetchGitHubReleases(repo));
+    result = evaluateMarketDrift({
+      v1Bytes,
+      v1SigBytes,
+      v2Bytes,
+      v2SigBytes,
+      trustedKeys,
+      policy,
+      officialReleases,
+      githubReleases,
+    });
+  } catch (error) {
+    result = {
+      needsPublish: true,
+      reason: `Fail-closed preflight error: ${error?.message || String(error)}`,
+    };
+  }
+
+  if (values['github-output']) {
+    appendFileSync(values['github-output'], `needs_publish=${result.needsPublish ? 'true' : 'false'}\n`);
+  }
+  if (values['step-summary']) {
+    const status = result.needsPublish ? 'full publish required' : 'no-op (verified intact)';
+    appendFileSync(
+      values['step-summary'],
+      `### Scheduled Market Drift Preflight\n\n- Decision: \`needs_publish=${result.needsPublish}\` (${status})\n- Details: ${result.reason}\n\n`,
+    );
+  }
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await runCli();
+}
