@@ -13,6 +13,9 @@ projections = []
 host_api = "^0.2.0"
 platforms = ["*"]
 
+[compatibility.service_contracts]
+bot = "^2.1.0"
+
 [runtime]
 parallel = true
 kind = "wasm_module"

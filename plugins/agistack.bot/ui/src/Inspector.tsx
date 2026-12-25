@@ -61,9 +61,10 @@ interface Props {
 
 function CancelAction({ task, control }: { task: BotTask; control: BotClient['control'] }) {
   const { bt } = useBotI18n();
-  const { working, submit } = useDecision(task, control);
-  return <button className="btn danger sm" disabled={working} onClick={() => void submit('cancel')}>
-    {bt('bot.inspector.cancelTask')}
+  const { working, pendingAction, acceptedAction, submit } = useDecision(task, control);
+  const stopping = task.state === 'cancelling' || pendingAction === 'cancel' || acceptedAction === 'cancel';
+  return <button className="btn danger sm" aria-label={bt('bot.inspector.cancelTask')} disabled={working || task.state === 'cancelling'} onClick={() => void submit('cancel')}>
+    {stopping ? bt('bot.activity.stopping') : bt('bot.inspector.cancelTask')}
   </button>;
 }
 

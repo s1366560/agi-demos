@@ -65,12 +65,47 @@ export function HeaderIsland({
   const [openPod, setOpenPod] = useState<'approvals' | 'work' | 'goal' | null>(null);
   const [approvalIdx, setApprovalIdx] = useState(0);
   const [showMemoryNotice, setShowMemoryNotice] = useState(false);
+  const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const stoppingRef = useRef(new Set<string>());
+  const mountedRef = useRef(true);
   const conversationKey = room ? 'room:' + room.id : bot ? 'bot:' + bot.id : '';
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     setOpenPod(null);
     setApprovalIdx(0);
   }, [conversationKey]);
+
+  async function handleStopTask(item: BotTask) {
+    if (item.state === 'cancelling' || stoppingRef.current.has(item.task_id)) return;
+    stoppingRef.current.add(item.task_id);
+    setStoppingIds((prev) => new Set(prev).add(item.task_id));
+    try {
+      await client.control({
+        action: 'cancel',
+        task_id: item.task_id,
+        expected_revision: item.revision,
+      });
+    } catch (err) {
+      client.setError(errorText(err, client.getLocale()));
+    } finally {
+      stoppingRef.current.delete(item.task_id);
+      if (mountedRef.current) {
+        setStoppingIds((prev) => {
+          if (!prev.has(item.task_id)) return prev;
+          const next = new Set(prev);
+          next.delete(item.task_id);
+          return next;
+        });
+      }
+    }
+  }
 
   const lastGoalSignal = useRef(openGoalSignal);
 
@@ -296,24 +331,29 @@ export function HeaderIsland({
   }
 
   if (!statusOnly && hasConversation && runningTasks.length > 0) {
-    const workLabel = room
-      ? bt(
-          (workingBots.length || runningTasks.length) === 1
-            ? 'bot.island.memberWorkingSingle'
-            : 'bot.island.memberWorkingPlural',
-          { count: workingBots.length || runningTasks.length },
-        )
-      : bt(
-          runningTasks.length === 1 ? 'bot.island.tasksRunningSingle' : 'bot.island.tasksRunningPlural',
-          { count: runningTasks.length },
-        );
+    const allStopping = runningTasks.every(
+      (item) => item.state === 'cancelling' || stoppingIds.has(item.task_id),
+    );
+    const workLabel = allStopping
+      ? bt('bot.activity.stopping')
+      : room
+        ? bt(
+            (workingBots.length || runningTasks.length) === 1
+              ? 'bot.island.memberWorkingSingle'
+              : 'bot.island.memberWorkingPlural',
+            { count: workingBots.length || runningTasks.length },
+          )
+        : bt(
+            runningTasks.length === 1 ? 'bot.island.tasksRunningSingle' : 'bot.island.tasksRunningPlural',
+            { count: runningTasks.length },
+          );
 
     pods.push({
       id: 'member-work',
       open: openPod === 'work',
       node: (
         <IslandPod
-          dotTone="green"
+          dotTone={allStopping ? 'warn' : 'green'}
           label={workLabel}
           faces={workingBots.length > 0 ? <RoomAvatar members={workingBots} size={22} max={3} /> : undefined}
           open={openPod === 'work'}
@@ -325,12 +365,15 @@ export function HeaderIsland({
                   const actor = botPool.find((b) => b.id === item.bot_id);
                   const actorName = actor?.name ?? nameFor(item.target, botPool);
                   const canJumpDm = Boolean(room && actor);
+                  const itemStopping = item.state === 'cancelling' || stoppingIds.has(item.task_id);
                   return (
                     <div key={item.task_id} className="bt-island-work-row">
                       <BotAvatar bot={actor} size={22} state="working" showBadge={false} />
                       <div className="bt-island-work-info">
                         <strong className="bot-cut">{actorName}</strong>
-                        <span className="bot-cut">{item.progress?.trim() || item.objective}</span>
+                        <span className="bot-cut">
+                          {itemStopping ? bt('bot.activity.stopping') : item.progress?.trim() || item.objective}
+                        </span>
                       </div>
                       <div className="bt-island-work-actions">
                         {canJumpDm && actor ? (
@@ -349,15 +392,12 @@ export function HeaderIsland({
                         </button>
                         <button
                           type="button" className="btn ghost sm"
+                          disabled={itemStopping}
                           aria-label={bt('bot.island.stop')}
-                          onClick={() => void client.control({
-                            action: 'cancel',
-                            task_id: item.task_id,
-                            expected_revision: item.revision,
-                          })}
+                          onClick={() => void handleStopTask(item)}
                         >
                           <Square size={11} aria-hidden="true" />
-                          <span>{bt('bot.island.stop')}</span>
+                          <span>{itemStopping ? bt('bot.activity.stopping') : bt('bot.island.stop')}</span>
                         </button>
                       </div>
                     </div>
