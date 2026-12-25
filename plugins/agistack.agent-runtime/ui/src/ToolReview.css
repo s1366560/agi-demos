@@ -41,16 +41,6 @@
   justify-self: start;
 }
 
-.tool-review .text-input {
-  width: 100%;
-  min-width: 0;
-}
-
-.tool-review textarea {
-  min-height: 60px;
-  resize: vertical;
-}
-
 .tool-review [role="alert"] {
   color: var(--warning-text);
 }

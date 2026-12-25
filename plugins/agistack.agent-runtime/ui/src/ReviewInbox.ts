@@ -82,7 +82,7 @@ export class ReviewInbox {
       kind:'action_required', reason:'tool_outcome_unknown',
       suppressWhenVisible: !failed && this.here(item),
       context: zh ? started + ' 创建的会话' : 'Chat started ' + started,
-      title: zh ? '工具执行结果待核实' : 'Check tool outcome',
+      title: zh ? '工具执行结果未确认' : 'Tool outcome unconfirmed',
       detail: failed ? (zh ? '暂时无法定位，请重试' : 'Could not open the record. Try again.')
         : zh ? `第 ${item.turn} 轮 · 步骤 ${item.step} · 记录 ${item.seq}`
           : `Turn ${item.turn} · Step ${item.step} · Record ${item.seq}`,

@@ -26,19 +26,19 @@ const [turn] = assembleTimeline([
 ]);
 afterEach(cleanup);
 
-it('opens a notification directly on the corresponding execution and keeps evidence when switching steps', () => {
+it('opens a notification directly on the corresponding execution and switches focus between steps', () => {
   const fetch = vi.fn();
   render(<TimelineTurnView turn={turn} isLatestTurn={false}
     reviewTarget={{operationId:'child',callId:'reused',step:2,seq:6,token:'jump'}}
     toolReview={<ToolReview sessionId="s" operationId="child" routes={{fetch}}
       receipt={{...receipt,tool_reviews:results}} />} />);
-  expect(screen.getAllByRole('textbox')).toHaveLength(2);
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(screen.getAllByText('Stop tracking')).toHaveLength(2);
   const headers = screen.getAllByTestId('timeline-tool-reused').map(row=>row.querySelector('[role=button]'));
   expect(headers[1]).toHaveFocus();
-  fireEvent.change(screen.getAllByRole('textbox')[1],{target:{value:'draft'}});
   fireEvent.click(screen.getAllByText('View execution')[0]);
   expect(headers[0]).toHaveFocus();
-  expect(screen.getAllByRole('textbox')[1]).toHaveValue('draft');
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -47,7 +47,7 @@ it('prevents a legacy or mismatched receipt from picking one of two indistinguis
   const fetch = vi.fn().mockResolvedValue(mock);
   render(<TimelineTurnView turn={turn} isLatestTurn
     toolReview={<ToolReview sessionId="s" operationId="child" routes={{fetch}} />} />);
-  fireEvent.click(screen.getByText('Review evidence'));
+  fireEvent.click(screen.getByText('Inspect tool status'));
   await screen.findByRole('alert');
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(fetch.mock.calls).toEqual([['/operations/child?session_id=s']]);

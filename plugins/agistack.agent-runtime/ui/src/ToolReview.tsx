@@ -63,8 +63,6 @@ function ReviewRow({review, tool, busy, revision, sessionId, multiple, submit}: 
   const zh = locale === 'zh-CN';
   const tr = (key: Parameters<typeof translateLocal>[0]) => translateLocal(key, locale, t);
   const focus = useReviewFocus();
-  const [outcome, setOutcome] = useState<AgentToolOutcome | ''>('');
-  const [text, setText] = useState('');
   const submission = useRef<AgentToolReviewRequest | undefined>(undefined);
   const labels: Record<AgentToolOutcome, string> = {
     verified: tr('toolReview.outcome.verified'),
@@ -72,61 +70,45 @@ function ReviewRow({review, tool, busy, revision, sessionId, multiple, submit}: 
     not_executed: tr('toolReview.outcome.not_executed'),
     uncertain: tr('toolReview.outcome.uncertain'),
   };
-  async function save(action: AgentToolReviewRequest['action']) {
+  async function stopTracking() {
     if (busy || !pending(review)) return;
-    const evidence = text.trim();
-    if (action === 'review_evidence' && (!outcome || !evidence)) return;
     const previous = submission.current;
     const body: AgentToolReviewRequest = {
       session_id: sessionId,
       expected_revision: revision,
       call_id: review.call_id,
       seq: sequence(review),
-      action,
+      action: 'stop_tracking',
       review_id: previous?.review_id ?? crypto.randomUUID(),
-      ...(action === 'review_evidence' && outcome ? { outcome, evidence } : {}),
     };
     if (previous && JSON.stringify(previous) !== JSON.stringify(body)) body.review_id = crypto.randomUUID();
     submission.current = body;
     if (await submit(body)) {
       submission.current = undefined;
-      setOutcome('');
-      setText('');
     }
   }
   const title = [
     tool?.name ?? review.call_id,
     ...('seq' in review ? [zh ? '步骤 ' + review.step : 'Step ' + review.step, '#' + review.seq] : []),
   ].join(' · ');
+  const isPending = pending(review);
 
   return <fieldset disabled={busy} data-selected={tool && focus?.selected === tool && multiple || undefined}>
     <legend>{title}</legend>
-    {tool && <button type="button" className="btn ghost sm" onClick={() => focus?.reveal(tool)}>
-      {zh ? '查看执行记录' : 'View execution'}</button>}
     {review.outcome && <p role="status">{tr('toolReview.evidenceSaved')} · {labels[review.outcome]}</p>}
-    {review.tracking_stopped && <p role="status">{zh ? '已停止跟进，原执行结果仍未知。'
-      : 'Tracking stopped. The original outcome remains unknown.'}</p>}
-    {pending(review) && <>
-      <select className="text-input" value={outcome} aria-label={tr('toolReview.outcomeLabel')}
-        onChange={e => setOutcome(e.target.value as AgentToolOutcome | '')}>
-        <option value="">{tr('toolReview.chooseOutcome')}</option>
-        {Object.entries(labels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-      </select>
-      <textarea className="text-input" maxLength={2000} value={text}
-        aria-label={tr('toolReview.evidenceLabel')} onChange={e => setText(e.target.value)}
-        placeholder={tr('toolReview.evidencePlaceholder')} />
-      <div className="turn-error-actions">
-        <button className="btn sm" type="button" disabled={!outcome || !text.trim()}
-          onClick={() => void save('review_evidence')}>{tr('toolReview.saveReview')}</button>
-        <button className="btn ghost sm" type="button" onClick={() => void save('stop_tracking')}>
-          {tr('toolReview.stopTracking')}</button>
-      </div>
-    </>}
+    {review.tracking_stopped && <p role="status">{tr('toolReview.trackingStopped')}</p>}
+    {isPending && <p role="status">{tr('toolReview.statusUnconfirmed')}</p>}
+    {(tool || isPending) && <div className="turn-error-actions">
+      {tool && <button type="button" className="btn ghost sm" onClick={() => focus?.reveal(tool)}>
+        {zh ? '查看执行记录' : 'View execution'}</button>}
+      {isPending && <button className="btn ghost sm" type="button" onClick={() => void stopTracking()}>
+        {tr('toolReview.stopTracking')}</button>}
+    </div>}
   </fieldset>;
 }
 
 export function ToolReview(props: Props) {
-  // Drafts and submission IDs must never follow the user into another session.
+  // Pending submission IDs must never follow the user into another session.
   return <OperationReview key={JSON.stringify([props.sessionId, props.operationId])} {...props} />;
 }
 
@@ -164,8 +146,7 @@ function OperationReview({sessionId, operationId, routes, receipt: external, onR
       if (!updated.length || (receipt?.revision ?? -1) > (next.revision ?? -1) ||
           (receipt?.session_created_at_ms != null && next.session_created_at_ms !== receipt.session_created_at_ms) ||
           (body && !stale && !updated.some(({review}) => review.call_id === body.call_id &&
-            sequence(review) === body.seq && (body.action === 'stop_tracking'
-              ? review.tracking_stopped : review.outcome === body.outcome)))) throw new Error();
+            sequence(review) === body.seq && review.tracking_stopped))) throw new Error();
       setLocal(next);
       onReceipt?.(next);
       if (stale) setError('stale');
@@ -184,9 +165,9 @@ function OperationReview({sessionId, operationId, routes, receipt: external, onR
     if (!receipt) void update();
   }, [target]);
 
-  const label = !rows.length || count ? tr('toolReview.reviewEvidence')
+  const label = !rows.length || count ? tr('toolReview.inspectStatus')
     : !expanded && rows.every(r => r.review.tracking_stopped) ? (zh ? '已停止跟进' : 'Tracking stopped')
-    : zh ? '查看核实记录' : 'Reviewed';
+    : tr('toolReview.historicalRecord');
   const mismatch = !!receipt && (!rows.length || (tools && tools.length !== rows.length));
   return <div className="tool-review" data-expanded={expanded}>
     <button type="button" className="btn ghost sm" aria-expanded={expanded} disabled={busy}
@@ -199,13 +180,12 @@ function OperationReview({sessionId, operationId, routes, receipt: external, onR
     </button>
     <div className="tool-review-body" hidden={!expanded}>
       {(error || mismatch) && <div role="alert">
-        {error === 'stale' ? (zh ? '记录已更新，请核对后再提交。' : 'Record updated. Check before saving again.')
+        {error === 'stale' ? (zh ? '记录已更新，请核对后再操作。' : 'Record updated. Check before trying again.')
           : (zh ? '无法核对最新记录。' : 'Could not verify the latest record.')}
         <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void update()}>
           {zh ? '重新查询' : 'Check again'}</button>
       </div>}
-      {count > 0 && <p>{zh ? '请对照执行记录和实际文件或服务状态。提交只保存核实依据，不会重新执行工具。'
-        : 'Check the execution record and affected files or service. Saving evidence will not rerun tools.'}</p>}
+      {count > 0 && <p>{tr('toolReview.nextStepHint')}</p>}
       {rows.map(row => <ReviewRow key={JSON.stringify([row.review.call_id, sequence(row.review)])}
         {...row} multiple={rows.length > 1} busy={busy} revision={receipt!.revision!}
         sessionId={sessionId} submit={update} />)}
