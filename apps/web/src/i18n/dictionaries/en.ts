@@ -1,4 +1,5 @@
 import { desktopUpdaterEn } from './desktopUpdater';
+import { hostAdminEn } from './hostAdmin';
 import { noticeEn } from './notifications';
 import { pluginAuditEn } from './pluginAudit';
 import { pluginHubEn } from './pluginHub';
@@ -7,6 +8,7 @@ import { pluginMarketEn } from './pluginMarket';
 import { pluginTasksEn } from './pluginTasks';
 export const EN_DICTIONARY = {
   ...desktopUpdaterEn,
+  ...hostAdminEn,
   ...noticeEn,
   ...pluginAuditEn,
   ...pluginHubEn,

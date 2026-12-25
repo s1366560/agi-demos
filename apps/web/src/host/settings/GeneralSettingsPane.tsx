@@ -100,7 +100,7 @@ export function GeneralSettingsPane(): React.JSX.Element {
                 <button
                   type="button"
                   className="btn ghost icon-only"
-                  aria-label="Decrease text size"
+                  aria-label={t('settings.typography.decreaseText')}
                   onClick={() => themeRuntime.setFontSize('text', fontSizes.text - 1)}
                 >
                   <Minus size={12} />
@@ -109,7 +109,7 @@ export function GeneralSettingsPane(): React.JSX.Element {
                 <button
                   type="button"
                   className="btn ghost icon-only"
-                  aria-label="Increase text size"
+                  aria-label={t('settings.typography.increaseText')}
                   onClick={() => themeRuntime.setFontSize('text', fontSizes.text + 1)}
                 >
                   <Plus size={12} />
@@ -135,7 +135,7 @@ export function GeneralSettingsPane(): React.JSX.Element {
                     <button
                       type="button"
                       className="btn ghost icon-only"
-                      aria-label="Decrease code size"
+                      aria-label={t('settings.typography.decreaseCode')}
                       onClick={() => themeRuntime.setFontSize('code', fontSizes.code - 0.5)}
                     >
                       <Minus size={12} />
@@ -144,7 +144,7 @@ export function GeneralSettingsPane(): React.JSX.Element {
                     <button
                       type="button"
                       className="btn ghost icon-only"
-                      aria-label="Increase code size"
+                      aria-label={t('settings.typography.increaseCode')}
                       onClick={() => themeRuntime.setFontSize('code', fontSizes.code + 0.5)}
                     >
                       <Plus size={12} />
@@ -157,7 +157,7 @@ export function GeneralSettingsPane(): React.JSX.Element {
                     <button
                       type="button"
                       className="btn ghost icon-only"
-                      aria-label="Decrease terminal size"
+                      aria-label={t('settings.typography.decreaseTerminal')}
                       onClick={() => themeRuntime.setFontSize('terminal', fontSizes.terminal - 0.5)}
                     >
                       <Minus size={12} />
@@ -166,7 +166,7 @@ export function GeneralSettingsPane(): React.JSX.Element {
                     <button
                       type="button"
                       className="btn ghost icon-only"
-                      aria-label="Increase terminal size"
+                      aria-label={t('settings.typography.increaseTerminal')}
                       onClick={() => themeRuntime.setFontSize('terminal', fontSizes.terminal + 0.5)}
                     >
                       <Plus size={12} />
