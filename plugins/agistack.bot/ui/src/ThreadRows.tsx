@@ -60,6 +60,9 @@ export function formatLiveActivity(
   bots: readonly BotDefinition[],
   bt: BotTranslate,
 ): string {
+  if (primary.state === 'cancelling') {
+    return bt('bot.activity.stopping');
+  }
   if (primary.activity === 'tool') {
     const explicitTool = primary.blocked_tool || primary.approval?.tool;
     if (explicitTool) return bt('bot.sidebar.runningTool', { tool: explicitTool });
@@ -98,7 +101,7 @@ export function LiveActivityRow({
   const { bt } = useBotI18n();
   if (runningTasks.length === 0) return null;
 
-  const primary = runningTasks[0];
+  const primary = runningTasks.find((t) => t.state !== 'cancelling') ?? runningTasks[0];
   const activeBots: BotDefinition[] = [];
   const seen = new Set<string>();
   for (const item of runningTasks) {
@@ -268,7 +271,9 @@ export function ThreadRow({ event, task, bots, room, reply, exchange, controls }
   const text =
     event.type === 'task.progress' && event.payload.progress_code === 'acp_steer_unsupported'
       ? bt('bot.thread.acpSteerUnsupported')
-      : raw;
+      : event.type === 'task.cancelled' && raw === 'Stopped'
+        ? bt('bot.goal.status.stopped')
+        : raw;
   const replyButton = task &&
     task.state !== 'unknown' &&
     task.state !== 'cancelling' &&

@@ -73,25 +73,40 @@ export function GroupDetails({
   }, [room.id]);
 
   const memberActivity = useMemo(() => {
-    const byMember = new Map<string, { state: AvatarState; progress: string; active: boolean }>();
+    const byMember = new Map<
+      string,
+      { state: AvatarState; progress: string; active: boolean; cancelling: boolean; canStop: boolean }
+    >();
     for (const member of members) {
       const memberTasks = tasks.filter(
         (t) => !t.control && isActive(t) && (t.bot_id === member.id || t.target === 'bot:' + member.id),
       );
       if (memberTasks.length === 0) {
-        byMember.set(member.id, { state: 'idle', progress: '', active: false });
+        byMember.set(member.id, { state: 'idle', progress: '', active: false, cancelling: false, canStop: false });
         continue;
       }
+      const cancelling = memberTasks.every((t) => t.state === 'cancelling');
+      const canStop = memberTasks.some((t) => t.state !== 'cancelling' && t.state !== 'unknown');
       const waiting = memberTasks.some((t) => ['waiting_approval', 'waiting_input', 'unknown'].includes(t.state));
       const progress = memberTasks.find((t) => t.progress?.trim())?.progress?.trim() ?? '';
-      byMember.set(member.id, { state: waiting ? 'waiting' : 'working', progress, active: true });
+      byMember.set(member.id, {
+        state: waiting ? 'waiting' : 'working',
+        progress,
+        active: true,
+        cancelling,
+        canStop,
+      });
     }
     return byMember;
   }, [members, tasks]);
 
-  const anyActive = useMemo(
-    () => tasks.some((t) => !t.control && isActive(t)),
+  const anyStoppable = useMemo(
+    () => tasks.some((t) => !t.control && isActive(t) && t.state !== 'cancelling' && t.state !== 'unknown'),
     [tasks],
+  );
+  const allCancelling = useMemo(
+    () => !anyStoppable && tasks.some((t) => !t.control && t.state === 'cancelling'),
+    [anyStoppable, tasks],
   );
 
   const usageStats = useMemo(() => {
@@ -355,24 +370,33 @@ export function GroupDetails({
           <button
             type="button"
             className="btn ghost sm"
-            disabled={!anyActive || stopping}
+            aria-label={bt('bot.details.stopAll')}
+            disabled={!anyStoppable || stopping}
             onClick={() => void handleStop()}
           >
             <Square size={11} aria-hidden="true" />
-            <span>{bt('bot.details.stopAll')}</span>
+            <span>{stopping || allCancelling ? bt('bot.activity.stopping') : bt('bot.details.stopAll')}</span>
           </button>
         </div>
 
         <ul className="bt-member-list" aria-label={bt('bot.room.members')}>
           {members.map((member) => {
-            const info = memberActivity.get(member.id) ?? { state: 'idle' as const, progress: '', active: false };
+            const info = memberActivity.get(member.id) ?? {
+              state: 'idle' as const,
+              progress: '',
+              active: false,
+              cancelling: false,
+              canStop: false,
+            };
             const isAdmin = member.id === room.host_id;
-            const statusText = info.progress
-              || (info.state === 'waiting'
-                ? bt('bot.details.memberWaiting')
-                : info.state === 'working'
-                  ? bt('bot.details.memberWorking')
-                  : bt('bot.details.memberIdle'));
+            const statusText = info.cancelling
+              ? bt('bot.activity.stopping')
+              : info.progress
+                || (info.state === 'waiting'
+                  ? bt('bot.details.memberWaiting')
+                  : info.state === 'working'
+                    ? bt('bot.details.memberWorking')
+                    : bt('bot.details.memberIdle'));
             return (
               <li key={member.id} className="bt-member-row">
                 <BotAvatar bot={member} size={28} state={info.state} admin={isAdmin} />
@@ -400,16 +424,16 @@ export function GroupDetails({
                     <MessageSquare size={13} aria-hidden="true" />
                   </button>
                 )}
-                {info.active && (
+                {info.active && (info.canStop || info.cancelling) && (
                   <button
                     type="button"
                     className="btn ghost sm"
                     aria-label={bt('bot.details.stopMember', { name: member.name })}
-                    disabled={stopping}
+                    disabled={stopping || !info.canStop}
                     onClick={() => void handleStop(member.id)}
                   >
                     <Square size={10} aria-hidden="true" />
-                    <span>{bt('bot.details.stop')}</span>
+                    <span>{stopping || info.cancelling ? bt('bot.activity.stopping') : bt('bot.details.stop')}</span>
                   </button>
                 )}
               </li>

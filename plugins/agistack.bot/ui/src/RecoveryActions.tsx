@@ -99,8 +99,22 @@ export function RecoveryActions({
   inspect,
 }: Props) {
   const { bt } = useBotI18n();
-  const { submit, working } = useDecision(task, control);
+  const { submit, working, acceptedAction } = useDecision(task, control);
   const [confirmation, setConfirmation] = useState<PendingConfirmation | null>(null);
+  const isCancelReceipt =
+    acceptedAction === 'cancel' || (acceptedAction === 'select_target' && task.pending_control === 'cancel');
+  const receiptStatus = isCancelReceipt
+    ? bt('bot.activity.stopping')
+    : acceptedAction
+      ? bt('bot.deepView.resumed')
+      : working
+        ? bt('bot.action.checkingReceipt')
+        : undefined;
+  const receiptBadge = isCancelReceipt
+    ? bt('bot.activity.stopping')
+    : acceptedAction
+      ? bt('bot.deepView.resumed')
+      : undefined;
   const checkpoint = task.budget_block;
   const bot = bots.find((item) => item.id === task.bot_id && !item.archived);
   const blocked =
@@ -143,6 +157,7 @@ export function RecoveryActions({
       <DeepView
         title={title}
         dotTone="warn"
+        badge={receiptBadge}
         actions={
           <DeepViewActions>
             {task.blocked_tool ? (
@@ -210,7 +225,7 @@ export function RecoveryActions({
             )}
           </>
         )}
-        {working && <small role="status">{bt('bot.action.checkingReceipt')}</small>}
+        {receiptStatus && <small role="status">{receiptStatus}</small>}
       </DeepView>
     );
   }
@@ -338,6 +353,7 @@ export function RecoveryActions({
       <DeepView
         title={cardTitle}
         dotTone={dotTone}
+        badge={receiptBadge}
         actions={hasFooterActions ? cardActions : undefined}
       >
         {select && (
@@ -372,7 +388,7 @@ export function RecoveryActions({
             )}
           </div>
         ))}
-        {working && <small role="status">{bt('bot.action.checkingReceipt')}</small>}
+        {receiptStatus && <small role="status">{receiptStatus}</small>}
       </DeepView>
       <ConfirmDialog
         open={confirmation !== null}
