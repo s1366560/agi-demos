@@ -348,6 +348,14 @@ jobs:
           workspaces: ${{ vars.CI_SHARE_PLUGIN_HOST == 'false' && '. -> target' || '. -> target/plugin-wasm' }}
           save-if: ${{ github.ref == 'refs/heads/main' && env.SUITE == 'catalog' }}
       - *cache-hit
+      - uses: Swatinem/rust-cache@v2
+        if: vars.CI_SHARE_PLUGIN_HOST != 'false' && env.SUITE != 'catalog'
+        id: staged-cargo-cache
+        with:
+          # Upgrade fixtures compile outside the workspace with Cargo's default release profile.
+          shared-key: signed-guests-staged
+          workspaces: '. -> target/plugin-wasm-staged'
+          save-if: ${{ github.ref == 'refs/heads/main' && env.SUITE == 'sessions' }}
       - uses: actions/download-artifact@v8
         if: vars.CI_SHARE_PLUGIN_HOST != 'false'
         with:
@@ -380,6 +388,7 @@ jobs:
       - name: Build, sign and exercise local packages
         env:
           AGISTACK_SDK_ROOT: ${{ github.workspace }}
+          AGISTACK_PLUGIN_WASM_TARGET_DIR: ${{ github.workspace }}/target/plugin-wasm-staged
           # The unoptimized host compiles each guest during inspection and mount.
           AGISTACK_E2E_HOST_TIMEOUT_MS: "120000"
           AGISTACK_E2E_TIMEOUT_MS: "120000"

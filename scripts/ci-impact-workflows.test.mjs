@@ -224,6 +224,8 @@ test('workflow contracts preserve fail-closed rust-lint-wasm gating, desktop_onl
   assert.match(ciWorkflow, /cargo nextest run --workspace --locked/);
   assert.match(ciWorkflow, /cargo test --workspace --locked --doc --quiet/);
   assert.match(ciWorkflow, /FRONTEND_SCOPE.*desktop_only/);
+  assert.match(ciWorkflow, /shared-key:\s*signed-guests-staged/);
+  assert.match(ciWorkflow, /AGISTACK_PLUGIN_WASM_TARGET_DIR:/);
 
   const marketWorkflow = readFileSync(path.join(REPO_ROOT, '.github/workflows/plugin-market-index.yml'), 'utf8');
   assert.match(marketWorkflow, /cron:\s*"15 3 \* \* \*"/);
