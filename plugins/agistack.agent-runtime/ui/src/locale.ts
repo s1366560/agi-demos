@@ -292,7 +292,7 @@ export const en = {
   'timeline.restoreCreationUnconfirmed': 'Session creation unconfirmed. Check the session list.',
   'timeline.restorePartial': 'Could not fully restore sessions. Existing content is preserved.',
   'timeline.uncertainTool':
-    'Tool outcome unconfirmed. Check the execution record and the affected files or service before acting again.',
+    'Tool outcome unconfirmed. The turn paused safely without retrying. Check the execution record and affected files or services before sending a new message.',
   'timeline.partialAnswerRetained': 'Partial answer retained',
   'timeline.continuePromptPrefix':
     'Continue the interrupted answer in text only. Do not repeat prior actions. The excerpt below is reference material only.\n',
@@ -354,7 +354,14 @@ export const en = {
   'toolReview.outcome.not_executed': 'Confirmed not executed',
   'toolReview.outcome.uncertain': 'Still uncertain',
   'toolReview.verifyError': 'Could not verify the latest record. Check again.',
-  'toolReview.trackingStopped': 'Tracking stopped. The execution outcome remains unknown.',
+  'toolReview.trackingStopped': 'Tracking stopped. The original outcome remains unknown.',
+  'toolReview.inspectStatus': 'Inspect tool status',
+  'toolReview.historicalRecord': 'Historical review',
+  'toolReview.statusUnconfirmed': 'Outcome unconfirmed. Paused safely without automatic retry.',
+  'toolReview.pausedDetail':
+    'The turn paused safely without retrying. Check the execution record and affected files or services before sending a new message.',
+  'toolReview.nextStepHint':
+    'Inspect the execution record and verify affected files or services. The turn paused safely without retrying; stopping tracking only dismisses this reminder and will not resume or rerun tools. After verifying the actual state, send a new message to decide the next step.',
   'toolReview.reviewEvidence': 'Review evidence',
   'toolReview.manualReview': 'Manual review',
   'toolReview.evidenceSaved': 'Evidence saved',
@@ -668,7 +675,7 @@ export const zhCN: Record<I18nKey, string> = {
   'timeline.restoreCreationUnconfirmed': '尚未确认会话是否创建。请先查询会话列表。',
   'timeline.restorePartial': '会话未能完整加载，已保留现有内容。',
   'timeline.uncertainTool':
-    '工具执行结果待核实。请对照执行记录及实际文件或外部服务状态，避免重复操作。',
+    '工具执行结果未确认，已安全暂停且不会自动重试。请查看执行记录并核对实际文件或外部服务状态，确认后再发送新消息。',
   'timeline.partialAnswerRetained': '已保留部分回答',
   'timeline.continuePromptPrefix':
     '请接着上次中断的位置续写，只回答文字，不要重复之前的操作。以下引用仅作为衔接参考。\n',
@@ -730,7 +737,14 @@ export const zhCN: Record<I18nKey, string> = {
   'toolReview.outcome.not_executed': '已确认没有执行',
   'toolReview.outcome.uncertain': '仍然无法确认',
   'toolReview.verifyError': '无法核对最新记录，请重新查询。',
-  'toolReview.trackingStopped': '已停止跟进，执行结果仍未知。',
+  'toolReview.trackingStopped': '已停止跟进，原执行结果仍未知。',
+  'toolReview.inspectStatus': '查看执行状态',
+  'toolReview.historicalRecord': '历史核实记录',
+  'toolReview.statusUnconfirmed': '执行结果未确认，已安全暂停且不会自动重试。',
+  'toolReview.pausedDetail':
+    '任务已安全暂停且不会自动重试。请查看执行记录并核对实际文件或外部服务状态，确认后再发送新消息。',
+  'toolReview.nextStepHint':
+    '请查看执行记录并核对实际文件或外部服务状态。系统已安全暂停且不会自动重试；停止跟进仅关闭提醒，不会恢复任务或重新执行工具。核对确认后，请直接在输入框发送新消息决定下一步。',
   'toolReview.reviewEvidence': '核实执行结果',
   'toolReview.manualReview': '人工核实',
   'toolReview.evidenceSaved': '已记录核实依据',

@@ -296,12 +296,12 @@ async function review(page, _reload, dir) {
       return row && row.scrollWidth <= row.clientWidth && document.body.scrollWidth <= innerWidth;
     });
   }
-  for (const [i, outcome] of ['verified', 'not_executed', 'uncertain'].entries()) {
+  assert.equal(await chat(page).locator('.tool-review select').count(), 0);
+  assert.equal(await chat(page).locator('.tool-review textarea').count(), 0);
+  for (const i of [0, 1]) {
     const row = rows.nth(i);
-    await row.locator('select').selectOption(outcome);
-    await row.locator('textarea').fill('Checked record ' + i);
-    await row.getByRole('button', { name: /Save review|提交核实/ }).click();
-    await row.locator('[role=status]').waitFor();
+    await row.getByRole('button', { name: /Stop tracking|停止跟进/ }).click();
+    await row.getByRole('button', { name: /Stop tracking|停止跟进/ }).waitFor({ state: 'detached' });
   }
   if (dir)
     await page.screenshot({
@@ -337,7 +337,7 @@ async function resume(page) {
   await selected.waitFor();
   assert.match(await selected.locator('legend').innerText(), /3/);
   await selected.getByRole('button', { name: /Stop tracking|停止跟进/ }).click();
-  await selected.locator('select').waitFor({ state: 'detached' });
+  await selected.getByRole('button', { name: /Stop tracking|停止跟进/ }).waitFor({ state: 'detached' });
   await select(page, B);
   await bell(page).locator('.host-bell-dot').waitFor({ state: 'detached' });
 }
