@@ -21,6 +21,7 @@ const BLOCKING_VERDICTS = new Set([
   VERDICT.BLOCK_CORRUPTED_BASELINE,
   VERDICT.BLOCK_FROZEN_CURATED_DRIFT,
   VERDICT.BLOCK_EMPTY_BUMP,
+  VERDICT.BLOCK_MISSING_CHANGE_IMPACT_EVIDENCE,
 ]);
 
 function sha256(str) {
@@ -201,10 +202,9 @@ export function buildReleasePlan({
         ...(Array.isArray(basePkg.exported_versions) ? basePkg.exported_versions : []),
       ])
       : null;
-    const reusableVersion = basePkg?.validated_version
-      ?? (isPrerelease(plugin.version)
-        ? (basePkg?.latest_prerelease_version ?? basePkg?.latest_stable_version)
-        : (basePkg?.latest_stable_version ?? basePkg?.latest_prerelease_version))
+    const reusableVersion = (isPrerelease(plugin.version)
+      ? (basePkg?.latest_prerelease_version ?? basePkg?.validated_version ?? basePkg?.latest_stable_version)
+      : (basePkg?.latest_stable_version ?? basePkg?.validated_version ?? basePkg?.latest_prerelease_version))
       ?? publishedFloor
       ?? plugin.version;
     reusableVersionByPlugin.set(plugin.id, basePkg ? reusableVersion : null);

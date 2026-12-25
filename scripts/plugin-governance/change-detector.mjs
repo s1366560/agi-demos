@@ -15,6 +15,7 @@ export const VERDICT = Object.freeze({
   BLOCK_CORRUPTED_BASELINE: 'BLOCK_CORRUPTED_BASELINE',
   BLOCK_FROZEN_CURATED_DRIFT: 'BLOCK_FROZEN_CURATED_DRIFT',
   BLOCK_EMPTY_BUMP: 'BLOCK_EMPTY_BUMP',
+  BLOCK_MISSING_CHANGE_IMPACT_EVIDENCE: 'BLOCK_MISSING_CHANGE_IMPACT_EVIDENCE',
 });
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
@@ -335,7 +336,25 @@ export function detectChanges({
         ? node.contentDigest !== basePkg.content_digest
         : node.inputDigest !== basePkg.input_digest)
       : Boolean(changedFilesImpact?.has(plugin.id));
-    if (!hasStoredDigest && !changedFilesImpact && !payloadProbe && !hasActiveChangeset) {
+    const missingChangeImpactEvidence = !hasStoredDigest && !changedFilesImpact && !payloadProbe;
+    if (missingChangeImpactEvidence && !hasActiveChangeset) {
+      if (mode === 'plan') {
+        results.set(plugin.id, {
+          plugin_id: plugin.id,
+          origin: plugin.origin,
+          verdict: VERDICT.BLOCK_MISSING_CHANGE_IMPACT_EVIDENCE,
+          inputChanged: false,
+          reasons: [
+            `Baseline for ${plugin.id} lacks historical input_digest/content_digest; formal release planning requires --base-ref <ref>, --changed-files <list>, or Layer-2 payload verification before reusing ${plugin.id}`,
+          ],
+          verifiedVariants: [],
+          missingVariants: [],
+          changedVariants: [],
+          checksumsSha256: basePkg.checksums_sha256 ?? null,
+          warnings,
+        });
+        continue;
+      }
       warnings.push({
         code: 'WARN_BASELINE_MISSING_INPUT_DIGEST',
         plugin_id: plugin.id,

@@ -101,7 +101,7 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
           <Radio size={16} />
-          Host Event Bus &amp; Dynamic Route Registry
+          {t('inspector.title')}
         </span>
         <div style={{ display: 'flex', gap: 6 }}>
           {access.can_inspect_events && <button
@@ -110,11 +110,11 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
             onClick={() => setLiveEnabled((v) => !v)}
           >
             {liveEnabled ? <Pause size={12} /> : <Play size={12} />}
-            {liveEnabled ? 'Live SSE' : 'Paused'}
+            {liveEnabled ? t('inspector.liveSse') : t('inspector.paused')}
           </button>}
           <button type="button" className="btn ghost sm" onClick={() => void loadAll()}>
             <RefreshCw size={12} />
-            Refresh
+            {t('common.refresh')}
           </button>
         </div>
       </div>
@@ -126,21 +126,21 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
           onClick={() => setSubTab('routes')}
         >
           <Route size={12} />
-          Plugin Routes ({routes.length})
+          {t('inspector.tab.routes', { count: routes.length })}
         </button>}
         {access.can_inspect_events && <button
           type="button"
           className={`btn sm ${subTab === 'catalog' ? 'primary' : 'ghost'}`}
           onClick={() => setSubTab('catalog')}
         >
-          Event Topic Catalog ({catalog.length})
+          {t('inspector.tab.catalog', { count: catalog.length })}
         </button>}
         {access.can_inspect_events && <button
           type="button"
           className={`btn sm ${subTab === 'log' ? 'primary' : 'ghost'}`}
           onClick={() => setSubTab('log')}
         >
-          Event Audit Stream ({log.length + liveEvents.length})
+          {t('inspector.tab.log', { count: log.length + liveEvents.length })}
         </button>}
       </div>
 
@@ -154,7 +154,7 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
         style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}
       >
         <input
-          aria-label="Event topic to publish"
+          aria-label={t('inspector.topicLabel')}
           className="text-input mono"
           style={{ width: 200 }}
           value={pubTopic}
@@ -162,7 +162,7 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
           placeholder="topic.name"
         />
         <input
-          aria-label="Event JSON payload"
+          aria-label={t('inspector.payloadLabel')}
           className="text-input mono"
           style={{ flex: 1, minWidth: 220 }}
           value={pubPayload}
@@ -171,13 +171,13 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
         />
         <button type="submit" className="btn primary sm">
           <Send size={12} />
-          Publish Event
+          {t('inspector.publish')}
         </button>
       </form>}
 
       {subTab === 'routes' && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <div className="card-title">Live Isolated Plugin Routes (/api/v1/p/&#123;plugin_id&#125;/*)</div>
+          <div className="card-title">{t('inspector.routesTitle')}</div>
           {routes.map((r) => (
             <div
               key={`${r.plugin_id}:${r.method}:${r.full_path}`}
@@ -204,7 +204,7 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
 
       {access.can_inspect_events && subTab === 'catalog' && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <div className="card-title">Active Event Bus Topic Catalog</div>
+          <div className="card-title">{t('inspector.catalogTitle')}</div>
           {catalog.map((c, idx) => (
             <div
               key={`${c.owner_plugin}:${c.kind}:${c.topic}:${idx}`}
@@ -235,7 +235,7 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
       {subTab === 'log' && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div className="card-title">
-            Live SSE &amp; Event Bus Audit Log {liveEnabled ? '(Live)' : '(Paused)'}
+            {liveEnabled ? t('inspector.logTitleLive') : t('inspector.logTitlePaused')}
           </div>
           {liveEvents.map((e) => (
             <div
@@ -250,7 +250,7 @@ export function HostEventRouteInspector({ access }: { access: Access }): React.J
               }}
             >
               <span className="mono">
-                [LIVE #{e.seq}] [{e.source_plugin}] {e.topic}
+                [{t('inspector.liveTag', { seq: e.seq })}] [{e.source_plugin}] {e.topic}
               </span>
               <span className="pill ok">{e.tenant_id}</span>
             </div>

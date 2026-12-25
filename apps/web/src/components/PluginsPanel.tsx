@@ -335,6 +335,14 @@ export function PluginsPanel({
       tracking?.submitted([task]);
       await showQueuedTasks([task]);
     } catch (err) {
+      if (err instanceof HttpError && err.status === 403) {
+        panel.report('install', ...marketIssueArgs(err, 'plugin.install.denied'));
+        return;
+      }
+      if (err instanceof HttpError && [400, 409].includes(err.status)) {
+        panel.report('install', ...marketIssueArgs(err, 'plugin.install.rejected'));
+        return;
+      }
       panel.report('install', ...marketIssueArgs(err, 'notice.checkTask'));
     }
   };
