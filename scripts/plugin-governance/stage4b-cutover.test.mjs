@@ -497,7 +497,13 @@ test('Stage 4B S5: real repo market/release-state.json, workflows, AGENTS.md, an
   assert.match(pushBlock, /-\s+market\/release-state\.json/);
   assert.doesNotMatch(pushBlock, /-\s+plugins\/agistack\.\*\/\*\*/);
 
-  // 3) plugin-release.yml blocks official agistack.* plugin bypasses before touching secrets
+  // 3) plugin-programs.yml aligns MCP reuse selection with live v2/index.json fulfillment on planned publishes
+  const programsWf = readFileSync(path.join(REPO_ROOT, '.github/workflows/plugin-programs.yml'), 'utf8');
+  assert.match(programsWf, /https:\/\/s1366560\.github\.io\/agi-stack\/v2\/index\.json/);
+  assert.match(programsWf, /has_live_v2.*!= true/);
+  assert.match(programsWf, /select\(\.plugin_id == \$id and \.action == "publish"\)/);
+
+  // 4) plugin-release.yml blocks official agistack.* plugin bypasses before touching secrets
   const releaseWf = readFileSync(path.join(REPO_ROOT, '.github/workflows/plugin-release.yml'), 'utf8');
   assert.match(releaseWf, /Enforce single-owner official release governance/);
   assert.match(releaseWf, /must not bypass main via plugin-release\.yml/);

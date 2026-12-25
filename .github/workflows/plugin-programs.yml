@@ -62,8 +62,15 @@ jobs:
             fi
           elif [[ "$REUSE" == true ]]; then
             # Reuse verified published MCP releases unless an active market/release-plan.json
-            # schedules a publish for browser/lsp or a published asset is missing.
+            # has an unfulfilled publish target for browser/lsp (missing from GitHub Releases
+            # OR missing from live signed v2/index.json) or a published asset is unavailable.
             source=published
+            LIVE_V2="$RUNNER_TEMP/programs-live-v2.json"
+            rm -f "$LIVE_V2"
+            has_live_v2=false
+            if curl -fsSL --retry 3 "https://s1366560.github.io/agi-stack/v2/index.json" -o "$LIVE_V2" 2>/dev/null; then
+              has_live_v2=true
+            fi
             for dir in "${programs[@]}"; do
               id="$(basename "$dir")"
               planned_ver=""
@@ -72,6 +79,12 @@ jobs:
               fi
               if [[ -n "$planned_ver" ]]; then
                 version="$planned_ver"
+                # Match publish-dispatch fulfillment: a planned MCP publish is fulfilled only
+                # when BOTH the GitHub Release asset AND live v2/index.json include it.
+                if [[ "$has_live_v2" != true ]] || ! jq -e --arg id "$id" --arg ver "$version" '.packages[]? | select(.id == $id) | .versions[]? | select(.version == $ver)' "$LIVE_V2" >/dev/null 2>&1; then
+                  source=build
+                  break
+                fi
               elif [[ -f market/release-state.json ]]; then
                 version="$(jq -r --arg id "$id" '.packages[$id] | (.latest_stable_version // .latest_prerelease_version // "")' market/release-state.json)"
               else

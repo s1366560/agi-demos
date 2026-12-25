@@ -1,10 +1,10 @@
 // Run before publishing any release and again before uploading the Pages artifact.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareSemver, isPrerelease, trySatisfiesRange } from './plugin-governance/semver.mjs';
+import { parseToml } from './plugin-governance/toml.mjs';
 import {
   baselineSupportsRequirements,
   deriveMinVersionsForPolicy,
@@ -34,13 +34,11 @@ export function checkSigningKeys(env) {
 }
 
 export function officialPlugins(plugins) {
-  // Resolve the SDK's TOML parser using the same dependency as the JS plugin build.
-  const { parse } = createRequire(new URL('../packages/plugin-sdk/package.json', import.meta.url))('smol-toml');
-  const sources = readdirSync(plugins).filter(name => name.startsWith('agistack.'));
+  const sources = readdirSync(plugins).filter(name => name.startsWith('agistack.')).sort();
   if (!sources.length) throw new Error('No official plugin sources found');
   return sources.map(name => {
     const path = join(plugins, name, 'agistack-plugin.toml');
-    const { id, version } = parse(readFileSync(path, 'utf8'));
+    const { id, version } = parseToml(readFileSync(path, 'utf8'));
     if (id !== name || typeof version !== 'string' || !version) throw new Error(`Invalid identity in ${path}`);
     return { id, version };
   });
