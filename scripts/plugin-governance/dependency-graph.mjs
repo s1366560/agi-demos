@@ -8,8 +8,15 @@ import {
   WASM32_TARGET_PROFILE,
   collectApplicableCargoDepsByKind,
 } from './cargo-cfg.mjs';
+import {
+  buildCargoLockIndexFromText,
+  collectUiContractDepFiles,
+  createBaseRefDiffContext,
+  isPluginContractTsOnlyFile,
+  isRustOnlyContractFile,
+} from './l1-ref-diff.mjs';
 import { parsePnpmLock, resolveUiLockSubgraph } from './pnpm-lock.mjs';
-import { parseCargoLock, parseToml } from './toml.mjs';
+import { parseToml } from './toml.mjs';
 
 export const MULTI_PLATFORM_TARGETS = Object.freeze([
   'linux-x86_64',
@@ -320,13 +327,7 @@ function resolveCargoClosure(
 function buildLockIndex(repoRoot) {
   const lockPath = path.join(repoRoot, 'Cargo.lock');
   if (!existsSync(lockPath)) return null;
-  const lock = parseCargoLock(readFileSync(lockPath, 'utf8'));
-  const byName = new Map();
-  for (const pkg of lock.packages) {
-    if (!byName.has(pkg.name)) byName.set(pkg.name, []);
-    byName.get(pkg.name).push(pkg);
-  }
-  return { byName };
+  return buildCargoLockIndexFromText(readFileSync(lockPath, 'utf8'));
 }
 
 function resolveExternalLockSubgraph(
@@ -575,7 +576,18 @@ export function resolvePluginGraph(repoRoot, inventory) {
       })
       : [];
     const depFiles = [];
-    for (const dir of [...workspaceCrateDirs, ...uiContractDirs, ...uiBundlerDirs, ...extraDirs, ...PACKAGER_DIRS]) {
+    for (const dir of workspaceCrateDirs) {
+      walkFiles(
+        root,
+        dir,
+        depFiles,
+        (p) => !isTestOnlyFile(p) && !isPluginContractTsOnlyFile(p, dir),
+      );
+    }
+    for (const dir of uiContractDirs) {
+      collectUiContractDepFiles(root, dir, walkFiles, isTestOnlyFile, depFiles);
+    }
+    for (const dir of [...uiBundlerDirs, ...extraDirs, ...PACKAGER_DIRS]) {
       walkFiles(root, dir, depFiles, (p) => !isTestOnlyFile(p));
     }
     for (const rel of [...PACKAGER_FILES, ...watchedExactFiles]) {
@@ -622,6 +634,8 @@ export function resolvePluginGraph(repoRoot, inventory) {
       dir: plugin.dir,
       targetVariants,
       workspaceCrateDirs,
+      externalRoots: [...externalRoots].sort(),
+      activeWorkspaceCrates: [...new Set(activeWorkspaceCrates)].sort(),
       uiContractDirs,
       uiBundlerDirs,
       extraDirs,
@@ -634,19 +648,26 @@ export function resolvePluginGraph(repoRoot, inventory) {
     });
   }
 
-  return { repoRoot: root, nodes };
+  return {
+    repoRoot: root,
+    workspaceCrateNames,
+    hasCargoLock: Boolean(lockIndex && lockIndex.packageCount > 0),
+    hasPnpmLock: Boolean(pnpmLock && pnpmLock.importers.size > 0),
+    nodes,
+  };
 }
 
 function matchesPrefixOrFile(filePosix, prefixOrFile) {
   return filePosix === prefixOrFile || filePosix.startsWith(`${prefixOrFile}/`);
 }
 
-export function affectedPluginsForFiles(graph, changedFiles) {
+export function affectedPluginsForFiles(graph, changedFiles, options = {}) {
   const impacts = new Map();
   const add = (id, reason) => {
     if (!impacts.has(id)) impacts.set(id, new Set());
     impacts.get(id).add(reason);
   };
+  const refCtx = createBaseRefDiffContext(graph, options?.baseRef ?? null);
 
   for (const rawFile of changedFiles) {
     const file = toPosix(rawFile).replace(/^\.\//, '');
@@ -681,10 +702,18 @@ export function affectedPluginsForFiles(graph, changedFiles) {
         }
       }
       for (const crateDir of node.workspaceCrateDirs) {
-        if (matchesPrefixOrFile(file, crateDir)) add(node.id, `shared_crate:${crateDir}`);
+        if (matchesPrefixOrFile(file, crateDir) && !isPluginContractTsOnlyFile(file, crateDir)) {
+          add(node.id, `shared_crate:${crateDir}`);
+        }
       }
       for (const contractDir of node.uiContractDirs) {
-        if (matchesPrefixOrFile(file, contractDir)) add(node.id, `ui_contract:${contractDir}`);
+        if (
+          matchesPrefixOrFile(file, contractDir)
+          && !isRustOnlyContractFile(file, contractDir)
+          && !refCtx.isTypeOnlyContractEdit(contractDir, file)
+        ) {
+          add(node.id, `ui_contract:${contractDir}`);
+        }
       }
       for (const bundlerDir of node.uiBundlerDirs) {
         if (matchesPrefixOrFile(file, bundlerDir)) add(node.id, `ui_bundler:${bundlerDir}`);
@@ -699,10 +728,33 @@ export function affectedPluginsForFiles(graph, changedFiles) {
         add(node.id, `global_input:${file}`);
       }
       if (file === 'Cargo.lock' && node.lockSubgraph.length > 0) {
-        add(node.id, 'lockfile:Cargo.lock');
+        const baseLock = refCtx.getBaseCargoLock();
+        if (!baseLock) {
+          add(node.id, 'lockfile:Cargo.lock');
+        } else {
+          const baseSubgraph = resolveExternalLockSubgraph(
+            baseLock,
+            graph.workspaceCrateNames,
+            node.externalRoots,
+            node.activeWorkspaceCrates,
+          );
+          if (sha256Text(JSON.stringify(baseSubgraph)) !== node.components.lockSubgraph) {
+            add(node.id, 'lockfile:Cargo.lock(subgraph_changed)');
+          }
+        }
       }
       if (file === 'pnpm-lock.yaml' && node.uiBundlerDirs.length > 0) {
-        add(node.id, 'lockfile:pnpm-lock.yaml');
+        const basePnpm = refCtx.getBasePnpmLock();
+        if (!basePnpm) {
+          add(node.id, 'lockfile:pnpm-lock.yaml');
+        } else {
+          const baseUiSubgraph = resolveUiLockSubgraph(basePnpm, `${node.dir}/ui`, {
+            externalModules: SHARED_UI_EXTERNAL_MODULES,
+          });
+          if (sha256Text(JSON.stringify(baseUiSubgraph)) !== node.components.uiLockSubgraph) {
+            add(node.id, 'lockfile:pnpm-lock.yaml(subgraph_changed)');
+          }
+        }
       }
     }
   }
