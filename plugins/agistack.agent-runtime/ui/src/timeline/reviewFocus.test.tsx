@@ -66,3 +66,32 @@ it('keeps resolved items available without a new reminder or any execution actio
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it('distinguishes proven non-execution from both historical unconfirmed and dispatched unknown outcomes', () => {
+  const mkTurn = (error: { code: string; name: string; effect?: 'none' | 'unknown' }) =>
+    assembleTimeline([
+      event(1, { type: 'turn_start', data: { turn: 1 } }),
+      event(2, { type: 'user_message', data: { message_id: 'op-1', source: { kind: 'user' }, content: [] } }),
+      event(3, { type: 'tool_call', data: { turn: 1, step: 1, call_id: 'c1', name: 'web_fetch', raw_arguments: '{}' } }),
+      event(4, { type: 'tool_result', data: { turn: 1, step: 1, call_id: 'c1', content: [], is_error: true, error } }),
+      event(5, { type: 'turn_end', data: { turn: 1, reason: 'error' } }),
+    ])[0];
+
+  const provenNone = mkTurn({ code: 'EXECUTION_FAILED', name: 'ToolError', effect: 'none' });
+  const { rerender } = render(
+    <TimelineTurnView turn={provenNone} isLatestTurn progress={<button>Resume</button>} onRetry={vi.fn()} />,
+  );
+  expect(screen.queryByText(/Tool outcome unconfirmed/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Resume' })).toBeInTheDocument();
+
+  const legacyUnconfirmed = mkTurn({ code: 'EXECUTION_FAILED', name: 'ToolError' });
+  rerender(<TimelineTurnView turn={legacyUnconfirmed} isLatestTurn progress={<button>Resume</button>} onRetry={vi.fn()} />);
+  expect(screen.getByText(/Tool outcome unconfirmed/)).toBeInTheDocument();
+  expect(screen.getByText(/paused safely without retrying/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Resume|Retry|Regenerate/ })).toBeNull();
+
+  const dispatchedUnknown = mkTurn({ code: 'EXECUTION_FAILED', name: 'ToolError', effect: 'unknown' });
+  rerender(<TimelineTurnView turn={dispatchedUnknown} isLatestTurn progress={<button>Resume</button>} onRetry={vi.fn()} />);
+  expect(screen.getByText(/Tool outcome unconfirmed/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Resume|Retry|Regenerate/ })).toBeNull();
+});

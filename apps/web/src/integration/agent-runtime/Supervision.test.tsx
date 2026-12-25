@@ -178,12 +178,12 @@ it('reloads a real missing approval without implying that an ordinary message ap
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('retains the evidence control when a resumed operation has no user message', () => {
+it('retains the status control when a resumed operation has no user message', () => {
   seed([bound,{type:'tool_call',data:{...info,call_id:'c',name:'bash',raw_arguments:'{}'}},
     {type:'tool_result',data:{...info,call_id:'c',is_error:true,content:[],
       error:{code:'TOOL_CALL_INTERRUPTED',name:'ToolCallRecovery',effect:'unknown'}}}],'error');
   open();
-  expect(screen.getByRole('button',{name:'Review evidence'})).toBeVisible();
+  expect(screen.getByRole('button',{name:'Inspect tool status'})).toBeVisible();
 });
 
 it('requires explicit confirmation of a changed provider and never confirms ending a task', async () => {

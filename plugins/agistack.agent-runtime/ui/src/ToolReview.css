@@ -37,7 +37,8 @@
   color: var(--warning-text);
 }
 
-.tool-review fieldset > button {
+.tool-review .turn-error-actions {
+  margin-left: 0;
   justify-self: start;
 }
 

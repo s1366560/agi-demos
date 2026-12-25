@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ToolReview } from './ToolReview';
 
 const receipt = {
-  operation_id: 'o1', session_id: 's1', revision: 4, status: 'unknown',
+  operation_id: 'o1', session_id: 's1', revision: 4, status: 'unknown' as const,
   tool_review: { call_id: 'call-1', tracking_stopped: false, evidence_chars: 0 },
 };
 afterEach(cleanup);
@@ -23,7 +23,7 @@ it('renders read-only status without a 4-choice form and reuses the same review_
   fireEvent.click(screen.getByText('Stop tracking'));
   await screen.findByRole('alert');
   fireEvent.click(screen.getByText('Stop tracking'));
-  await screen.findByText(/Tracking stopped/);
+  await screen.findByText(/Tracking stopped\. The original outcome remains unknown/);
   expect(fetch.mock.calls[1]).toEqual(fetch.mock.calls[2]);
   expect(fetch.mock.calls[1][0]).toBe('/operations/o1/review');
   expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
@@ -110,4 +110,27 @@ it('locks bilingual safe next-step guidance without implying recovery or bypassi
   expect(en['toolReview.nextStepHint']).not.toMatch(/change (?:the )?arguments|bypass/i);
   expect(zhCN['toolReview.nextStepHint']).toContain('不会恢复任务或重新执行工具');
   expect(zhCN['toolReview.nextStepHint']).not.toMatch(/调整参数|修改参数|绕过/);
+});
+
+it('keeps Tracking stopped label when expanded without historical outcome and keeps legacy uncertain records pending', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce({
+    ...receipt, revision: 5, tool_review: { ...receipt.tool_review, tracking_stopped: true },
+  });
+  const { rerender } = render(<ToolReview operationId="o1" sessionId="s1" routes={{ fetch }} receipt={receipt} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Inspect tool status' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Stop tracking' }));
+  await screen.findByText(/Tracking stopped\. The original outcome remains unknown/);
+  expect(screen.getByRole('button', { name: 'Tracking stopped' })).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.queryByRole('button', { name: /Historical review/ })).toBeNull();
+
+  const legacyUncertain = {
+    ...receipt,
+    operation_id: 'o2',
+    tool_reviews: [{ ...reviews[0], outcome: 'uncertain' as const, evidence_chars: 9 }],
+  };
+  rerender(<ToolReview operationId="o2" sessionId="s1" routes={{ fetch }} receipt={legacyUncertain} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Inspect tool status' }));
+  expect(screen.getByText(/Evidence saved · Still uncertain/)).toBeInTheDocument();
+  expect(screen.getByText(/Outcome unconfirmed/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Stop tracking' })).toBeInTheDocument();
 });

@@ -166,8 +166,8 @@ function OperationReview({sessionId, operationId, routes, receipt: external, onR
   }, [target]);
 
   const label = !rows.length || count ? tr('toolReview.inspectStatus')
-    : !expanded && rows.every(r => r.review.tracking_stopped) ? (zh ? '已停止跟进' : 'Tracking stopped')
-    : tr('toolReview.historicalRecord');
+    : rows.some(r => r.review.outcome) ? tr('toolReview.historicalRecord')
+    : (zh ? '已停止跟进' : 'Tracking stopped');
   const mismatch = !!receipt && (!rows.length || (tools && tools.length !== rows.length));
   return <div className="tool-review" data-expanded={expanded}>
     <button type="button" className="btn ghost sm" aria-expanded={expanded} disabled={busy}

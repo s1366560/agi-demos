@@ -132,7 +132,7 @@ export function TurnErrorNotice({
         {tr(networkReason(network.code))}
       </div>}
       {pending && !toolReview && <div className="turn-result-detail">
-        {tr('timeline.uncertainTool')}
+        {tr('toolReview.pausedDetail')}
       </div>}
       {diagnostic && (
         <details className="turn-result-detail">
