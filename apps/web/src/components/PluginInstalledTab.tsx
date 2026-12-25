@@ -300,7 +300,12 @@ export function PluginInstalledTab({
                 </div>
                 {release && <div className="plugin-summary">
                   <strong>{t('plugin.activeRelease')}</strong>
-                  <code title={release.artifact}>{release.artifact.slice(0, 12)}</code>
+                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                    {t('plugin.artifactDigest')}{' '}
+                    <code title={release.artifact}>
+                      {release.artifact.length > 12 ? `${release.artifact.slice(0, 12)}…` : release.artifact}
+                    </code>
+                  </span>
                   {access.can_manage_plugins && access.can_inspect_plugins && onRollback && release.previous_artifact && (
                     <PluginRollback
                       pluginId={plugin.id} version={plugin.version} release={release}

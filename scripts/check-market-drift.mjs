@@ -11,10 +11,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkDualIndexPublication, loadCompatibilityPolicy } from './check-market-publication.mjs';
+import { extractCuratedPlugins } from './plugin-governance/inventory.mjs';
+import { compareSemver, isPrerelease } from './plugin-governance/semver.mjs';
 import { parseToml } from './plugin-governance/toml.mjs';
 
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const DEFAULT_BASE_URL = 'https://s1366560.github.io/agi-stack';
+const KEY_ID_RE = /^[a-f0-9]{32}$/;
+const SHA256_RE = /^[a-f0-9]{64}$/;
 
 export function keyIdFromPublicKey(rawPubKey) {
   return createHash('sha256').update(rawPubKey).digest('hex').slice(0, 32);
@@ -102,6 +106,44 @@ export function readOfficialPluginManifests(pluginsDir) {
   });
 }
 
+export function readCuratedPluginManifests(repoRoot) {
+  const catalogPath = path.join(repoRoot, 'crates/plugins/src/builtin_catalog.rs');
+  if (!existsSync(catalogPath)) {
+    throw new Error(`Missing curated plugin catalog at ${catalogPath}`);
+  }
+  const src = readFileSync(catalogPath, 'utf8');
+  const entries = extractCuratedPlugins(repoRoot);
+  if (entries.length === 0) {
+    throw new Error(`No curated plugin entries parsed from ${catalogPath}`);
+  }
+  const catalogFnMatch = /pub\s+fn\s+official_curated_plugins\s*\(\s*\)\s*->\s*Vec<CuratedPluginEntry>\s*\{[\s\S]*?vec!\s*\[([\s\S]*?)\]/.exec(src);
+  if (!catalogFnMatch) {
+    throw new Error(`Unable to locate official_curated_plugins() vector in ${catalogPath}`);
+  }
+  const declaredCalls = [...catalogFnMatch[1].matchAll(/\b([a-z0-9_]+)\s*\(\s*\)/g)].map((m) => m[1]);
+  if (declaredCalls.length !== entries.length) {
+    throw new Error(
+      `Curated catalog parse mismatch in ${catalogPath}: official_curated_plugins() declared ${declaredCalls.length} entries (${declaredCalls.join(', ')}), parsed ${entries.length}`,
+    );
+  }
+  const seenIds = new Set();
+  for (const entry of entries) {
+    if (seenIds.has(entry.id)) {
+      throw new Error(`Duplicate curated plugin id '${entry.id}' in ${catalogPath}`);
+    }
+    seenIds.add(entry.id);
+    if (entry.versionParityErrors?.length > 0) {
+      throw new Error(entry.versionParityErrors.join('; '));
+    }
+  }
+  return entries.map((entry) => ({
+    id: entry.id,
+    version: entry.version,
+    exportedVersions: [...entry.exportedVersions],
+    versionParityErrors: [...(entry.versionParityErrors ?? [])],
+  }));
+}
+
 export function parseGitReleaseSources(sourcesYamlText) {
   const repos = [];
   const lines = sourcesYamlText.split(/\r?\n/);
@@ -134,6 +176,75 @@ export function parseGitReleaseSources(sourcesYamlText) {
   return repos;
 }
 
+export function readPublishedReleasesFromState(repoRoot, releaseStatePath, releasePlan = null) {
+  const state = JSON.parse(readFileSync(releaseStatePath, 'utf8'));
+  if (!state || typeof state !== 'object' || state.schema_version !== 1 || !state.packages || typeof state.packages !== 'object') {
+    throw new Error(`Invalid market release state at ${releaseStatePath}`);
+  }
+  const workspaceOfficial = new Set(readOfficialPluginManifests(path.join(repoRoot, 'plugins')).map((p) => p.id));
+  const workspaceCurated = new Map(readCuratedPluginManifests(repoRoot).map((c) => [c.id, c]));
+  const plannedById = new Map();
+  if (releasePlan && typeof releasePlan === 'object' && Array.isArray(releasePlan.items)) {
+    for (const item of releasePlan.items) {
+      if (item?.action === 'publish' && typeof item.plugin_id === 'string' && typeof item.to_version === 'string') {
+        plannedById.set(item.plugin_id, item);
+      }
+    }
+  }
+  const officialById = new Map();
+  const curatedById = new Map();
+  for (const id of Object.keys(state.packages).sort()) {
+    const pkg = state.packages[id];
+    if (!pkg || typeof pkg !== 'object') throw new Error(`Malformed release-state entry for ${id}`);
+    const activeVersion = pkg.latest_stable_version ?? pkg.latest_prerelease_version;
+    if (typeof activeVersion !== 'string' || !activeVersion) {
+      throw new Error(`Release-state entry for ${id} has no active version`);
+    }
+    const planned = plannedById.get(id) ?? null;
+    if (pkg.kind === 'official') {
+      if (!workspaceOfficial.has(id)) {
+        throw new Error(`Published official plugin '${id}' in ${releaseStatePath} is missing from plugins/`);
+      }
+      officialById.set(id, planned ? planned.to_version : activeVersion);
+    } else if (pkg.kind === 'curated') {
+      const ws = workspaceCurated.get(id);
+      if (!ws) throw new Error(`Published curated plugin '${id}' in ${releaseStatePath} is missing from builtin_catalog.rs`);
+      const exportedSet = new Set(
+        Array.isArray(pkg.exported_versions) && pkg.exported_versions.length > 0
+          ? pkg.exported_versions
+          : ws.exportedVersions,
+      );
+      if (planned) exportedSet.add(planned.to_version);
+      const exported = [...exportedSet].sort((a, b) => compareSemver(a, b));
+      const stable = exported.filter((v) => !isPrerelease(v));
+      const nextActive = stable.length > 0
+        ? [...stable].sort((a, b) => compareSemver(b, a))[0]
+        : [...exported].sort((a, b) => compareSemver(b, a))[0];
+      curatedById.set(id, {
+        id,
+        version: nextActive,
+        exportedVersions: exported,
+        versionParityErrors: [...(ws.versionParityErrors ?? [])],
+      });
+    }
+  }
+  // Overlay any brand-new planned official plugin not yet recorded in release-state.json.
+  for (const [id, item] of plannedById.entries()) {
+    if (item.origin === 'official' && !officialById.has(id)) {
+      if (!workspaceOfficial.has(id)) {
+        throw new Error(`Planned official plugin '${id}' is missing from plugins/`);
+      }
+      officialById.set(id, item.to_version);
+    }
+  }
+  const officialReleases = [...officialById.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, version]) => ({ id, version }));
+  const curatedReleases = [...curatedById.values()].sort((a, b) => a.id.localeCompare(b.id));
+  if (officialReleases.length === 0) throw new Error(`No published official plugins found in ${releaseStatePath}`);
+  return { officialReleases, curatedReleases };
+}
+
 export function evaluateMarketDrift({
   v1Bytes,
   v1SigBytes,
@@ -142,7 +253,9 @@ export function evaluateMarketDrift({
   trustedKeys,
   policy,
   officialReleases,
+  curatedReleases = [],
   githubReleases,
+  releasePlan = null,
 }) {
   const v1Sig = verifyDetachedIndexSignature(v1Bytes, v1SigBytes, trustedKeys);
   const v2Sig = verifyDetachedIndexSignature(v2Bytes, v2SigBytes, trustedKeys);
@@ -176,12 +289,118 @@ export function evaluateMarketDrift({
     }
   }
 
+  // If a checked-in market/release-plan.json has unfulfilled publish items, trigger publish repair.
+  if (releasePlan && typeof releasePlan === 'object' && Array.isArray(releasePlan.items)) {
+    const v2PkgMap = new Map((v2.packages ?? []).map((pkg) => [pkg.id, pkg]));
+    const pending = [];
+    for (const item of releasePlan.items) {
+      if (item?.action !== 'publish') continue;
+      const tag = `${item.plugin_id}@${item.to_version}`;
+      const expectedAsset = `${item.plugin_id}-${item.to_version}.agipkg`;
+      const inReleases = Boolean(publishedByTag.get(tag)?.has(expectedAsset));
+      const inV2 = Boolean(v2PkgMap.get(item.plugin_id)?.versions?.some((v) => v.version === item.to_version));
+      if (!inReleases || !inV2) {
+        pending.push(tag);
+      }
+    }
+    if (pending.length > 0) {
+      return {
+        needsPublish: true,
+        reason: `Unfulfilled release plan ${String(releasePlan.plan_id ?? 'unknown')} has pending publish item(s): ${pending.join(', ')}`,
+      };
+    }
+  }
+
   // Verify every checked-in official plugin release exists on GitHub Releases.
   for (const { id, version } of officialReleases) {
     const tag = `${id}@${version}`;
     const expectedAsset = `${id}-${version}.agipkg`;
     if (!publishedByTag.get(tag)?.has(expectedAsset)) {
       return { needsPublish: true, reason: `Missing GitHub Release asset ${expectedAsset} under tag ${tag}` };
+    }
+  }
+
+  // Verify every curated plugin source version (and exported clone) exists on GitHub Releases and in live indexes.
+  const v1ById = new Map((v1.packages ?? []).map((pkg) => [pkg.id, pkg]));
+  const v2ById = new Map((v2.packages ?? []).map((pkg) => [pkg.id, pkg]));
+  const legacyCaps = policy?.legacy_v1_caps ?? {};
+  let curatedVersionCount = 0;
+  for (const curated of curatedReleases) {
+    if (Array.isArray(curated.versionParityErrors) && curated.versionParityErrors.length > 0) {
+      return { needsPublish: true, reason: `Curated source parity error for ${curated.id}: ${curated.versionParityErrors.join('; ')}` };
+    }
+    const versions = Array.isArray(curated.exportedVersions) && curated.exportedVersions.length > 0
+      ? curated.exportedVersions
+      : (typeof curated.version === 'string' && curated.version ? [curated.version] : []);
+    if (versions.length === 0) {
+      return { needsPublish: true, reason: `Curated source ${curated.id} has no exported versions` };
+    }
+    const v2Entry = v2ById.get(curated.id);
+    if (!v2Entry) {
+      return { needsPublish: true, reason: `Missing curated plugin ${curated.id} in live v2 index` };
+    }
+    const isCappedInV1 = Object.prototype.hasOwnProperty.call(legacyCaps, curated.id);
+    const v1Entry = v1ById.get(curated.id);
+    if (!isCappedInV1 && !v1Entry) {
+      return { needsPublish: true, reason: `Missing curated plugin ${curated.id} in live Legacy v1 index` };
+    }
+    const stableExported = versions.filter((ver) => !isPrerelease(ver));
+    if (stableExported.length > 0) {
+      const highestStable = [...stableExported].sort((a, b) => compareSemver(b, a))[0];
+      if (v2Entry.version !== highestStable) {
+        return {
+          needsPublish: true,
+          reason: `Curated plugin ${curated.id} live v2 top-level version '${String(v2Entry.version)}' does not match highest exported stable '${highestStable}'`,
+        };
+      }
+      if (!isCappedInV1 && v1Entry.version !== highestStable) {
+        return {
+          needsPublish: true,
+          reason: `Curated plugin ${curated.id} live Legacy v1 top-level version '${String(v1Entry.version)}' does not match highest exported stable '${highestStable}'`,
+        };
+      }
+    } else {
+      const highestPre = [...versions].sort((a, b) => compareSemver(b, a))[0];
+      if (compareSemver(v2Entry.version, highestPre) < 0) {
+        return {
+          needsPublish: true,
+          reason: `Curated prerelease plugin ${curated.id} live v2 top-level version '${String(v2Entry.version)}' lags behind exported '${highestPre}'`,
+        };
+      }
+      if (!isCappedInV1 && compareSemver(v1Entry.version, highestPre) < 0) {
+        return {
+          needsPublish: true,
+          reason: `Curated prerelease plugin ${curated.id} live Legacy v1 top-level version '${String(v1Entry.version)}' lags behind exported '${highestPre}'`,
+        };
+      }
+    }
+    for (const ver of versions) {
+      curatedVersionCount += 1;
+      const tag = `${curated.id}@${ver}`;
+      const expectedAsset = `${curated.id}-${ver}.agipkg`;
+      if (!publishedByTag.get(tag)?.has(expectedAsset)) {
+        return { needsPublish: true, reason: `Missing curated GitHub Release asset ${expectedAsset} under tag ${tag}` };
+      }
+      const v2Matches = (v2Entry.versions ?? []).filter((item) => item.version === ver);
+      const [v2Asset] = v2Matches;
+      if (v2Matches.length !== 1 || !KEY_ID_RE.test(v2Asset.signer_key_id ?? '')
+          || !SHA256_RE.test(v2Asset.sha256 ?? '')
+          || !v2Asset.download_url?.startsWith('https://')
+          || !v2Asset.download_url.endsWith(`/${expectedAsset}`)) {
+        return {
+          needsPublish: true,
+          reason: `Missing or invalid curated release ${curated.id}@${ver} in live v2 index`,
+        };
+      }
+      if (!isCappedInV1) {
+        const v1Matches = (v1Entry.versions ?? []).filter((item) => item.version === ver);
+        if (v1Matches.length !== 1) {
+          return {
+            needsPublish: true,
+            reason: `Missing or duplicate curated release ${curated.id}@${ver} in live Legacy v1 index`,
+          };
+        }
+      }
     }
   }
 
@@ -236,9 +455,11 @@ export function evaluateMarketDrift({
 
   return {
     needsPublish: false,
-    reason: `Zero drift: ${officialReleases.length} official plugins, ${indexedUrls.size} signed assets, and dual v1/v2 indexes verified intact (generated_at=${v2.generated_at}, signer=${v2Sig.keyId}).`,
+    reason: `Zero drift: ${officialReleases.length} official plugins, ${curatedReleases.length} curated plugins (${curatedVersionCount} exported versions), ${indexedUrls.size} signed assets, and dual v1/v2 indexes verified intact (generated_at=${v2.generated_at}, signer=${v2Sig.keyId}).`,
     stats: {
       officialPlugins: officialReleases.length,
+      curatedPlugins: curatedReleases.length,
+      curatedVersions: curatedVersionCount,
       indexedAssets: indexedUrls.size,
       generatedAt: v2.generated_at,
       signerKeyId: v2Sig.keyId,
@@ -280,7 +501,17 @@ async function runCli() {
     const repos = parseGitReleaseSources(readFileSync(path.join(root, 'market/sources.yaml'), 'utf8'));
     const trustedKeys = loadTrustedPublisherKeys(path.join(root, 'market/trusted-publishers.json'));
     const policy = loadCompatibilityPolicy(path.join(root, 'market/host-compatibility.json'));
-    const officialReleases = readOfficialPluginManifests(path.join(root, 'plugins'));
+    const releaseStatePath = path.join(root, 'market/release-state.json');
+    const releasePlanPath = path.join(root, 'market/release-plan.json');
+    const releasePlan = existsSync(releasePlanPath)
+      ? JSON.parse(readFileSync(releasePlanPath, 'utf8'))
+      : null;
+    const { officialReleases, curatedReleases } = existsSync(releaseStatePath)
+      ? readPublishedReleasesFromState(root, releaseStatePath, releasePlan)
+      : {
+        officialReleases: readOfficialPluginManifests(path.join(root, 'plugins')),
+        curatedReleases: readCuratedPluginManifests(root),
+      };
 
     const [v1Bytes, v1SigBytes, v2Bytes, v2SigBytes] = await Promise.all([
       fetchBytes(`${baseUrl}/index.json`),
@@ -298,7 +529,9 @@ async function runCli() {
       trustedKeys,
       policy,
       officialReleases,
+      curatedReleases,
       githubReleases,
+      releasePlan,
     });
   } catch (error) {
     result = {

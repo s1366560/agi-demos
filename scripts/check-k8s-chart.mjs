@@ -4,6 +4,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { checkDockerfilesWorkspaceMembers } from './lib/dockerfile-workspace.mjs';
+
 const CHART_REL = 'charts/agistack-operator';
 const EXAMPLES_REL = 'deploy/examples';
 
@@ -705,6 +707,7 @@ export function checkK8sChart(repoRoot, options = {}) {
   checkCrds(repoRoot, failures);
   checkTemplates(repoRoot, failures);
   checkExamples(repoRoot, failures);
+  checkDockerfilesWorkspaceMembers(repoRoot, failures);
   checkZeroEmojisInK8sDirs(repoRoot, failures);
   const helmExecuted = checkHelmMatrix(repoRoot, options, failures);
 

@@ -90,7 +90,7 @@ pub fn tool_write(workspace: &Path, input_json: &str) -> CoreResult<String> {
 
 pub fn tool_write_in_roots(roots: &[PathBuf], input_json: &str) -> CoreResult<String> {
     let args: WriteArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid write args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid write args: {e}")))?;
     let dest = atomic_write_in_roots(roots, &args.path, args.content.as_bytes())?;
     Ok(json!({
         "path": args.path,
@@ -117,9 +117,9 @@ pub fn tool_edit(workspace: &Path, input_json: &str) -> CoreResult<String> {
 
 pub fn tool_edit_in_roots(roots: &[PathBuf], input_json: &str) -> CoreResult<String> {
     let args: EditArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid edit args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid edit args: {e}")))?;
     if args.old_text.is_empty() {
-        return Err(CoreError::Tool("old_text must not be empty".into()));
+        return Err(CoreError::ToolRejected("old_text must not be empty".into()));
     }
     let canon = resolve_existing_in_roots(roots, &args.path)?;
     let original = fs::read_to_string(&canon).map_err(|e| CoreError::Tool(e.to_string()))?;
@@ -420,7 +420,7 @@ pub fn tool_patch(workspace: &Path, input_json: &str) -> CoreResult<String> {
 
 pub fn tool_patch_in_roots(roots: &[PathBuf], input_json: &str) -> CoreResult<String> {
     let args: PatchArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid patch args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid patch args: {e}")))?;
     let canon = resolve_existing_in_roots(roots, &args.path)?;
     let original = fs::read_to_string(&canon).map_err(|e| CoreError::Tool(e.to_string()))?;
     let trailing_newline = original.ends_with('\n');
@@ -482,7 +482,7 @@ pub async fn tool_write_with_fs(
     intent: FsWriteIntent,
 ) -> CoreResult<String> {
     let args: WriteArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid write args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid write args: {e}")))?;
     let target = fs.resolve(&args.path, None).await?;
     let outcome = fs
         .write_atomic(&target, args.content.as_bytes(), intent)
@@ -504,9 +504,9 @@ pub async fn tool_edit_with_fs(
     expected_version: Option<&FsVersion>,
 ) -> CoreResult<String> {
     let args: EditArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid edit args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid edit args: {e}")))?;
     if args.old_text.is_empty() {
-        return Err(CoreError::Tool("old_text must not be empty".into()));
+        return Err(CoreError::ToolRejected("old_text must not be empty".into()));
     }
     let target = fs.resolve(&args.path, None).await?;
     let outcome = fs
@@ -537,7 +537,7 @@ pub async fn tool_patch_with_fs(
     expected_version: Option<&FsVersion>,
 ) -> CoreResult<String> {
     let args: PatchArgs = serde_json::from_str(input_json)
-        .map_err(|e| CoreError::Tool(format!("invalid patch args: {e}")))?;
+        .map_err(|e| CoreError::ToolRejected(format!("invalid patch args: {e}")))?;
     let target = fs.resolve(&args.path, None).await?;
     let outcome = fs
         .patch(&target, &args.unified_diff, expected_version)
@@ -737,5 +737,40 @@ mod tests {
         let read_extra =
             tool_read_in_roots(&roots, &json!({"path":"api/src/lib.rs"}).to_string()).unwrap();
         assert!(read_extra.contains("pub fn greeting"));
+    }
+
+    #[test]
+    fn write_edit_patch_invalid_args_return_tool_rejected_while_path_escape_stays_tool_error() {
+        let ws = tempfile::tempdir().unwrap();
+        let roots = vec![ws.path().to_path_buf()];
+
+        assert!(matches!(
+            tool_write_in_roots(&roots, "{}").unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tool_edit_in_roots(&roots, "{}").unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tool_edit_in_roots(
+                &roots,
+                &json!({"path":"a.txt","old_text":"","new_text":"x"}).to_string()
+            )
+            .unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tool_patch_in_roots(&roots, "{}").unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tool_write_in_roots(
+                &roots,
+                &json!({"path":"../escape.txt","content":"x"}).to_string()
+            )
+            .unwrap_err(),
+            CoreError::Tool(_)
+        ));
     }
 }

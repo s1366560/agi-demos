@@ -15,25 +15,48 @@ function readTomlIfExists(filePath) {
   return parseToml(readFileSync(filePath, 'utf8'));
 }
 
-function extractCuratedPlugins(repoRoot) {
+function parseCuratedExportClones(exportSrc) {
+  const clones = new Map();
+  if (!exportSrc) return clones;
+  const ifBlockRe = /if\s+entry\.version\s*==\s*"([^"]+)"\s*\{([\s\S]*?)\}/g;
+  for (const match of exportSrc.matchAll(ifBlockRe)) {
+    const sourceVer = match[1];
+    const body = match[2];
+    const targetVer = /patch\.version\s*=\s*"([^"]+)"/.exec(body)?.[1]
+      ?? /"(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)"/.exec(body)?.[1];
+    if (!targetVer || targetVer === sourceVer) continue;
+    if (!clones.has(sourceVer)) clones.set(sourceVer, []);
+    const list = clones.get(sourceVer);
+    if (!list.includes(targetVer)) list.push(targetVer);
+  }
+  return clones;
+}
+
+export function extractCuratedPlugins(repoRoot) {
   const catalogPath = path.join(repoRoot, 'crates/plugins/src/builtin_catalog.rs');
   if (!existsSync(catalogPath)) return [];
   const src = readFileSync(catalogPath, 'utf8');
   const exportPath = path.join(repoRoot, 'crates/plugins/examples/export_curated.rs');
   const exportSrc = existsSync(exportPath) ? readFileSync(exportPath, 'utf8') : '';
-  const clones200To201 = /entry\.version\s*==\s*"2\.0\.0"/.test(exportSrc) && /"2\.0\.1"/.test(exportSrc);
+  const cloneTargetsBySource = parseCuratedExportClones(exportSrc);
 
   const entries = [];
-  const blockRe = /CuratedPluginEntry\s*\{([\s\S]*?)\n\s*\}/g;
-  for (const match of src.matchAll(blockRe)) {
-    const body = match[1];
+  const startRe = /CuratedPluginEntry\s*\{/g;
+  for (const startMatch of src.matchAll(startRe)) {
+    const prefix = src.slice(Math.max(0, startMatch.index - 20), startMatch.index);
+    if (/(?:struct|->)\s*$/.test(prefix)) continue;
+    const rest = src.slice(startMatch.index + startMatch[0].length);
+    const endMatch = /\n\s*\}/.exec(rest);
+    if (!endMatch) continue;
+    const body = rest.slice(0, endMatch.index);
     const id = /\bid:\s*"([^"]+)"\.into\(\)/.exec(body)?.[1];
     const version = /\bversion:\s*"([^"]+)"\.into\(\)/.exec(body)?.[1];
     const name = /\bname:\s*"([^"]+)"\.into\(\)/.exec(body)?.[1] ?? id;
     const kindRaw = /\bkind:\s*PluginRuntimeKind::(\w+)/.exec(body)?.[1] ?? 'Declarative';
     if (!id || !version) continue;
     const kindMap = { WasmJs: 'wasm_js', WasmModule: 'wasm_module', Declarative: 'declarative', Mcp: 'mcp' };
-    const exportedVersions = clones200To201 && version === '2.0.0' ? ['2.0.0', '2.0.1'] : [version];
+    const clonedTargets = cloneTargetsBySource.get(version) ?? [];
+    const exportedVersions = [version, ...clonedTargets];
     const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const manifestVerMatch = new RegExp(`"id"\\s*:\\s*"${escapedId}"[\\s\\S]{0,200}?"version"\\s*:\\s*"([^"]+)"`).exec(src);
     const versionParityErrors = [];

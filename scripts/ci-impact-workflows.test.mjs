@@ -224,6 +224,8 @@ test('workflow contracts preserve fail-closed rust-lint-wasm gating, desktop_onl
   assert.match(ciWorkflow, /cargo nextest run --workspace --locked/);
   assert.match(ciWorkflow, /cargo test --workspace --locked --doc --quiet/);
   assert.match(ciWorkflow, /FRONTEND_SCOPE.*desktop_only/);
+  assert.match(ciWorkflow, /shared-key:\s*signed-guests-staged/);
+  assert.match(ciWorkflow, /AGISTACK_PLUGIN_WASM_TARGET_DIR:/);
 
   const marketWorkflow = readFileSync(path.join(REPO_ROOT, '.github/workflows/plugin-market-index.yml'), 'utf8');
   assert.match(marketWorkflow, /cron:\s*"15 3 \* \* \*"/);
@@ -238,4 +240,35 @@ test('workflow contracts preserve fail-closed rust-lint-wasm gating, desktop_onl
     marketWorkflow,
     /deploy:\s*\n\s*if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*needs\.build-and-verify\.result == 'success'\s*&&\s*github\.event_name != 'pull_request'\s*&&\s*github\.ref == 'refs\/heads\/main'\s*&&\s*!inputs\.read_only\s*\}\}/,
   );
+
+  // Desktop Release workflow contract: build-web overlaps preflight while package still requires both;
+  // desktop host builds disable cross-crate LTO strictly via step-scoped Cargo env overrides so root
+  // Cargo.toml and [profile.release] stay untouched (zero Stage 4B plugin/MCP inputDigest drift).
+  const desktopWorkflow = readFileSync(path.join(REPO_ROOT, '.github/workflows/desktop-release.yml'), 'utf8');
+  assert.match(desktopWorkflow, /package:\s*\n\s*name:.*\n\s*needs:\s*\[preflight,\s*build-web\]/);
+  assert.match(desktopWorkflow, /key:\s*desktop-host-fast-\$\{\{\s*matrix\.target\s*\}\}/);
+  assert.match(desktopWorkflow, /-v "\$CARGO_DIR\/bin:\/opt\/cargo-bin:ro"/);
+  assert.match(desktopWorkflow, /-v "\$RUSTUP_DIR:\/opt\/rustup:ro"/);
+  assert.match(desktopWorkflow, /-e CARGO_PROFILE_RELEASE_LTO=false\b/);
+  assert.match(desktopWorkflow, /-e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\b/);
+  assert.equal((desktopWorkflow.match(/CARGO_PROFILE_RELEASE_LTO:\s*"false"/g) ?? []).length, 2);
+  assert.equal((desktopWorkflow.match(/CARGO_PROFILE_RELEASE_CODEGEN_UNITS:\s*"16"/g) ?? []).length, 2);
+  assert.equal(
+    (desktopWorkflow.match(/cargo build --locked --release -p agistack-host -p agistack-plugin-host --target "\$TARGET"/g) ?? []).length,
+    3,
+  );
+  assert.match(desktopWorkflow, /--binary "target\/\$TARGET\/release\/agistack-host"/);
+  assert.match(desktopWorkflow, /--binary "target\/\$TARGET\/release\/agistack-plugin-host"/);
+  assert.match(desktopWorkflow, /--host-bin "target\/\$TARGET\/release\/agistack-host\$EXE_EXT"/);
+  assert.match(desktopWorkflow, /--plugin-host-bin "target\/\$TARGET\/release\/agistack-plugin-host\$EXE_EXT"/);
+  assert.match(desktopWorkflow, /--max 2\.35/);
+  assert.match(desktopWorkflow, /Verify Windows ConPTY terminal and vault ACL semantics/);
+  assert.match(desktopWorkflow, /RUSTFLAGS:\s*"-C link-arg=\/Brepro"/);
+  assert.match(desktopWorkflow, /desktop-mac-notarize-dmg\.mjs/);
+  assert.match(desktopWorkflow, /desktop-verify-os-signature\.mjs/);
+  assert.match(desktopWorkflow, /export-contracts/);
+
+  const rootCargo = readFileSync(path.join(REPO_ROOT, 'Cargo.toml'), 'utf8');
+  assert.match(rootCargo, /\[profile\.release\]\nopt-level = "z"\nlto = true\ncodegen-units = 1\nstrip = true/);
+  assert.doesNotMatch(rootCargo, /\[profile\.release-desktop\]/);
 });

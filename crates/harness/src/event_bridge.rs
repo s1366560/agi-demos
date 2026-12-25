@@ -401,15 +401,16 @@ impl ToolHost for EventBusToolHost {
             )));
         }
         if !self.tools.contains_key(tool) {
-            return Err(CoreError::Tool(format!(
+            return Err(CoreError::ToolRejected(format!(
                 "tool '{tool}' is not registered by any active plugin"
             )));
         }
         let arguments: Value = if input_json.trim().is_empty() {
             json!({})
         } else {
-            serde_json::from_str(input_json)
-                .map_err(|e| CoreError::Tool(format!("invalid JSON arguments for '{tool}': {e}")))?
+            serde_json::from_str(input_json).map_err(|e| {
+                CoreError::ToolRejected(format!("invalid JSON arguments for '{tool}': {e}"))
+            })?
         };
         let mut payload = json!({
             "session_id": self.session_id,
@@ -758,3 +759,7 @@ pub use registration::{
 #[cfg(test)]
 #[path = "event_bridge_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "event_bridge_rejection_tests.rs"]
+mod rejection_tests;

@@ -46,6 +46,14 @@ function mapImports(boot: FrameBoot) {
   }
 }
 
+const SCROLLABLE_FLOW_VIEWS = new Set([
+  'agistack.mcp:mcp',
+  'agistack.memory-graph:memory',
+  'agistack.orchestration:schedules',
+  'agistack.subagent-team:team',
+  'agistack.cloud-edge:cloud-edge-devices',
+]);
+
 export function configureSettingsSurface(
   root: HTMLElement,
   boot: Pick<FrameBoot, 'surface' | 'inline' | 'channel' | 'slot'> & Partial<Pick<FrameBoot, 'plugin' | 'name'>>,
@@ -54,10 +62,12 @@ export function configureSettingsSurface(
     root.classList.add('inline');
     return;
   }
+  const viewKey = boot.plugin && boot.name ? `${boot.plugin}:${boot.name}` : '';
   const scrollableFrame =
     boot.surface === 'settings' ||
     boot.slot === 'workspace.resources' ||
-    (boot.surface === 'views' && boot.plugin === 'agistack.mcp' && boot.name === 'mcp');
+    boot.slot === 'orchestration.workflows' ||
+    (boot.surface === 'views' && SCROLLABLE_FLOW_VIEWS.has(viewKey));
   if (scrollableFrame) root.classList.add('settings-surface');
 }
 

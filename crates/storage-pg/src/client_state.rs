@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 
-use crate::sql_util::{advisory_lock_key, normalize_project};
+use crate::{
+    plugin_registry::artifacts::{lock_active_artifacts_for_admission, ArtifactAdmissionError},
+    sql_util::{advisory_lock_key, normalize_project},
+};
 
 /// Persisted browser ES module cookie ticket (`client_asset_tickets`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +296,15 @@ impl PgUiLeaseStore {
                 "ui lease id and plugin_id cannot be empty".into(),
             ));
         }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg upsert ui lease tx: {e}")))?;
+        let pins = extract_ui_lease_pins(std::iter::once(row));
+        lock_active_artifacts_for_admission(&mut tx, &self.project_id, &pins)
+            .await
+            .map_err(|e| map_ui_lease_admission_err("pg upsert ui lease", e))?;
         sqlx::query(
             "INSERT INTO client_ui_leases
                 (lease_id, project_id, owner_tenant, owner_user, plugin_id, payload_json, expires_at_ms)
@@ -311,9 +323,12 @@ impl PgUiLeaseStore {
         .bind(row.plugin_id.trim())
         .bind(&row.payload_json)
         .bind(row.expires_at_ms)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| CoreError::Storage(format!("pg upsert ui lease: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::Storage(format!("pg upsert ui lease commit: {e}")))?;
         Ok(())
     }
 
@@ -403,6 +418,11 @@ impl PgUiLeaseStore {
             .await
             .map_err(|e| CoreError::Storage(format!("pg replace_all ui leases lock: {e}")))?;
 
+        let pins = extract_ui_lease_pins(rows.iter());
+        lock_active_artifacts_for_admission(&mut tx, &self.project_id, &pins)
+            .await
+            .map_err(|e| map_ui_lease_admission_err("pg replace_all ui leases", e))?;
+
         sqlx::query("DELETE FROM client_ui_leases WHERE project_id = $1")
             .bind(&self.project_id)
             .execute(&mut *tx)
@@ -491,6 +511,15 @@ impl PgUiLeaseStore {
             }
         }
 
+        let changed_rows: Vec<&PgUiLeaseRow> = updated
+            .iter()
+            .filter(|row| current_by_id.get(row.lease_id.trim()) != Some(*row))
+            .collect();
+        let pins = extract_ui_lease_pins(changed_rows.iter().copied());
+        lock_active_artifacts_for_admission(&mut tx, &self.project_id, &pins)
+            .await
+            .map_err(|e| map_ui_lease_admission_err("pg transact ui leases", e))?;
+
         let next_ids: std::collections::HashSet<&str> =
             updated.iter().map(|r| r.lease_id.trim()).collect();
 
@@ -576,6 +605,38 @@ fn map_asset_ticket(row: &sqlx::postgres::PgRow) -> PgAssetTicketRow {
         lease_id: row.get("lease_id"),
         revisions_json: row.get("revisions_json"),
         valid_until_secs: row.get("valid_until_secs"),
+    }
+}
+
+fn extract_ui_lease_pins<'a>(
+    rows: impl IntoIterator<Item = &'a PgUiLeaseRow>,
+) -> Vec<(&'a str, &'a str)> {
+    let mut pins = Vec::new();
+    for row in rows {
+        if let Some(pin_map) = row.payload_json.get("pins").and_then(Value::as_object) {
+            for (plugin_id, pin_val) in pin_map {
+                if let Some(artifact) = pin_val.get("artifact").and_then(Value::as_str) {
+                    if !artifact.is_empty() {
+                        pins.push((plugin_id.as_str(), artifact));
+                    }
+                }
+            }
+        }
+    }
+    pins
+}
+
+fn map_ui_lease_admission_err(context: &str, err: ArtifactAdmissionError) -> CoreError {
+    match err {
+        ArtifactAdmissionError::NotActive {
+            plugin_id,
+            artifact,
+        } => CoreError::Plan(format!(
+            "{context}: pinned artifact '{artifact}' for plugin '{plugin_id}' is no longer active"
+        )),
+        ArtifactAdmissionError::Storage(sql_err) => {
+            CoreError::Storage(format!("{context} artifact lock: {sql_err}"))
+        }
     }
 }
 
