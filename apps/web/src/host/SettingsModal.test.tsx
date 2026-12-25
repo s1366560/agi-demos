@@ -289,4 +289,123 @@ describe('SettingsModal', () => {
     expect(await screen.findByTestId('network-security-pane')).toBeInTheDocument();
     expect(await screen.findByTestId('network-mode-unrestricted')).toHaveAttribute('aria-checked', 'true');
   });
+
+  it('mounts embedded settings pages inside .settings-assembler-host across category switches', async () => {
+    const embeddedSections: UiAssemblySettingsSectionDto[] = [
+      {
+        ...sampleSections[0],
+        plugin_id: 'agistack.llm-router',
+        plugin_name: 'Models',
+        category: 'models',
+        placement: 'settings',
+        schema: null,
+        settings_view: {
+          id: 'models-config',
+          title: 'Models',
+          description: '',
+          icon: '',
+          nav_group: 'settings',
+          order: 1,
+          chrome: 'standard',
+          renderer: 'client_module',
+          entry: null,
+          declarative_spec: null,
+        },
+      },
+      {
+        ...sampleSections[0],
+        plugin_id: 'agistack.agent-runtime',
+        plugin_name: 'Agent',
+        category: 'agent-loop',
+        placement: 'settings',
+        schema: null,
+        settings_view: {
+          id: 'permissions-config',
+          title: 'Agent',
+          description: '',
+          icon: '',
+          nav_group: 'settings',
+          order: 2,
+          chrome: 'standard',
+          renderer: 'client_module',
+          entry: null,
+          declarative_spec: null,
+        },
+      },
+      {
+        ...sampleSections[0],
+        plugin_id: 'agistack.skills-rules',
+        plugin_name: 'Skills & Project Rules',
+        category: 'skills',
+        placement: 'settings',
+        schema: null,
+        settings_view: {
+          id: 'skills',
+          title: 'Skills & Project Rules',
+          description: '',
+          icon: '',
+          nav_group: 'settings',
+          order: 3,
+          chrome: 'standard',
+          renderer: 'client_module',
+          entry: null,
+          declarative_spec: null,
+        },
+      },
+      {
+        ...sampleSections[0],
+        plugin_id: 'agistack.cloud-edge',
+        plugin_name: 'Cloud-Edge Fusion & Device Hub',
+        category: 'cloud-edge',
+        placement: 'settings',
+        schema: null,
+        settings_view: {
+          id: 'cloud-edge-settings',
+          title: 'Cloud-Edge Fusion & Device Hub',
+          description: '',
+          icon: '',
+          nav_group: 'settings',
+          order: 4,
+          chrome: 'standard',
+          renderer: 'client_module',
+          entry: null,
+          declarative_spec: null,
+        },
+      },
+    ];
+    vi.spyOn(hostApiClient, 'getPluginConfigVersioned').mockImplementation(async (plugin_id) => ({
+      plugin_id,
+      config: {},
+      revision: 1,
+      patchRevision: 1,
+    }));
+
+    render(
+      <SettingsModal
+        open
+        principal={null}
+        sections={embeddedSections}
+        access={{ can_manage_plugins: true }}
+        onClose={vi.fn()}
+        onNotify={vi.fn()}
+        onRefreshAssembly={vi.fn()}
+        onNavigateView={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('general-settings-pane')).toBeInTheDocument();
+    for (const cat of [
+      'models',
+      'agent-loop',
+      'section:agistack.skills-rules',
+      'section:agistack.cloud-edge',
+    ]) {
+      fireEvent.click(screen.getByTestId('settings-cat-' + cat));
+      const host = await screen.findByTestId('unified-settings-assembler');
+      expect(host).toHaveClass('settings-assembler-host');
+      expect(host.closest('.settings-content-scroll')).not.toBeNull();
+    }
+    fireEvent.click(screen.getByTestId('settings-cat-general'));
+    expect(screen.getByTestId('general-settings-pane')).toBeInTheDocument();
+  });
 });
