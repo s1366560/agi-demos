@@ -428,4 +428,25 @@ test('pnpm-lock.yaml missing, unparseable, headerless, or truncated on HEAD, bas
     [...affectedPluginsForFiles(resolvePluginGraph(dirBaseMissing, loadWorkspaceInventory(dirBaseMissing)), ['pnpm-lock.yaml'], { baseRef: pnpmBaseMissingSha }).keys()].sort(),
     ALL_UI_PLUGINS,
   );
+
+  // 8) Codex P2: importer dependency declaring specifier without resolved version on HEAD or both sides MUST fail closed
+  const unresolvedDep = VALID_PNPM_LOCK.replace(
+    '      lucide-react:\n        specifier: ^0.511.0\n        version: 0.511.0(react@19.3.1)',
+    '      lucide-react:\n        specifier: ^0.511.0\n        version: 0.511.0(react@19.3.1)\n      unpinned-helper:\n        specifier: ^1.0.0',
+  );
+  writeFileSync(path.join(dir, 'pnpm-lock.yaml'), unresolvedDep);
+  assert.deepEqual(
+    [...affectedPluginsForFiles(resolvePluginGraph(dir, loadWorkspaceInventory(dir)), ['pnpm-lock.yaml'], { baseRef: baseSha }).keys()],
+    ['agistack.alpha'],
+  );
+
+  const dirBothUnresolved = mkdtempSync(path.join(tmpdir(), 'gov-pnpm-both-unresolved-'));
+  t.after(() => rmSync(dirBothUnresolved, { recursive: true, force: true }));
+  createWorkspace(dirBothUnresolved, { pnpmLock: unresolvedDep });
+  const unresolvedBaseSha = initGitRepo(dirBothUnresolved);
+  writeFileSync(path.join(dirBothUnresolved, 'pnpm-lock.yaml'), unresolvedDep.replace('sha512-webV1==', 'sha512-webV2=='));
+  assert.deepEqual(
+    [...affectedPluginsForFiles(resolvePluginGraph(dirBothUnresolved, loadWorkspaceInventory(dirBothUnresolved)), ['pnpm-lock.yaml'], { baseRef: unresolvedBaseSha }).keys()],
+    ['agistack.alpha'],
+  );
 });

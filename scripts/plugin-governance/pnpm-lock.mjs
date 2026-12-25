@@ -132,6 +132,9 @@ export function parsePnpmLock(text) {
             dependencies: new Map(),
             devDependencies: new Map(),
             optionalDependencies: new Map(),
+            declaredDependencies: new Set(),
+            declaredDevDependencies: new Set(),
+            declaredOptionalDependencies: new Set(),
           });
         }
       } else if (indent === 4 && curImporter) {
@@ -143,11 +146,16 @@ export function parsePnpmLock(text) {
         const pair = splitYamlPair(trimmed);
         if (!pair) continue;
         curImporterDep = pair[0];
+        const impEntry = importers.get(curImporter);
+        if (curImporterGroup === 'dependencies') impEntry.declaredDependencies.add(curImporterDep);
+        else if (curImporterGroup === 'devDependencies') impEntry.declaredDevDependencies.add(curImporterDep);
+        else if (curImporterGroup === 'optionalDependencies') impEntry.declaredOptionalDependencies.add(curImporterDep);
       } else if (indent === 8 && curImporter && curImporterGroup && curImporterDep) {
         const pair = splitYamlPair(trimmed);
         if (pair && pair[0] === 'version') {
+          const resolvedVer = unquoteYamlKey(pair[1]);
           const groupMap = importers.get(curImporter)[curImporterGroup];
-          if (groupMap) groupMap.set(curImporterDep, unquoteYamlKey(pair[1]));
+          if (groupMap && resolvedVer) groupMap.set(curImporterDep, resolvedVer);
         }
       }
       continue;
@@ -258,6 +266,16 @@ export function resolveUiLockSubgraphDetailed(
       return;
     }
     const rootEdges = [];
+    for (const depName of imp.declaredDependencies ?? []) {
+      if (!isExternalModule(depName, externalSet) && !imp.dependencies.has(depName)) {
+        missingReasons.push(`missing_importer_dep_version:${norm}:${depName}`);
+      }
+    }
+    for (const depName of imp.declaredOptionalDependencies ?? []) {
+      if (!isExternalModule(depName, externalSet) && !imp.optionalDependencies.has(depName)) {
+        missingReasons.push(`missing_importer_opt_dep_version:${norm}:${depName}`);
+      }
+    }
     for (const [depName, depVer] of imp.dependencies.entries()) {
       enqueueDep(norm, depName, depVer, rootEdges);
     }
@@ -267,7 +285,7 @@ export function resolveUiLockSubgraphDetailed(
     if (includeBundlerDev) {
       if (imp.devDependencies.has('vite')) {
         enqueueDep(norm, 'vite', imp.devDependencies.get('vite'), rootEdges);
-      } else if (required) {
+      } else if (required || imp.declaredDevDependencies?.has('vite')) {
         missingReasons.push(`missing_bundler_vite:${norm}`);
       }
     }
