@@ -36,6 +36,7 @@ impl SessionSandboxManager {
         tenant_id: &str,
         sandbox_id: &str,
     ) -> SandboxProviderResult<()> {
+        let _mode_guard = self.mode_transition_lock.read().await;
         let lease = self.find_lease_by_sandbox_id(tenant_id, sandbox_id)?;
         let key = (lease.tenant_id, lease.session_id);
         let lock = self.session_lock(&key).await;
@@ -63,6 +64,7 @@ impl SessionSandboxManager {
         tenant_id: &str,
         sandbox_id: &str,
     ) -> SandboxProviderResult<SessionSandboxLease> {
+        let _mode_guard = self.mode_transition_lock.read().await;
         let lease = self.find_lease_by_sandbox_id(tenant_id, sandbox_id)?;
         let key = (lease.tenant_id, lease.session_id);
         let lock = self.session_lock(&key).await;
@@ -146,6 +148,7 @@ impl SessionSandboxManager {
         tenant_id: &str,
         sandbox_id: &str,
     ) -> SandboxProviderResult<()> {
+        let _mode_guard = self.mode_transition_lock.read().await;
         let lease = self.find_lease_by_sandbox_id(tenant_id, sandbox_id)?;
         let key = (lease.tenant_id, lease.session_id);
         let lock = self.session_lock(&key).await;
@@ -188,6 +191,7 @@ impl SessionSandboxManager {
 
     /// Destroy all active per-session sandboxes cleanly during plugin unload/shutdown.
     pub async fn destroy_all_sandboxes(&self) -> usize {
+        let _mode_guard = self.mode_transition_lock.read().await;
         if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
             let candidates: Vec<SessionSandboxLease> = self
                 .leases
@@ -301,6 +305,7 @@ impl SessionSandboxManager {
     /// Drain local in-memory leases and locks during graceful Pod shutdown without destroying
     /// remote persistent MicroVMs or external Volumes (RFC 0002 section 5.1 SIGTERM pre-drain).
     pub async fn detach_local_leases_only(&self) -> Vec<SessionSandboxLease> {
+        let _mode_guard = self.mode_transition_lock.read().await;
         let drained = self
             .leases
             .write()
@@ -336,6 +341,7 @@ impl SessionSandboxManager {
 
         let mut reaped = 0;
         for lease in candidates {
+            let _mode_guard = self.mode_transition_lock.read().await;
             let key = (lease.tenant_id.clone(), lease.session_id.clone());
             let lock = self.session_lock(&key).await;
             let _guard = lock.lock().await;
@@ -410,8 +416,11 @@ impl SessionSandboxManager {
         tenant_id: &str,
         effective_session: Option<String>,
         req: SandboxExecRequest,
-        cfg: &SessionSandboxConfig,
+        _initial_cfg: &SessionSandboxConfig,
     ) -> SandboxProviderResult<SandboxExecResult> {
+        let _mode_guard = self.mode_transition_lock.read().await;
+        let cfg = self.config();
+        let cfg = &cfg;
         if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
             return Err(SandboxProviderError::DurabilityViolation(
                 "ephemeral execution (anonymous session or SandboxLifecycleMode::Ephemeral) is forbidden under DurableVolume mode to enforce single-writer workspace fencing".into(),

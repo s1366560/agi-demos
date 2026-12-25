@@ -19,6 +19,7 @@ mod session_durable;
 mod session_fallback;
 mod session_lifecycle;
 pub mod session_manager;
+mod session_transition;
 pub mod workspace_reconcile;
 
 pub use cubesandbox::{CubeSandboxConfig, CubeSandboxProvider};
@@ -43,6 +44,7 @@ pub use session_manager::{
     SandboxLifecycleMode, SessionSandboxConfig, SessionSandboxLease, SessionSandboxManager,
     DEFAULT_FALLBACK_COOLDOWN_MS,
 };
+pub use session_transition::{RuntimeManagerSnapshot, RuntimeTransitionGuard};
 pub use workspace_reconcile::{
     apply_workspace_create_metadata, reconcile_readonly_create_intent_stateful,
     reconcile_workspace_attachments, reconcile_workspace_attachments_stateful, PendingCreateIntent,

@@ -306,3 +306,7 @@ mod tests;
 #[cfg(test)]
 #[path = "durable_mode_tests.rs"]
 mod durable_tests;
+
+#[cfg(test)]
+#[path = "durable_mode_transition_tests.rs"]
+mod durable_transition_tests;

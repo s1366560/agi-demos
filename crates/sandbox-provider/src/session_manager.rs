@@ -61,6 +61,7 @@ pub struct SessionSandboxManager {
     pub(crate) writable_volume_owners: RwLock<HashMap<String, SessionKey>>,
     pub(crate) durable_epoch: AtomicI64,
     pub(crate) session_locks: SessionLockMap,
+    pub(crate) mode_transition_lock: tokio::sync::RwLock<()>,
     pub(crate) circuit: RwLock<FallbackCircuitState>,
     pub(crate) on_degraded: RwLock<Option<DegradationCallback>>,
     pub(crate) persistence_mode: RwLock<WorkspacePersistenceMode>,
@@ -83,6 +84,7 @@ impl SessionSandboxManager {
             writable_volume_owners: RwLock::new(HashMap::new()),
             durable_epoch: AtomicI64::new(1),
             session_locks: Mutex::new(HashMap::new()),
+            mode_transition_lock: tokio::sync::RwLock::new(()),
             circuit: RwLock::new(FallbackCircuitState::default()),
             on_degraded: RwLock::new(None),
             persistence_mode: RwLock::new(WorkspacePersistenceMode::EphemeralLocalDev),
@@ -449,6 +451,23 @@ impl SessionSandboxManager {
         provider_override: Option<&str>,
         template_override: Option<&str>,
     ) -> SandboxProviderResult<(Arc<dyn CloudSandboxProvider>, SessionSandboxLease)> {
+        let _mode_guard = self.mode_transition_lock.read().await;
+        self.ensure_session_sandbox_with_mode_read(
+            tenant_id,
+            session_id,
+            provider_override,
+            template_override,
+        )
+        .await
+    }
+
+    async fn ensure_session_sandbox_with_mode_read(
+        &self,
+        tenant_id: &str,
+        session_id: &str,
+        provider_override: Option<&str>,
+        template_override: Option<&str>,
+    ) -> SandboxProviderResult<(Arc<dyn CloudSandboxProvider>, SessionSandboxLease)> {
         let cfg = self.config();
         if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
             if cfg.lifecycle == SandboxLifecycleMode::Ephemeral {
@@ -547,6 +566,12 @@ impl SessionSandboxManager {
         &self,
         params: MidSessionFallbackParams<'_>,
     ) -> SandboxProviderResult<SessionSandboxLease> {
+        let _mode_guard = self.mode_transition_lock.read().await;
+        if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+            return Err(SandboxProviderError::DurabilityViolation(
+                "DurableVolume mode forbids mid-session fallback degradation".into(),
+            ));
+        }
         let fallback_id = params.fallback.provider_id();
         let lock = self.session_lock(params.key).await;
         let _guard = lock.lock().await;
@@ -655,29 +680,40 @@ impl SessionSandboxManager {
         session_id: Option<&str>,
         req: SandboxFsRequest,
     ) -> SandboxProviderResult<SandboxFsResult> {
-        let cfg = self.config();
         let trimmed_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
-        if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
-            if cfg.lifecycle == SandboxLifecycleMode::Ephemeral {
-                return Err(SandboxProviderError::DurabilityViolation(
-                    "SandboxLifecycleMode::Ephemeral is forbidden under DurableVolume mode".into(),
-                ));
-            }
-            if trimmed_sid.is_none() {
-                return Err(SandboxProviderError::DurabilityViolation(
-                    "DurableVolume mode requires an explicit non-empty session_id for fs operations".into(),
-                ));
-            }
-        }
-        let sid = trimmed_sid.unwrap_or("default");
-        let key = (tenant_id.to_string(), sid.to_string());
         let has_override = req
             .provider
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
-        let (provider, lease) = self
-            .ensure_session_sandbox(tenant_id, sid, req.provider.as_deref(), None)
-            .await?;
+        let (cfg, sid, provider, lease) = {
+            let _mode_guard = self.mode_transition_lock.read().await;
+            let cfg = self.config();
+            if self.persistence_mode() == WorkspacePersistenceMode::DurableVolume {
+                if cfg.lifecycle == SandboxLifecycleMode::Ephemeral {
+                    return Err(SandboxProviderError::DurabilityViolation(
+                        "SandboxLifecycleMode::Ephemeral is forbidden under DurableVolume mode"
+                            .into(),
+                    ));
+                }
+                if trimmed_sid.is_none() {
+                    return Err(SandboxProviderError::DurabilityViolation(
+                        "DurableVolume mode requires an explicit non-empty session_id for fs operations"
+                            .into(),
+                    ));
+                }
+            }
+            let sid = trimmed_sid.unwrap_or("default").to_string();
+            let (provider, lease) = self
+                .ensure_session_sandbox_with_mode_read(
+                    tenant_id,
+                    &sid,
+                    req.provider.as_deref(),
+                    None,
+                )
+                .await?;
+            (cfg, sid, provider, lease)
+        };
+        let key = (tenant_id.to_string(), sid);
 
         let primary_id = self.active_provider_id();
         let res = provider.fs_op(&lease.sandbox_id, req.clone()).await;

@@ -26,6 +26,34 @@ fn json_err(status: u16, msg: impl Into<String>) -> PluginHttpResponse {
     PluginHttpResponse::json(status, &json!({ "error": msg.into() }))
 }
 
+async fn restore_secret(h: &ScopedHostApi, prev_key: Option<&str>) {
+    match prev_key {
+        Some(key) => {
+            let _ = h
+                .secret_set("default", SECRET_CUBESANDBOX_API_KEY, key)
+                .await;
+        }
+        None => {
+            let _ = h.secret_delete("default", SECRET_CUBESANDBOX_API_KEY).await;
+        }
+    }
+}
+
+async fn restore_stored_config(h: &ScopedHostApi, prev_stored: Option<serde_json::Value>) {
+    match prev_stored {
+        Some(val) => {
+            let _ = h
+                .storage_set("default", STORAGE_KEY_RUNTIME_CONFIG, val)
+                .await;
+        }
+        None => {
+            let _ = h
+                .storage_delete("default", STORAGE_KEY_RUNTIME_CONFIG)
+                .await;
+        }
+    }
+}
+
 fn provider_err_response(err: SandboxProviderError) -> PluginHttpResponse {
     let status = match &err {
         SandboxProviderError::NotFound(_) | SandboxProviderError::VolumeNotFound(_) => 404,
@@ -147,6 +175,7 @@ pub(crate) fn register_routes(
                 let extra = extra.clone();
                 async move {
                     let _configure_guard = st.configure_lock.lock().await;
+                    let transition = st.manager.lock_runtime_transition().await;
                     let body: ConfigureCloudSandboxRequest =
                         match serde_json::from_slice(&req.body) {
                             Ok(v) => v,
@@ -155,12 +184,12 @@ pub(crate) fn register_routes(
                             }
                         };
 
-                    let current_mode = st.manager.persistence_mode();
-                    let mut next_cfg = st
+                    let prev_cfg = st
                         .config
                         .read()
                         .map(|g| g.clone())
                         .unwrap_or_else(|e| e.into_inner().clone());
+                    let mut next_cfg = prev_cfg.clone();
                     next_cfg.apply_configure_request(&body);
 
                     let target_mode = match body.persistence_mode.as_deref() {
@@ -215,15 +244,26 @@ pub(crate) fn register_routes(
                     next_cfg.normalize_for_mode(target_mode);
 
                     // Validate candidate secret value and provider configs without mutating state.
+                    let prev_stored_json = h
+                        .storage_get("default", STORAGE_KEY_RUNTIME_CONFIG)
+                        .await
+                        .ok()
+                        .flatten();
                     let existing_key = h
                         .secret_get("default", SECRET_CUBESANDBOX_API_KEY)
                         .await
                         .ok()
                         .flatten();
+                    let prev_cube_cfg =
+                        CloudSandboxPlugin::build_cube_config(&prev_cfg, existing_key.clone());
+                    let prev_docker_cfg = CloudSandboxPlugin::build_docker_config(
+                        &prev_cfg,
+                        &st.docker_hardening,
+                    );
                     let effective_key = match body.cubesandbox_api_key.as_deref() {
                         Some(raw) if raw.trim().is_empty() => None,
                         Some(raw) => Some(raw.trim().to_string()),
-                        None => existing_key,
+                        None => existing_key.clone(),
                     };
 
                     let next_cube_cfg =
@@ -249,32 +289,13 @@ pub(crate) fn register_routes(
                         Err(e) => return json_err(400, e.to_string()),
                     };
 
-                    if target_mode == WorkspacePersistenceMode::DurableVolume
-                        && !new_provider.capabilities().supports_durable_workspace
-                    {
-                        return json_err(
-                            400,
-                            format!(
-                                "provider '{}' does not support durable cross-node workspaces required by durable_volume mode",
-                                new_provider.provider_id()
-                            ),
-                        );
-                    }
+                    let session_cfg = next_cfg.build_session_config();
 
-                    // Forbid switching persistence modes while active session leases exist so
-                    // neither KV storage nor live disposal/fencing invariants can drift.
-                    if target_mode != current_mode {
-                        let active_leases = st.manager.list_leases(None).len();
-                        if active_leases > 0 {
-                            return json_err(
-                                409,
-                                format!(
-                                    "cannot switch persistence_mode from '{}' to '{}' while {active_leases} active sandbox lease(s) exist; destroy or detach them first",
-                                    persistence_mode_wire_str(current_mode),
-                                    persistence_mode_wire_str(target_mode),
-                                ),
-                            );
-                        }
+                    // Validate provider durability, lifecycle, active leases, unresolved durable
+                    // create intents, and writable-volume reservations atomically while provisioning
+                    // is quiesced under `transition`.
+                    if let Err(e) = transition.validate(target_mode, &new_provider, &session_cfg) {
+                        return provider_err_response(e);
                     }
 
                     // Reject unregistered fallback_provider fail-closed when fallback is enabled.
@@ -293,7 +314,10 @@ pub(crate) fn register_routes(
                         }
                     }
 
-                    // Persist secret only after validation succeeds.
+                    let prev_mgr_snapshot = transition.snapshot();
+                    let secret_updated = body.cubesandbox_api_key.is_some();
+
+                    // Persist secret only after all validation & transition preconditions pass.
                     if let Some(raw_key) = body.cubesandbox_api_key.as_deref() {
                         if raw_key.trim().is_empty() {
                             let _ = h.secret_delete("default", SECRET_CUBESANDBOX_API_KEY).await;
@@ -308,50 +332,60 @@ pub(crate) fn register_routes(
                     // Persist non-secret runtime configuration across host/plugin restarts.
                     let cfg_val = match serde_json::to_value(&next_cfg) {
                         Ok(v) => v,
-                        Err(e) => return json_err(500, format!("serialize config: {e}")),
+                        Err(e) => {
+                            if secret_updated {
+                                restore_secret(&h, existing_key.as_deref()).await;
+                            }
+                            return json_err(500, format!("serialize config: {e}"));
+                        }
                     };
                     if let Err(e) = h
                         .storage_set("default", STORAGE_KEY_RUNTIME_CONFIG, cfg_val)
                         .await
                     {
+                        if secret_updated {
+                            restore_secret(&h, existing_key.as_deref()).await;
+                        }
                         return json_err(500, format!("failed to persist sandbox config: {e}"));
                     }
 
-                    // Apply validated config in-place, preserving live instances and volume maps.
-                    if let Err(e) = st.cube_provider.reconfigure(next_cube_cfg) {
-                        return json_err(500, format!("failed to reconfigure cubesandbox: {e}"));
-                    }
-                    if let Err(e) = st.docker_provider.reconfigure(next_docker_cfg) {
-                        return json_err(500, format!("failed to reconfigure docker: {e}"));
-                    }
-
-                    let session_cfg = next_cfg.build_session_config();
-                    if target_mode == WorkspacePersistenceMode::EphemeralLocalDev {
-                        if let Err(e) = st.manager.set_persistence_mode(target_mode) {
-                            return provider_err_response(e);
-                        }
-                        st.manager.refresh_providers(
-                            reg.list(),
-                            Arc::clone(&new_provider),
-                            Some(session_cfg),
-                        );
+                    // Apply validated config in-place; roll back persisted & live state on any error
+                    // so live manager state and persisted KV never diverge.
+                    let apply_err: Option<PluginHttpResponse> = if let Err(e) =
+                        st.cube_provider.reconfigure(next_cube_cfg)
+                    {
+                        Some(json_err(500, format!("failed to reconfigure cubesandbox: {e}")))
+                    } else if let Err(e) = st.docker_provider.reconfigure(next_docker_cfg) {
+                        Some(json_err(500, format!("failed to reconfigure docker: {e}")))
+                    } else if let Err(e) = transition.apply(
+                        reg.list(),
+                        Arc::clone(&new_provider),
+                        session_cfg,
+                        target_mode,
+                    ) {
+                        Some(provider_err_response(e))
+                    } else if let Err(e) = CloudSandboxPlugin::bind_manager(&h, &st.manager) {
+                        Some(json_err(500, e.to_string()))
                     } else {
-                        st.manager.refresh_providers(
-                            reg.list(),
-                            Arc::clone(&new_provider),
-                            Some(session_cfg),
-                        );
-                        if let Err(e) = st.manager.set_persistence_mode(target_mode) {
-                            return provider_err_response(e);
+                        None
+                    };
+
+                    if let Some(err_resp) = apply_err {
+                        let _ = st.cube_provider.reconfigure(prev_cube_cfg);
+                        let _ = st.docker_provider.reconfigure(prev_docker_cfg);
+                        transition.restore(prev_mgr_snapshot);
+                        let _ = CloudSandboxPlugin::bind_manager(&h, &st.manager);
+                        restore_stored_config(&h, prev_stored_json).await;
+                        if secret_updated {
+                            restore_secret(&h, existing_key.as_deref()).await;
                         }
-                    }
-                    if let Err(e) = CloudSandboxPlugin::bind_manager(&h, &st.manager) {
-                        return json_err(500, e.to_string());
+                        return err_resp;
                     }
 
                     if let Ok(mut guard) = st.config.write() {
                         *guard = next_cfg;
                     }
+                    drop(transition);
 
                     let durable_workspace_supported = target_mode
                         == WorkspacePersistenceMode::DurableVolume
