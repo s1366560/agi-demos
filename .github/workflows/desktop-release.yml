@@ -142,7 +142,6 @@ jobs:
 
   build-web:
     name: Build Web SPA Bundle
-    needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -243,7 +242,7 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: desktop-host-${{ matrix.target }}
+          key: desktop-host-fast-${{ matrix.target }}
       - uses: pnpm/action-setup@v6
         with:
           version: 12.30.1
@@ -261,11 +260,14 @@ jobs:
         run: |
           set -euo pipefail
           CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          RUSTUP_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
           mkdir -p "$CARGO_DIR/registry" "$CARGO_DIR/git" target
           docker run --rm \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -v "$CARGO_DIR/registry:/opt/cargo/registry" \
             -v "$CARGO_DIR/git:/opt/cargo/git" \
+            -v "$CARGO_DIR/bin:/opt/cargo-bin:ro" \
+            -v "$RUSTUP_DIR:/opt/rustup:ro" \
             -w "$GITHUB_WORKSPACE" \
             -e CARGO_HOME=/opt/cargo \
             -e RUSTUP_HOME=/opt/rustup \
@@ -273,6 +275,8 @@ jobs:
             -e WORKSPACE="$GITHUB_WORKSPACE" \
             -e TARGET="$TARGET" \
             -e AGISTACK_RELEASE_VERSION="$AGISTACK_RELEASE_VERSION" \
+            -e CARGO_PROFILE_RELEASE_LTO=false \
+            -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
             -e CARGO_TERM_COLOR=always \
@@ -280,11 +284,10 @@ jobs:
             bash -euo pipefail -c '
               trap "chown -R \"$HOST_UID:$HOST_GID\" \"$WORKSPACE/target\" /opt/cargo/registry /opt/cargo/git 2>/dev/null || true" EXIT
               export DEBIAN_FRONTEND=noninteractive
+              export PATH="/opt/cargo-bin:$PATH"
               apt-get update
-              apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev curl ca-certificates
-              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1 --no-modify-path
-              export PATH="/opt/cargo/bin:$PATH"
-              rustup target add --toolchain 1.100.1 "$TARGET"
+              apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev ca-certificates
+              rustc --version
               cargo build --locked --release -p agistack-host -p agistack-plugin-host --target "$TARGET"
             '
           node scripts/desktop-stage-resources.mjs check-glibc \
@@ -301,6 +304,8 @@ jobs:
           TARGET: ${{ matrix.target }}
           MACOSX_DEPLOYMENT_TARGET: "14.0"
           AGISTACK_RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
           set -euo pipefail
           cargo build --locked --release -p agistack-host -p agistack-plugin-host --target "$TARGET"
@@ -323,6 +328,8 @@ jobs:
           TARGET: ${{ matrix.target }}
           RUSTFLAGS: "-C link-arg=/Brepro"
           AGISTACK_RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
           set -euo pipefail
           cargo build --locked --release -p agistack-host -p agistack-plugin-host --target "$TARGET"
