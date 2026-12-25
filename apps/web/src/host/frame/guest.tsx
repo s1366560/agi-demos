@@ -46,9 +46,19 @@ function mapImports(boot: FrameBoot) {
   }
 }
 
-export function configureSettingsSurface(root: HTMLElement, boot: Pick<FrameBoot, 'surface' | 'inline' | 'channel'>) {
-  if (boot.inline) root.classList.add('inline');
-  if (boot.surface === 'settings' && !boot.inline) root.classList.add('settings-surface');
+export function configureSettingsSurface(
+  root: HTMLElement,
+  boot: Pick<FrameBoot, 'surface' | 'inline' | 'channel' | 'slot'> & Partial<Pick<FrameBoot, 'plugin' | 'name'>>,
+) {
+  if (boot.inline) {
+    root.classList.add('inline');
+    return;
+  }
+  const scrollableFrame =
+    boot.surface === 'settings' ||
+    boot.slot === 'workspace.resources' ||
+    (boot.surface === 'views' && boot.plugin === 'agistack.mcp' && boot.name === 'mcp');
+  if (scrollableFrame) root.classList.add('settings-surface');
 }
 
 export function observePreferencesHeight(root: HTMLElement, send: (method: string, ...args: unknown[]) => void) {

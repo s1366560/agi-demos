@@ -7,6 +7,8 @@ import type { PluginUiSdk } from '@agistack/plugin-ui-sdk';
 import type { UiAssemblySettingsSectionDto } from '@/generated/UiAssemblySettingsSectionDto';
 import { AgentProvider } from '@/plugins/packages/AgentProvider';
 import { PackageBindings, type Bindings } from '@/plugins/packages/composition';
+import { McpView } from '@/plugins/packages/McpView';
+import { SlotRegistry, SlotRegistryProvider } from '@/slots/SlotRegistry';
 import { frameComponent } from './frame/ModuleFrame';
 import { configureSettingsSurface, observePreferencesHeight } from './frame/guest';
 import { GeneralSettingsContributions } from './settings/GeneralSettingsContributions';
@@ -215,18 +217,61 @@ describe('Settings layout & iframe scroll regressions', () => {
     todos.unmount();
   });
 
-  it('scopes guest settings-surface class strictly to non-inline settings iframes', () => {
+  it('scopes guest settings-surface class strictly to settings, workspace.resources, and agistack.mcp:mcp iframes', () => {
     const settingsRoot = document.createElement('div');
     configureSettingsSurface(settingsRoot, { surface: 'settings', inline: false });
     expect(settingsRoot.classList.contains('settings-surface')).toBe(true);
     expect(settingsRoot.classList.contains('inline')).toBe(false);
 
+    const skillsSlotRoot = document.createElement('div');
+    configureSettingsSurface(skillsSlotRoot, {
+      surface: 'slot',
+      slot: 'workspace.resources',
+      plugin: 'agistack.skills-rules',
+      name: 'SkillsPanel',
+      inline: false,
+    });
+    expect(skillsSlotRoot.classList.contains('settings-surface')).toBe(true);
+
+    const mcpViewRoot = document.createElement('div');
+    configureSettingsSurface(mcpViewRoot, {
+      surface: 'views',
+      plugin: 'agistack.mcp',
+      name: 'mcp',
+      inline: false,
+    });
+    expect(mcpViewRoot.classList.contains('settings-surface')).toBe(true);
+
     const viewRoot = document.createElement('div');
-    configureSettingsSurface(viewRoot, { surface: 'views', inline: false });
+    configureSettingsSurface(viewRoot, {
+      surface: 'views',
+      plugin: 'agistack.agent-runtime',
+      name: 'chat',
+      inline: false,
+    });
     expect(viewRoot.classList.contains('settings-surface')).toBe(false);
 
+    const botViewRoot = document.createElement('div');
+    configureSettingsSurface(botViewRoot, {
+      surface: 'views',
+      plugin: 'agistack.bot',
+      name: 'bot',
+      inline: false,
+    });
+    expect(botViewRoot.classList.contains('settings-surface')).toBe(false);
+
+    const rightbarSlotRoot = document.createElement('div');
+    configureSettingsSurface(rightbarSlotRoot, {
+      surface: 'slot',
+      slot: 'rightbar.tab.body',
+      plugin: 'agistack.dev-workspace',
+      name: 'FilesTabSlot',
+      inline: false,
+    });
+    expect(rightbarSlotRoot.classList.contains('settings-surface')).toBe(false);
+
     const inlineRoot = document.createElement('div');
-    configureSettingsSurface(inlineRoot, { surface: 'settings', inline: true });
+    configureSettingsSurface(inlineRoot, { surface: 'slot', slot: 'workspace.resources', inline: true });
     expect(inlineRoot.classList.contains('settings-surface')).toBe(false);
     expect(inlineRoot.classList.contains('inline')).toBe(true);
 
@@ -237,6 +282,46 @@ describe('Settings layout & iframe scroll regressions', () => {
     const prefsRoot = document.createElement('div');
     configureSettingsSurface(prefsRoot, { surface: 'views', inline: false, channel: 'agent-preferences' });
     expect(prefsRoot.classList.contains('settings-surface')).toBe(false);
+  });
+
+  it('sizes McpView workspace.resources container reactively and omits blank space when empty', () => {
+    const registry = new SlotRegistry();
+    const mcpSdk = mockSdk('agistack.mcp');
+    const Panel = () => <div data-testid="mock-mcp-panel">MCP Panel</div>;
+
+    const view = render(
+      <SlotRegistryProvider registry={registry}>
+        <McpView sdk={mcpSdk} Panel={Panel as unknown as typeof import('@agistack/mcp-ui').McpSettingsPanel} />
+      </SlotRegistryProvider>,
+    );
+
+    expect(screen.queryByTestId('mcp-resources-slot')).toBeNull();
+    const panelHost = screen.getByTestId('mcp-panel-host');
+    expect(panelHost.style.flex).toBe('1 0 360px');
+    expect(panelHost.style.minWidth).toBe('0');
+    expect(screen.getByTestId('mock-mcp-panel')).toBeInTheDocument();
+
+    let dispose: (() => void) | undefined;
+    act(() => {
+      dispose = registry.register('workspace.resources', {
+        id: 'agistack.skills-rules:skills',
+        pluginId: 'agistack.skills-rules',
+        render: () => <div data-testid="mock-skills-slot">Skills Slot</div>,
+      });
+    });
+
+    const resourcesSlot = screen.getByTestId('mcp-resources-slot');
+    expect(resourcesSlot.style.display).toBe('flex');
+    expect(resourcesSlot.style.flexDirection).toBe('column');
+    expect(resourcesSlot.style.height).toBe('clamp(320px, 52vh, 540px)');
+    expect(resourcesSlot.style.overflowY).toBe('auto');
+    expect(screen.getByTestId('mock-skills-slot')).toBeInTheDocument();
+
+    act(() => {
+      dispose?.();
+    });
+    expect(screen.queryByTestId('mcp-resources-slot')).toBeNull();
+    view.unmount();
   });
 
   it('measures agent-preferences intrinsic height via ResizeObserver and ignores pre-mount zero height', () => {
