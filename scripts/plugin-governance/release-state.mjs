@@ -193,7 +193,15 @@ export function buildReleaseStateFromLiveIndex({
   for (const plugin of [...inventory.allPlugins].sort((a, b) => a.id.localeCompare(b.id))) {
     const livePkg = liveBaseline.packages[plugin.id];
     const rawPkg = rawV2ById.get(plugin.id);
+    const prevPkg = prevState?.packages?.[plugin.id] ?? null;
+    const planItem = plannedPublishById.get(plugin.id) ?? null;
     if (!livePkg || !rawPkg) {
+      // During a post-publication refresh (prevState supplied), a brand-new unpublished plugin
+      // with neither a prior published entry nor a fulfilled publish target stays excluded from
+      // market/release-state.json rather than blocking refresh of existing releases.
+      if (prevState && !prevPkg && !planItem) {
+        continue;
+      }
       throw new Error(`Cannot initialize release-state: workspace plugin '${plugin.id}' is absent from live v2 index`);
     }
     if (livePkg.corrupted) {
@@ -246,8 +254,6 @@ export function buildReleaseStateFromLiveIndex({
     // Never stamp unverified current-checkout source digests onto unchanged or post-release modified
     // packages: newly published planned items inherit their exact verified planItem.content_digest,
     // unchanged packages preserve prior published provenance verbatim, and bootstrap stays null.
-    const prevPkg = prevState?.packages?.[plugin.id] ?? null;
-    const planItem = plannedPublishById.get(plugin.id) ?? null;
     let entrySourceSha = null;
     let entryInputDigest = null;
     let entryContentDigest = null;

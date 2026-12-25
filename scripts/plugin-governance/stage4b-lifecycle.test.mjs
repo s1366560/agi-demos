@@ -410,4 +410,148 @@ test('Stage 4B L3: official stable + newer prerelease binds archive receipts to 
   });
   assert.equal(d3.status, 'BLOCKED');
   assert.ok(d3.blockers.some((b) => b.code === 'BLOCK_RELEASE_STATE_LIVE_DIGEST_MISMATCH' && b.plugin_id === 'agistack.bot'));
+
+  // 4) Unrelated release (agistack.agent-runtime 0.3.14 -> 0.3.15) while unchanged agistack.bot stays
+  //    at published prerelease 0.4.0-rc.1 (alongside stable 0.3.6): plan & dispatch validate bot on its
+  //    prerelease channel cleanly instead of failing with PUBLISHED_VERSION_DRIFT_REPLAN_REQUIRED.
+  fx.write('market/release-state.json', `${JSON.stringify(state, null, 2)}\n`);
+  fx.write('plugins/agistack.agent-runtime/backend/src/lib.rs', 'pub fn run_agent() -> u32 { 315 }\n');
+  fx.writeChangeset('agent-patch.json', {
+    schema_version: 1,
+    id: 'agent-patch',
+    summary: 'Patch agent runtime while bot stays at 0.4.0-rc.1',
+    changes: [{ plugin_id: 'agistack.agent-runtime', bump: 'patch' }],
+  });
+  const agentPlan = runCliJson([
+    'plan', '--root', fx.root,
+    '--changed-files', 'plugins/agistack.agent-runtime/backend/src/lib.rs,.changesets/agent-patch.json',
+    '--format', 'json',
+  ]);
+  assert.equal(agentPlan.status, 'READY', JSON.stringify(agentPlan.blockers));
+  assert.equal(agentPlan.items.find((i) => i.plugin_id === 'agistack.bot').action, 'reuse');
+  assert.equal(agentPlan.items.find((i) => i.plugin_id === 'agistack.bot').to_version, '0.4.0-rc.1');
+  applyReleasePlanTransaction({ repoRoot: fx.root, plan: agentPlan, inventory: loadWorkspaceInventory(fx.root) });
+  const dAgent = evaluatePublishDispatch({
+    repoRoot: fx.root,
+    v2Bytes: dualV2Bytes,
+    v2SigBytes: dualV2Sig,
+    requireV2Signature: true,
+  });
+  assert.equal(dAgent.status, 'READY', JSON.stringify(dAgent.blockers));
+  assert.equal(dAgent.mode, DISPATCH_MODE.EXECUTE_RELEASE_PLAN);
+  assert.deepEqual(dAgent.publish_targets.map((p) => p.tag), ['agistack.agent-runtime@0.3.15']);
+  assert.ok(dAgent.reuse_targets.some((r) => r.tag === 'agistack.bot@0.4.0-rc.1'));
+});
+
+test('Stage 4B L4: post-publication ledger refresh skips brand-new unpublished plugins while failing closed on missing published plugins', (t) => {
+  const fx = createSyntheticWorkspace(t, { agentVersion: '0.3.14', botVersion: '0.4.0', lspVersion: '0.3.6' });
+  const kp = makeSigner();
+  fx.write('market/trusted-publishers.json', JSON.stringify({ [kp.keyId]: kp.pubB64 }, null, 2));
+
+  // Initial published market does NOT yet contain agistack.lsp (brand-new unpublished plugin in workspace)
+  const baseV2 = makeLiveV2(fx, kp.keyId);
+  const v2WithoutLsp = { ...baseV2, packages: baseV2.packages.filter((p) => p.id !== 'agistack.lsp') };
+  const v2WithoutLspBytes = Buffer.from(JSON.stringify(v2WithoutLsp));
+  const v2WithoutLspSig = kp.signBytes(v2WithoutLspBytes);
+
+  const prevState = buildReleaseStateFromLiveIndex({
+    repoRoot: fx.root,
+    v2Bytes: Buffer.from(JSON.stringify(baseV2)),
+    v2SigBytes: kp.signBytes(Buffer.from(JSON.stringify(baseV2))),
+    requireSignature: true,
+  });
+  delete prevState.packages['agistack.lsp'];
+  fx.write('market/release-state.json', `${JSON.stringify(prevState, null, 2)}\n`);
+
+  // Plan & publish ONLY agistack.bot 0.4.0 -> 0.4.1 while agistack.lsp remains unpublished on main
+  fx.write('plugins/agistack.bot/backend/src/lib.rs', 'pub fn run_bot() -> u32 { 401 }\n');
+  fx.writeChangeset('bot-only.json', {
+    schema_version: 1,
+    id: 'bot-only',
+    summary: 'Patch bot while lsp awaits initial release',
+    changes: [{ plugin_id: 'agistack.bot', bump: 'patch' }],
+  });
+  const plan = runCliJson([
+    'plan', '--root', fx.root,
+    '--changed-files', 'plugins/agistack.bot/backend/src/lib.rs,.changesets/bot-only.json',
+    '--format', 'json',
+  ]);
+  // Force lsp to stay out of the fulfilled plan (simulating deferred/unreleased new plugin landing after plan)
+  const botOnlyPlan = structuredClone(plan);
+  botOnlyPlan.items = botOnlyPlan.items.map((item) => (
+    item.plugin_id === 'agistack.lsp'
+      ? { ...item, action: 'deferred_waiting_for_client', from_version: null, to_version: null }
+      : item
+  ));
+  // Recompute plan_sha256 by rebuilding via live v2 after bot@0.4.1 publishes (no lsp in live v2)
+  const newBotSha = 'e'.repeat(64);
+  const afterV2 = {
+    ...makeLiveV2(fx, kp.keyId, {
+      'agistack.bot': {
+        topVersion: '0.4.1',
+        versions: ['0.4.1', '0.4.0'],
+        sha256ByVer: { '0.4.1': newBotSha, '0.4.0': 'a'.repeat(64) },
+      },
+    }),
+  };
+  afterV2.packages = afterV2.packages.filter((p) => p.id !== 'agistack.lsp');
+  const afterV2Bytes = Buffer.from(JSON.stringify(afterV2));
+  const afterV2Sig = kp.signBytes(afterV2Bytes);
+
+  // Refreshing release-state from live v2 (with prevState omitting unpublished lsp) succeeds cleanly!
+  // Simulate bot@0.4.1 manifest in workspace and refresh without lsp in live v2:
+  fx.write(
+    'plugins/agistack.bot/agistack-plugin.toml',
+    readFileSync(path.join(fx.root, 'plugins/agistack.bot/agistack-plugin.toml'), 'utf8').replace('0.4.0', '0.4.1'),
+  );
+  const refreshed = buildReleaseStateFromLiveIndex({
+    repoRoot: fx.root,
+    v2Bytes: afterV2Bytes,
+    v2SigBytes: afterV2Sig,
+    prevState,
+    requireSignature: true,
+  });
+  assert.equal(refreshed.packages['agistack.bot'].latest_stable_version, '0.4.1');
+  assert.equal(refreshed.packages['agistack.bot'].archive_sha256, newBotSha);
+  assert.equal(refreshed.packages['agistack.lsp'], undefined);
+
+  // Dispatch & publishedOfficialPlugins remain READY and exclude unpublished lsp
+  fx.write('market/release-state.json', `${JSON.stringify(refreshed, null, 2)}\n`);
+  const disp = evaluatePublishDispatch({
+    repoRoot: fx.root,
+    v2Bytes: afterV2Bytes,
+    v2SigBytes: afterV2Sig,
+    requireV2Signature: true,
+  });
+  assert.equal(disp.status, 'READY', JSON.stringify(disp.blockers));
+  assert.equal(disp.reuse_targets.some((r) => r.plugin_id === 'agistack.lsp'), false);
+  const pub = publishedOfficialPlugins(path.join(fx.root, 'plugins'), path.join(fx.root, 'market/release-state.json'));
+  assert.equal(pub.some((p) => p.id === 'agistack.lsp'), false);
+
+  // NEGATIVE 1: A PREVIOUSLY PUBLISHED plugin (agistack.agent-runtime) missing from live v2 STILL fails closed!
+  const missingPublishedV2 = { ...afterV2, packages: afterV2.packages.filter((p) => p.id !== 'agistack.agent-runtime') };
+  const missingPubBytes = Buffer.from(JSON.stringify(missingPublishedV2));
+  assert.throws(
+    () => buildReleaseStateFromLiveIndex({
+      repoRoot: fx.root,
+      v2Bytes: missingPubBytes,
+      v2SigBytes: kp.signBytes(missingPubBytes),
+      prevState,
+      requireSignature: true,
+    }),
+    /agistack\.agent-runtime.*absent from live v2 index/,
+  );
+
+  // NEGATIVE 2: A brand-new plugin THAT WAS in fulfilledPlan (action=publish) yet absent from live v2 STILL fails closed!
+  assert.throws(
+    () => buildReleaseStateFromLiveIndex({
+      repoRoot: fx.root,
+      v2Bytes: afterV2Bytes,
+      v2SigBytes: afterV2Sig,
+      prevState,
+      fulfilledPlan: plan,
+      requireSignature: true,
+    }),
+    /agistack\.lsp.*absent from live v2 index/,
+  );
 });

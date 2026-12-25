@@ -202,10 +202,9 @@ export function buildReleasePlan({
         ...(Array.isArray(basePkg.exported_versions) ? basePkg.exported_versions : []),
       ])
       : null;
-    const reusableVersion = basePkg?.validated_version
-      ?? (isPrerelease(plugin.version)
-        ? (basePkg?.latest_prerelease_version ?? basePkg?.latest_stable_version)
-        : (basePkg?.latest_stable_version ?? basePkg?.latest_prerelease_version))
+    const reusableVersion = (isPrerelease(plugin.version)
+      ? (basePkg?.latest_prerelease_version ?? basePkg?.validated_version ?? basePkg?.latest_stable_version)
+      : (basePkg?.latest_stable_version ?? basePkg?.validated_version ?? basePkg?.latest_prerelease_version))
       ?? publishedFloor
       ?? plugin.version;
     reusableVersionByPlugin.set(plugin.id, basePkg ? reusableVersion : null);
