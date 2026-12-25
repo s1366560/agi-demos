@@ -197,24 +197,80 @@ function SessionTarget({
     isCrossEnvironment(value, cloud) &&
     acknowledgedTarget !== value;
 
-  const confirmMessage = pendingTarget === 'cloud'
+  const confirmTargetLabel = pendingTarget ? describeTarget(pendingTarget) : '';
+  const confirmDetail = pendingTarget === 'cloud'
     ? hasLocalWorkspace
-      ? tr('cloudEdge.confirmSwitchCloudWorkspace')
-      : tr('cloudEdge.confirmSwitchCloud')
+      ? tr('cloudEdge.confirmNoLocalSync')
+      : tr('cloudEdge.confirmIsolatedCloud')
     : pendingTarget
-      ? tr('cloudEdge.confirmSwitchDevice', { target: describeTarget(pendingTarget) })
+      ? tr('cloudEdge.confirmRemoteNoSync')
       : '';
 
-  const mismatchMessage = value === 'cloud'
+  const mismatchTitle = value === 'cloud'
     ? hasLocalWorkspace
-      ? tr('cloudEdge.mismatchCloudWorkspace')
-      : tr('cloudEdge.mismatchCloud')
-    : tr('cloudEdge.mismatchDevice');
+      ? (zh ? '非本地' : 'Not local')
+      : tr('cloudEdge.cloud')
+    : (zh ? '远程设备' : 'Remote');
+  const mismatchDetail = value === 'cloud'
+    ? hasLocalWorkspace
+      ? (zh ? '不同步' : 'No sync')
+      : tr('cloudEdge.mismatchCloudShort')
+    : (zh ? '不同步' : 'No sync');
+
+  const compactSelect = showMismatchNotice || missing || !!error;
+
+  if (pendingTarget && !error) {
+    return (
+      <div
+        className="edge-target-shell"
+        data-location={effectiveLocation}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && !saving) {
+            e.preventDefault();
+            setPendingTarget(null);
+          }
+        }}
+      >
+        <span
+          role="status"
+          data-testid="edge-target-confirm"
+          className="pill warn edge-target-confirm-bar"
+          title={`${confirmTargetLabel} · ${confirmDetail}`}
+        >
+          <span className="edge-target-copy">
+            <strong>{confirmTargetLabel}</strong>
+            <span>{confirmDetail}</span>
+          </span>
+          <span className="edge-target-actions">
+            <button
+              type="button"
+              className="btn primary sm"
+              data-testid="edge-target-confirm-btn"
+              disabled={saving}
+              autoFocus
+              onClick={() => void commitChange(pendingTarget)}
+            >
+              {tr('cloudEdge.confirm')}
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="edge-target-cancel-btn"
+              disabled={saving}
+              onClick={() => setPendingTarget(null)}
+            >
+              {tr('cloudEdge.cancel')}
+            </button>
+          </span>
+        </span>
+      </div>
+    );
+  }
 
   return (
-    <>
+    <div className="edge-target-shell" data-location={effectiveLocation}>
       <label
-        className="edge-target"
+        className={compactSelect ? 'edge-target compact' : 'edge-target'}
         title={tr('cloudEdge.targetTitle')}
         data-location={effectiveLocation}
       >
@@ -251,34 +307,17 @@ function SessionTarget({
         </select>
         <ChevronDown size={12} />
       </label>
-      {pendingTarget && !error && (
-        <span role="status" data-testid="edge-target-confirm" className="pill warn edge-target-notice">
-          <span>{confirmMessage}</span>
-          <span className="edge-target-actions">
-            <button
-              type="button"
-              className="btn primary sm"
-              data-testid="edge-target-confirm-btn"
-              disabled={saving}
-              onClick={() => void commitChange(pendingTarget)}
-            >
-              {tr('cloudEdge.confirm')}
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              data-testid="edge-target-cancel-btn"
-              disabled={saving}
-              onClick={() => setPendingTarget(null)}
-            >
-              {tr('cloudEdge.cancel')}
-            </button>
-          </span>
-        </span>
-      )}
       {showMismatchNotice && (
-        <span role="status" data-testid="edge-target-mismatch" className="pill warn edge-target-notice">
-          <span>{mismatchMessage}</span>
+        <span
+          role="status"
+          data-testid="edge-target-mismatch"
+          className="pill warn edge-target-notice"
+          title={`${mismatchTitle} · ${mismatchDetail}`}
+        >
+          <span className="edge-target-copy">
+            <strong>{mismatchTitle}</strong>
+            <span>{mismatchDetail}</span>
+          </span>
           <span className="edge-target-actions">
             <button
               type="button"
@@ -303,20 +342,31 @@ function SessionTarget({
         </span>
       )}
       {missing && !error && (
-        <span role="alert" data-testid="edge-target-undetermined" className="pill err edge-target-notice">
-          {tr('cloudEdge.deviceUndetermined')}
+        <span
+          role="alert"
+          data-testid="edge-target-undetermined"
+          className="pill err edge-target-notice"
+          title={tr('cloudEdge.deviceUndetermined')}
+        >
+          <span className="edge-target-copy">
+            <span>{tr('cloudEdge.deviceUndetermined')}</span>
+          </span>
         </span>
       )}
       {error && (
         <span role="alert" className="pill err edge-target-error">
-          {error === 'write'
-            ? tr('cloudEdge.targetWriteUnconfirmed')
-            : tr('cloudEdge.targetUnavailable')}
+          <span className="edge-target-copy">
+            <span>
+              {error === 'write'
+                ? tr('cloudEdge.targetWriteUnconfirmed')
+                : tr('cloudEdge.targetUnavailable')}
+            </span>
+          </span>
           <button type="button" className="btn sm" onClick={() => void refresh()}>
             {tr('cloudEdge.refresh')}
           </button>
         </span>
       )}
-    </>
+    </div>
   );
 }
