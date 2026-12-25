@@ -266,7 +266,12 @@ impl ZeroPrivilegePlugin for OrchestrationPlugin {
                             OrchestrationTools::new(sid, p.goals, p.jobs, p.schedules)
                                 .call(&name, &raw)
                                 .await
-                                .map_err(|e| RuntimeError::Other(e.to_string()))?
+                                .map_err(|e| match e {
+                                    agistack_core::ports::CoreError::ToolRejected(msg) => {
+                                        env.reject_tool(msg)
+                                    }
+                                    other => RuntimeError::Other(other.to_string()),
+                                })?
                         };
                         Ok(json!({ "output": out }))
                     })
@@ -626,5 +631,37 @@ impl PluginFactory for OrchestrationFactory {
             crate::schedules::authority::Authority::new(self.history.clone());
         plugin.jobs = self.jobs.clone();
         Arc::new(plugin)
+    }
+}
+
+#[cfg(test)]
+mod tool_rejection_tests {
+    use super::*;
+    use agistack_core::ports::{CoreError, ToolHost};
+
+    #[tokio::test]
+    async fn orchestration_tools_invalid_inputs_return_tool_rejected() {
+        let tools = OrchestrationTools::new(
+            "sess-1",
+            GoalService::new(),
+            JobsService::new(),
+            ScheduleService::new(),
+        );
+        assert!(matches!(
+            tools.call("goal_get", "{bad").await.unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tools.call("goal_set", "{}").await.unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tools.call("schedule_cancel", "{}").await.unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tools.call("unknown_tool", "{}").await.unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
     }
 }

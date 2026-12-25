@@ -60,8 +60,9 @@ impl ToolHost for PlanTodoTools {
                     title: String,
                     content_markdown: String,
                 }
-                let args: Args = serde_json::from_str(input_json)
-                    .map_err(|e| CoreError::Tool(format!("invalid submit_plan args: {e}")))?;
+                let args: Args = serde_json::from_str(input_json).map_err(|e| {
+                    CoreError::ToolRejected(format!("invalid submit_plan args: {e}"))
+                })?;
                 let doc =
                     self.plans
                         .submit_plan(&self.session_id, args.title, args.content_markdown);
@@ -73,8 +74,9 @@ impl ToolHost for PlanTodoTools {
                 struct Args {
                     items: Vec<TodoItem>,
                 }
-                let args: Args = serde_json::from_str(input_json)
-                    .map_err(|e| CoreError::Tool(format!("invalid todo_write args: {e}")))?;
+                let args: Args = serde_json::from_str(input_json).map_err(|e| {
+                    CoreError::ToolRejected(format!("invalid todo_write args: {e}"))
+                })?;
                 self.todos.replace(&self.session_id, args.items.clone());
                 let completed = args
                     .items
@@ -92,7 +94,31 @@ impl ToolHost for PlanTodoTools {
                 let items = self.todos.list(&self.session_id);
                 Ok(json!({ "items": items }).to_string())
             }
-            other => Err(CoreError::Tool(format!("unknown plan/todo tool: {other}"))),
+            other => Err(CoreError::ToolRejected(format!(
+                "unknown plan/todo tool: {other}"
+            ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn plan_todo_invalid_args_return_tool_rejected() {
+        let tools = PlanTodoTools::new("sess-1", PlanService::new(), TodoService::new());
+        assert!(matches!(
+            tools.call(SUBMIT_PLAN_TOOL, "{}").await.unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tools.call(TODO_WRITE_TOOL, "{}").await.unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
+        assert!(matches!(
+            tools.call("unknown_tool", "{}").await.unwrap_err(),
+            CoreError::ToolRejected(_)
+        ));
     }
 }
