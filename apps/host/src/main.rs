@@ -20,6 +20,7 @@ mod desktop_watchdog;
 mod headless;
 mod host_contracts_cli;
 mod identity_adapter;
+mod logging;
 #[cfg(test)]
 use agistack_llm::echo as mock_model;
 mod plugin_cli;
@@ -87,12 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            std::env::var("RUST_LOG").unwrap_or_else(|_| "agistack=info,warn".to_string()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
+    logging::init_host_logging();
 
     if cli::dispatch_early_cli().await? {
         return Ok(());
