@@ -36,8 +36,8 @@ use super::plan_todo::{PlanTodoFactory, PLUGIN_ID as PLAN};
 use super::test_support::TestLlmCapabilityFactory;
 use crate::adapters::SqliteScopedStorageAdapter;
 use crate::wiring::{SqliteAuditAdapter, SqliteScheduleAdapter, SqliteStateAdapter};
+use agistack_guest_adapters::memory_graph::{MemoryGraphFactory, MEMORY_PLUGIN_ID as MEMORY};
 use agistack_llm_router::LLM_PLUGIN_ID as LLM;
-use agistack_memory_graph_plugin::{MemoryGraphFactory, MEMORY_PLUGIN_ID as MEMORY};
 use agistack_observability::{ObservabilityFactory, OBSERVABILITY_PLUGIN_ID as OBS};
 
 async fn call_plugin(
