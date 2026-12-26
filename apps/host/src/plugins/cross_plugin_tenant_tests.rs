@@ -38,8 +38,8 @@ use crate::plugins::skills_workflows::{SkillsRulesFactory, SKILLS_PLUGIN_ID as S
 use crate::plugins::test_support::TestLlmCapabilityFactory;
 use crate::plugins::workflows::{WorkflowsFactory, WORKFLOWS_PLUGIN_ID as WF};
 use crate::wiring::{SqliteScheduleAdapter, SqliteStateAdapter};
+use agistack_guest_adapters::memory_graph::{MemoryGraphFactory, MEMORY_PLUGIN_ID as MEM};
 use agistack_llm_router::LLM_PLUGIN_ID as LLM;
-use agistack_memory_graph_plugin::{MemoryGraphFactory, MEMORY_PLUGIN_ID as MEM};
 use agistack_observability::{ObservabilityFactory, OBSERVABILITY_PLUGIN_ID as OBS};
 use agistack_subagent_team_plugin::{SubagentTeamFactory, TEAM_PLUGIN_ID as TEAM};
 use agistack_tools_workspace::WorkspaceToolsFactory;

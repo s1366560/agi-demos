@@ -37,6 +37,11 @@ pub mod dev_workspace_registry;
 ))]
 pub mod workspace_sync;
 
+#[cfg(feature = "memory-graph")]
+pub mod memory_graph {
+    pub use agistack_memory_graph_plugin::{MemoryGraphFactory, MEMORY_PLUGIN_ID};
+}
+
 pub const DUPLEX_ENDPOINT_SOURCES: &[(&str, &str)] = &[
     #[cfg(feature = "bot-acp")]
     (agistack_bot_acp::PLUGIN_ID, "AGISTACK_BOT_ACP_ENDPOINTS"),

@@ -636,7 +636,6 @@ dependencies = [
  "agistack-mcp",
  "agistack-mcp-plugin",
  "agistack-memory-graph-contracts",
- "agistack-memory-graph-plugin",
  "agistack-net-guard",
  "agistack-observability",
  "agistack-orchestration-contracts",
