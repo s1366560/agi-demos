@@ -4,6 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parsePnpmLock } from './pnpm-lock.mjs';
+import {
+  isProvenUnreachableWasmBackendRsFile,
+  resolveWasmModuleBackendReachabilityAtCommit,
+} from './rust-wasm-reachability.mjs';
 import { parseCargoLock } from './toml.mjs';
 import {
   isStrictTypeOnlyContractPackage,
@@ -289,6 +293,16 @@ export function createBaseRefDiffContext(graph, baseRef) {
   };
 
   const pkgTypeOnlyCache = new Map();
+  const baseWasmReachCache = new Map();
+  const getBaseWasmReach = (backendDir) => {
+    if (baseWasmReachCache.has(backendDir)) return baseWasmReachCache.get(backendDir);
+    const oid = getBaseOid();
+    const res = oid
+      ? resolveWasmModuleBackendReachabilityAtCommit(graph.repoRoot, oid, backendDir)
+      : null;
+    baseWasmReachCache.set(backendDir, res);
+    return res;
+  };
   return {
     getBaseCargoLock,
     getBasePnpmLock,
@@ -300,6 +314,27 @@ export function createBaseRefDiffContext(graph, baseRef) {
         getBaseOid(),
         pkgTypeOnlyCache,
       );
+    },
+    isUnreachableWasmBackendRsFile(node, relFile) {
+      if (node.kind !== 'wasm_module' || !relFile.endsWith('.rs')) return false;
+      const headReach = node.wasmBackendReachability;
+      if (!headReach?.complete) return false;
+      const baseReach = getBaseWasmReach(`${node.dir}/backend`);
+      if (!baseReach?.complete || !baseReach.reader) return false;
+      const headExists = existsSync(path.join(graph.repoRoot, relFile));
+      const baseExists = baseReach.reader.exists(relFile);
+      return isProvenUnreachableWasmBackendRsFile({
+        relFile,
+        headReachability: headReach,
+        baseReachability: baseReach,
+        headExists,
+        baseExists,
+      });
+    },
+    isBaseActiveWasmBackendRsFile(node, relFile) {
+      if (node.kind !== 'wasm_module' || !relFile.endsWith('.rs')) return false;
+      const baseReach = getBaseWasmReach(`${node.dir}/backend`);
+      return Boolean(baseReach?.complete && baseReach.reachableRsFiles.has(relFile));
     },
   };
 }

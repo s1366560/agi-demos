@@ -18,6 +18,7 @@ import {
   resolveExternalLockSubgraphDetailed,
 } from './l1-ref-diff.mjs';
 import { parsePnpmLock, resolveUiLockSubgraphDetailed } from './pnpm-lock.mjs';
+import { resolveWasmModuleBackendReachability } from './rust-wasm-reachability.mjs';
 import { parseToml } from './toml.mjs';
 
 export const MULTI_PLATFORM_TARGETS = Object.freeze([
@@ -390,7 +391,7 @@ function hashFileList(repoRoot, relPaths, { stripVersion = false } = {}) {
   return h.digest('hex');
 }
 
-function collectOwnPackagedFiles(repoRoot, plugin) {
+function collectOwnPackagedFiles(repoRoot, plugin, wasmBackendReachability = null) {
   if (plugin.origin === 'curated') return [];
   const files = [];
   for (const name of PACKAGED_ROOT_FILES) {
@@ -400,7 +401,15 @@ function collectOwnPackagedFiles(repoRoot, plugin) {
   for (const dirName of PACKAGED_ASSET_DIRS) {
     walkFiles(repoRoot, `${plugin.dir}/${dirName}`, files, () => true, ASSET_EXCLUDED_DIRS);
   }
-  if (plugin.kind === 'wasm_module' || plugin.kind === 'wasm_js') {
+  if (plugin.kind === 'wasm_module' && wasmBackendReachability?.complete) {
+    walkFiles(
+      repoRoot,
+      `${plugin.dir}/backend`,
+      files,
+      (p) => wasmBackendReachability.reachableRsFiles.has(p)
+        || (!isTestOnlyFile(p) && !wasmBackendReachability.excludedRsFiles.has(p)),
+    );
+  } else if (plugin.kind === 'wasm_module' || plugin.kind === 'wasm_js') {
     walkFiles(repoRoot, `${plugin.dir}/backend`, files, (p) => !isTestOnlyFile(p));
   }
   if (plugin.kind === 'mcp') {
@@ -460,7 +469,10 @@ export function resolvePluginGraph(repoRoot, inventory) {
   const nodes = new Map();
 
   for (const plugin of inventory.allPlugins) {
-    const ownFiles = collectOwnPackagedFiles(root, plugin);
+    const wasmBackendReachability = plugin.origin === 'official' && plugin.kind === 'wasm_module'
+      ? resolveWasmModuleBackendReachability(root, `${plugin.dir}/backend`)
+      : null;
+    const ownFiles = collectOwnPackagedFiles(root, plugin, wasmBackendReachability);
     let workspaceCrateDirs = [];
     let externalRoots = [];
     const extraDirs = [];
@@ -608,6 +620,7 @@ export function resolvePluginGraph(repoRoot, inventory) {
       usesCargoLock,
       lockSubgraphComplete: lockRes.complete,
       uiLockSubgraphComplete: uiLockRes.complete,
+      wasmBackendReachability,
       externalRoots: [...externalRoots].sort(),
       activeWorkspaceCrates: [...new Set(activeWorkspaceCrates)].sort(),
       uiContractDirs,
@@ -663,14 +676,26 @@ export function affectedPluginsForFiles(graph, changedFiles, options = {}) {
       }
     }
     if (matchedPackagedAsset) continue;
-    if (isTestOnlyFile(file)) continue;
+    let isActiveWasmRs = false;
+    for (const node of graph.nodes.values()) {
+      if (node.origin === 'official' && node.kind === 'wasm_module' && matchesPrefixOrFile(file, `${node.dir}/backend`)) {
+        if (node.wasmBackendReachability?.reachableRsFiles?.has(file) || refCtx.isBaseActiveWasmBackendRsFile(node, file)) {
+          isActiveWasmRs = true;
+          break;
+        }
+      }
+    }
+    if (!isActiveWasmRs && isTestOnlyFile(file)) continue;
 
     for (const node of graph.nodes.values()) {
       if (node.origin === 'official' && matchesPrefixOrFile(file, node.dir)) {
         const sub = file.slice(node.dir.length + 1);
+        const isBackendChange = (node.kind === 'wasm_module' || node.kind === 'wasm_js')
+          && matchesPrefixOrFile(sub, 'backend')
+          && !(node.kind === 'wasm_module' && refCtx.isUnreachableWasmBackendRsFile(node, file));
         if (
           PACKAGED_ROOT_FILES.includes(sub)
-          || ((node.kind === 'wasm_module' || node.kind === 'wasm_js') && matchesPrefixOrFile(sub, 'backend'))
+          || isBackendChange
           || (node.uiBundlerDirs.length > 0 && matchesPrefixOrFile(sub, 'ui'))
         ) {
           add(node.id, `direct:${file}`);
