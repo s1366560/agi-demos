@@ -5,12 +5,9 @@
 // module subtrees under wasm32-unknown-unknown with zero crate features and
 // test = false, while keeping every reachable file, non-.rs asset, orphan file,
 // and ambiguous/unsupported Rust construct conservatively included (fail closed).
-import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { WASM32_TARGET_PROFILE } from './cargo-cfg.mjs';
 import {
-  collectDeclaredLocalModNames,
   evalCfgSlice,
   evalRustCfgExpr,
   parseItemHeader,
@@ -19,92 +16,32 @@ import {
   splitTopLevelCommas,
   tokenizeRust,
 } from './rust-lexer.mjs';
+import {
+  PROTECTED_ALIAS_TARGETS,
+  RUST_NON_MACRO_KEYWORDS,
+  SAFE_DERIVES,
+  SAFE_ITEM_MACROS,
+  SAFE_OUTER_ATTRS,
+  SAFE_UNSAFE_INNER_ATTRS,
+  TRUSTED_CRATE_NAMESPACES,
+  TRUSTED_INCLUDE_ASSET_MACROS,
+  createFsSourceReader,
+  createGitTreeSourceReader,
+  isProvenUnreachableWasmBackendRsFile,
+  isSafeExprMacroName,
+  validateActiveUseItem,
+  validateTrustedCargoDeps,
+} from './rust-wasm-trust.mjs';
 import { parseToml } from './toml.mjs';
 
-export { evalRustCfgExpr };
+export {
+  createGitTreeSourceReader,
+  evalRustCfgExpr,
+  isProvenUnreachableWasmBackendRsFile,
+};
 
-const COMMIT_OID_RE = /^[a-f0-9]{40}$/i;
 const MAX_FILES = 512;
 const MAX_DEPTH = 32;
-
-const RUST_NON_MACRO_KEYWORDS = new Set([
-  'as', 'async', 'await', 'break', 'const', 'continue', 'crate', 'dyn', 'else',
-  'enum', 'extern', 'false', 'fn', 'for', 'if', 'impl', 'in', 'let', 'loop',
-  'match', 'mod', 'move', 'mut', 'pub', 'ref', 'return', 'self', 'Self',
-  'static', 'struct', 'super', 'trait', 'true', 'type', 'unsafe', 'use',
-  'where', 'while', 'yield',
-]);
-
-const SAFE_ITEM_MACROS = new Set([
-  'agistack_plugin_sdk::stream_service',
-  'agistack_plugin_sdk::service_adapter',
-  'agistack_plugin_sdk::delegate_service',
-  'agistack_plugin_sdk::export_guest',
-  'agistack_plugin_sdk::export_native',
-]);
-
-const SAFE_STD_EXPR_MACROS = new Set([
-  'assert', 'assert_eq', 'assert_ne', 'cfg', 'column', 'compile_error', 'concat',
-  'dbg', 'debug_assert', 'debug_assert_eq', 'debug_assert_ne', 'env', 'eprint',
-  'eprintln', 'file', 'format', 'format_args', 'line', 'matches', 'module_path',
-  'option_env', 'panic', 'print', 'println', 'stringify', 'todo', 'unimplemented',
-  'unreachable', 'vec', 'write', 'writeln',
-]);
-
-const SAFE_EXPR_MACROS = new Set([
-  ...SAFE_STD_EXPR_MACROS,
-  'agistack_plugin_sdk::plugin_manifest',
-  'agistack_plugin_sdk_macros::plugin_manifest',
-  'json',
-  'serde_json::json',
-]);
-
-const TRUSTED_INCLUDE_ASSET_MACROS = new Set([
-  'include_str', 'core::include_str', 'std::include_str',
-  'include_bytes', 'core::include_bytes', 'std::include_bytes',
-]);
-
-const SAFE_UNSAFE_INNER_ATTRS = new Set([
-  'export_name', 'link_name', 'link_section', 'naked', 'no_mangle',
-]);
-
-const SAFE_OUTER_ATTRS = new Set([
-  'agistack_plugin', 'agistack_plugin_sdk::agistack_plugin',
-  'agistack_plugin_sdk::async_trait', 'agistack_plugin_sdk_macros::agistack_plugin',
-  'allow', 'async_trait', 'async_trait::async_trait', 'automatically_derived',
-  'bench', 'cfg', 'cfg_attr', 'cold', 'deny', 'deprecated', 'derive', 'doc',
-  'expect', 'export_name', 'forbid', 'ignore', 'inline', 'link_name',
-  'link_section', 'must_use', 'no_mangle', 'non_exhaustive', 'path', 'repr',
-  'serde', 'should_panic', 'test', 'track_caller', 'ts', 'unsafe', 'used', 'warn',
-]);
-
-const SAFE_DERIVES = new Set([
-  'Clone', 'Copy', 'Debug', 'Default', 'Deserialize', 'Eq', 'Hash', 'Ord',
-  'PartialEq', 'PartialOrd', 'Serialize', 'serde::Deserialize', 'serde::Serialize',
-  'std::clone::Clone', 'std::cmp::Eq', 'std::cmp::Ord', 'std::cmp::PartialEq',
-  'std::cmp::PartialOrd', 'std::default::Default', 'std::fmt::Debug',
-  'std::hash::Hash', 'std::marker::Copy',
-]);
-
-const PROTECTED_BARE_SYMBOLS = new Set([
-  'agistack_plugin', 'async_trait', 'delegate_service', 'export_guest',
-  'export_native', 'include', 'include_bytes', 'include_str', 'json',
-  'plugin_manifest', 'service_adapter', 'stream_service',
-  'Clone', 'Copy', 'Debug', 'Default', 'Deserialize', 'Eq', 'Hash', 'Ord',
-  'PartialEq', 'PartialOrd', 'Serialize',
-  ...SAFE_STD_EXPR_MACROS,
-]);
-
-const PROTECTED_ALIAS_TARGETS = new Set([
-  ...PROTECTED_BARE_SYMBOLS,
-  'agistack_plugin_sdk', 'agistack_plugin_sdk_macros', 'alloc', 'core',
-  'serde', 'serde_json', 'std',
-]);
-
-const TRUSTED_USE_ROOTS = new Set([
-  'agistack_plugin_sdk', 'agistack_plugin_sdk_macros', 'alloc', 'async_trait',
-  'core', 'crate', 'self', 'serde', 'serde_json', 'std', 'super',
-]);
 
 function toPosix(p) {
   return p.split(path.sep).join('/');
@@ -123,12 +60,6 @@ function isStrictlyInside(parentPosix, candidatePosix) {
   return candidatePosix === parentPosix || candidatePosix.startsWith(`${parentPosix}/`);
 }
 
-function isSafeExprMacroName(macroName) {
-  if (SAFE_EXPR_MACROS.has(macroName)) return true;
-  const stdPrefix = /^(?:std|core|alloc)::([A-Za-z_][A-Za-z0-9_]*)$/.exec(macroName);
-  return Boolean(stdPrefix && SAFE_STD_EXPR_MACROS.has(stdPrefix[1]));
-}
-
 function validateDeriveAttr(tokens, openParenIdx, closeParenIdx, matchClose) {
   const args = splitTopLevelCommas(tokens, openParenIdx + 1, closeParenIdx, matchClose);
   if (args.length === 0) return false;
@@ -137,30 +68,6 @@ function validateDeriveAttr(tokens, openParenIdx, closeParenIdx, matchClose) {
     if (!p || p.nextIdx !== e || !SAFE_DERIVES.has(p.name)) return false;
   }
   return true;
-}
-
-function validateActiveUseItem(tokens, kwIdx, itemEnd, localModNames) {
-  let rootIdx = kwIdx + 1;
-  if (rootIdx < itemEnd && tokens[rootIdx].type === 'punct' && tokens[rootIdx].value === '::') rootIdx += 1;
-  const rootTok = tokens[rootIdx];
-  if (!rootTok || (rootTok.type !== 'ident' && rootTok.type !== 'raw_ident')) {
-    return { ok: false, reason: 'grouped_or_malformed_root_use' };
-  }
-  const rootName = rootTok.value;
-  if (TRUSTED_USE_ROOTS.has(rootName) || localModNames.has(rootName)) return { ok: true };
-
-  for (let i = rootIdx; i < itemEnd; i += 1) {
-    const t = tokens[i];
-    if (t.type === 'punct' && t.value === '*') {
-      return { ok: false, reason: `external_wildcard_use:${rootName}` };
-    }
-    if ((t.type === 'ident' || t.type === 'raw_ident') && PROTECTED_BARE_SYMBOLS.has(t.value)) {
-      const next = tokens[i + 1];
-      const isLeaf = !next || next.type !== 'punct' || next.value !== '::';
-      if (isLeaf) return { ok: false, reason: `untrusted_symbol_import:${rootName}::${t.value}` };
-    }
-  }
-  return { ok: true };
 }
 
 function scanTokensForIncludesAndMacros(tokens, startIdx, endIdx, matchClose, state, currentFile, cfgOpts, localModNames = new Set()) {
@@ -193,8 +100,10 @@ function scanTokensForIncludesAndMacros(tokens, startIdx, endIdx, matchClose, st
     if (t.type === 'ident' && t.value === 'use') {
       const sk = skipBalancedUntil(tokens, i, endIdx, matchClose, { stopOnBrace: false, stopOnSemi: true });
       if (!sk.ok) return { ok: false, reason: `unterminated_local_use:${currentFile}` };
-      const useCheck = validateActiveUseItem(tokens, i, sk.endIdx, localModNames);
+      const useCheck = validateActiveUseItem(tokens, i, sk.endIdx, matchClose, localModNames);
       if (!useCheck.ok) return useCheck;
+      i = sk.endIdx - 1;
+      continue;
     }
     if (t.type === 'ident' && t.value === 'as' && i + 1 < endIdx) {
       const target = tokens[i + 1];
@@ -426,7 +335,8 @@ function scanDisabledModuleBody(state, tokens, startIdx, endIdx, matchClose, ctx
 
 function scanActiveModuleBody(state, tokens, startIdx, endIdx, matchClose, cfgOpts, ctx) {
   if (ctx.depth > MAX_DEPTH) return { ok: false, reason: 'max_module_depth_exceeded' };
-  const localModNames = collectDeclaredLocalModNames(tokens, startIdx, endIdx, matchClose);
+  const activeLocalModNames = new Set();
+  const pendingActiveUses = [];
   let i = startIdx;
 
   while (i < endIdx) {
@@ -494,6 +404,10 @@ function scanActiveModuleBody(state, tokens, startIdx, endIdx, matchClose, cfgOp
           i = hdr.kwIdx + 3;
           continue;
         }
+        if (TRUSTED_CRATE_NAMESPACES.has(nameTok.value)) {
+          return { ok: false, reason: `shadowed_trusted_namespace_mod:${nameTok.value}` };
+        }
+        activeLocalModNames.add(nameTok.value);
         if (ctx.loadedViaPathAttr && pathAttr === null) return { ok: false, reason: `nested_mod_in_path_attr_file:${ctx.currentFile}` };
         const resolved = resolveModuleFileCandidate(state.reader, state.backendDir, {
           currentFile: ctx.currentFile,
@@ -529,6 +443,10 @@ function scanActiveModuleBody(state, tokens, startIdx, endIdx, matchClose, cfgOp
           i = closeBrace + 1;
           continue;
         }
+        if (TRUSTED_CRATE_NAMESPACES.has(nameTok.value)) {
+          return { ok: false, reason: `shadowed_trusted_namespace_mod:${nameTok.value}` };
+        }
+        activeLocalModNames.add(nameTok.value);
         if (!nextDir || !isStrictlyInside(state.backendDir, nextDir)) return { ok: false, reason: `inline_mod_path_escapes:${pathAttr}` };
         const sub = scanActiveModuleBody(state, tokens, hdr.kwIdx + 3, closeBrace, matchClose, cfgOpts, {
           currentFile: ctx.currentFile,
@@ -593,19 +511,18 @@ function scanActiveModuleBody(state, tokens, startIdx, endIdx, matchClose, cfgOp
     }
 
     if (!itemDisabled) {
-      const bodyCheck = scanTokensForIncludesAndMacros(
-        tokens,
-        i,
-        itemEnd,
-        matchClose,
-        state,
-        ctx.currentFile,
-        cfgOpts,
-        hdr.kind === 'use_item' ? localModNames : new Set(),
-      );
-      if (!bodyCheck.ok) return bodyCheck;
+      if (hdr.kind === 'use_item') {
+        pendingActiveUses.push([hdr.kwIdx, itemEnd]);
+      } else {
+        const bodyCheck = scanTokensForIncludesAndMacros(tokens, i, itemEnd, matchClose, state, ctx.currentFile, cfgOpts);
+        if (!bodyCheck.ok) return bodyCheck;
+      }
     }
     i = itemEnd;
+  }
+  for (const [kwIdx, itemEnd] of pendingActiveUses) {
+    const useCheck = validateActiveUseItem(tokens, kwIdx, itemEnd, matchClose, activeLocalModNames);
+    if (!useCheck.ok) return useCheck;
   }
   return { ok: true };
 }
@@ -634,59 +551,6 @@ function traceActiveFile(state, filePath, { isModRs, loadedViaPathAttr, depth },
   });
 }
 
-function createFsSourceReader(repoRoot) {
-  const root = path.resolve(repoRoot);
-  return {
-    exists(relPosix) {
-      const abs = path.join(root, relPosix);
-      if (!existsSync(abs)) return false;
-      try { return statSync(abs).isFile(); } catch { return false; }
-    },
-    readText(relPosix) {
-      const abs = path.join(root, relPosix);
-      if (!existsSync(abs)) return null;
-      try { return readFileSync(abs, 'utf8'); } catch { return null; }
-    },
-  };
-}
-
-export function createGitTreeSourceReader(repoRoot, commitOid, prefixDirPosix) {
-  if (!commitOid || !COMMIT_OID_RE.test(commitOid)) return null;
-  let treeOut;
-  try {
-    treeOut = execFileSync('git', ['-c', 'core.quotepath=false', 'ls-tree', '-r', '--name-only', commitOid, '--', prefixDirPosix], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-  } catch {
-    return null;
-  }
-  const files = new Set(treeOut.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
-  const textCache = new Map();
-  return {
-    exists(relPosix) {
-      return files.has(relPosix);
-    },
-    readText(relPosix) {
-      if (!files.has(relPosix)) return null;
-      if (textCache.has(relPosix)) return textCache.get(relPosix);
-      try {
-        const text = execFileSync('git', ['show', `${commitOid}:${relPosix}`], {
-          cwd: repoRoot,
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-        });
-        textCache.set(relPosix, text);
-        return text;
-      } catch {
-        textCache.set(relPosix, null);
-        return null;
-      }
-    },
-  };
-}
-
 function failClosedResult(reason, crateRoot = null) {
   return {
     complete: false,
@@ -713,10 +577,18 @@ export function resolveWasmModuleBackendReachability(repoRoot, backendRelDir, op
   }
   if (!cargoToml || typeof cargoToml !== 'object') return failClosedResult('invalid_cargo_toml');
 
+  let rootCargoToml = null;
+  const rootCargoText = reader.readText('Cargo.toml');
+  if (typeof rootCargoText === 'string') {
+    try { rootCargoToml = parseToml(rootCargoText); } catch { return failClosedResult('invalid_root_cargo_toml'); }
+  }
+
   const pkgBuild = cargoToml.package?.build;
   if (typeof pkgBuild === 'string' && pkgBuild.trim()) return failClosedResult('build_script_present');
   if (pkgBuild !== false && reader.exists(`${backendDir}/build.rs`)) return failClosedResult('build_script_present');
   if (cargoToml.lib?.['proc-macro'] === true) return failClosedResult('proc_macro_crate');
+  const depTrust = validateTrustedCargoDeps(cargoToml, backendDir, rootCargoToml);
+  if (!depTrust.ok) return failClosedResult(depTrust.reason);
 
   const rawLibPath = typeof cargoToml.lib?.path === 'string' ? cargoToml.lib.path : 'src/lib.rs';
   const crateRoot = normalizePosixWithin(backendDir, rawLibPath);
@@ -758,19 +630,4 @@ export function resolveWasmModuleBackendReachabilityAtCommit(repoRoot, commitOid
   const reader = createGitTreeSourceReader(repoRoot, commitOid, backendDir);
   if (!reader) return { ...failClosedResult('unreadable_git_tree'), reader: null };
   return { ...resolveWasmModuleBackendReachability(repoRoot, backendDir, { reader }), reader };
-}
-
-export function isProvenUnreachableWasmBackendRsFile({
-  relFile,
-  headReachability,
-  baseReachability,
-  headExists,
-  baseExists,
-}) {
-  if (typeof relFile !== 'string' || !relFile.endsWith('.rs')) return false;
-  if (!headReachability?.complete || !baseReachability?.complete) return false;
-  if (!headExists && !baseExists) return false;
-  if (headExists && !headReachability.excludedRsFiles.has(relFile)) return false;
-  if (baseExists && !baseReachability.excludedRsFiles.has(relFile)) return false;
-  return true;
 }

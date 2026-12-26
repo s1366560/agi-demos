@@ -468,17 +468,74 @@ export function parseItemHeader(tokens, i, endIdx, matchClose) {
   return null;
 }
 
-export function collectDeclaredLocalModNames(tokens, startIdx, endIdx, matchClose) {
-  const names = new Set();
-  for (let i = startIdx; i < endIdx; i += 1) {
-    if (tokens[i].type === 'punct' && (tokens[i].value === '(' || tokens[i].value === '[' || tokens[i].value === '{')) {
-      i = matchClose.get(i);
-      continue;
-    }
-    if (tokens[i].type === 'ident' && tokens[i].value === 'mod') {
-      const next = tokens[i + 1];
-      if (next && (next.type === 'ident' || next.type === 'raw_ident')) names.add(next.value);
-    }
+export function extractUseBindings(tokens, useKwIdx, itemEnd, matchClose) {
+  if (useKwIdx + 1 >= itemEnd || tokens[itemEnd - 1]?.type !== 'punct' || tokens[itemEnd - 1]?.value !== ';') {
+    return { ok: false, reason: 'malformed_use_terminator' };
   }
-  return names;
+  const bindings = [];
+
+  function parseTree(startIdx, endIdx, prefix, leadingColonColon, depth) {
+    if (depth > 16) return { ok: false, reason: 'use_tree_max_depth' };
+    if (startIdx >= endIdx) return { ok: false, reason: 'empty_use_tree' };
+    let pos = startIdx;
+    let lead = leadingColonColon;
+    if (prefix.length === 0 && tokens[pos].type === 'punct' && tokens[pos].value === '::') {
+      lead = true;
+      pos += 1;
+      if (pos >= endIdx) return { ok: false, reason: 'dangling_use_colons' };
+    }
+    if (tokens[pos].type === 'punct' && tokens[pos].value === '*') {
+      if (pos + 1 !== endIdx) return { ok: false, reason: 'trailing_after_use_glob' };
+      bindings.push({ wildcard: true, leadingColonColon: lead, segments: [...prefix], boundName: null, isAlias: false });
+      return { ok: true };
+    }
+    if (tokens[pos].type === 'punct' && tokens[pos].value === '{') {
+      const closeIdx = matchClose.get(pos);
+      if (closeIdx === undefined || closeIdx + 1 !== endIdx) return { ok: false, reason: 'malformed_use_group' };
+      const parts = splitTopLevelCommas(tokens, pos + 1, closeIdx, matchClose);
+      for (const [s, e] of parts) {
+        if (s >= e) continue;
+        const sub = parseTree(s, e, prefix, lead, depth + 1);
+        if (!sub.ok) return sub;
+      }
+      return { ok: true };
+    }
+
+    const segs = [...prefix];
+    while (pos < endIdx) {
+      const tok = tokens[pos];
+      if (tok.type !== 'ident' && tok.type !== 'raw_ident') return { ok: false, reason: 'expected_use_ident' };
+      segs.push(tok.value);
+      pos += 1;
+      if (pos < endIdx && tokens[pos].type === 'punct' && tokens[pos].value === '::') {
+        pos += 1;
+        if (pos >= endIdx) return { ok: false, reason: 'dangling_use_colons' };
+        if (tokens[pos].type === 'punct' && (tokens[pos].value === '{' || tokens[pos].value === '*')) {
+          return parseTree(pos, endIdx, segs, lead, depth + 1);
+        }
+        continue;
+      }
+      break;
+    }
+
+    const isSelfLeaf = segs.length > 1 && segs[segs.length - 1] === 'self';
+    const effectiveSegs = isSelfLeaf ? segs.slice(0, -1) : segs;
+    const defaultBound = effectiveSegs[effectiveSegs.length - 1] ?? null;
+
+    if (pos < endIdx) {
+      if (tokens[pos].type === 'ident' && tokens[pos].value === 'as' && pos + 2 === endIdx) {
+        const aliasTok = tokens[pos + 1];
+        if (aliasTok.type !== 'ident' && aliasTok.type !== 'raw_ident') return { ok: false, reason: 'expected_use_alias' };
+        const boundName = aliasTok.value === '_' ? null : aliasTok.value;
+        bindings.push({ wildcard: false, leadingColonColon: lead, segments: effectiveSegs, boundName, isAlias: true });
+        return { ok: true };
+      }
+      return { ok: false, reason: 'trailing_use_tokens' };
+    }
+    bindings.push({ wildcard: false, leadingColonColon: lead, segments: effectiveSegs, boundName: defaultBound, isAlias: false });
+    return { ok: true };
+  }
+
+  const res = parseTree(useKwIdx + 1, itemEnd - 1, [], false, 0);
+  return res.ok ? { ok: true, bindings } : res;
 }
