@@ -1,0 +1,631 @@
+name: Verify #311 Plugin Pack Read-Only (d4b77841)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-pack-verify-ro-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  verify-b1-host-only-packs:
+    name: Rebuild and compare #311 plugins (read-only, d4b77841)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      PINNED_SOURCE_SHA: "d4b77841d0ac21470ec7036a8338ca34606d0868"
+      PINNED_PLAN_ID: "plan-dd5e5a356810"
+      PINNED_B1_CHANGESET_SHA256: "040eda33af29fedb1581314f613b9ca7fdd798a7f10fea1a13eeeb0625e05695"
+      PINNED_RUST_VERSION: "1.100.1"
+      PINNED_PNPM_VERSION: "12.30.1"
+      PINNED_TRUSTED_PUBLISHER: "59bd41e38fbcfd96a988853575e5a3e8"
+      LIVE_V2_INDEX_URL: "https://s1366560.github.io/agi-stack/v2/index.json"
+      LIVE_V2_SIG_URL: "https://s1366560.github.io/agi-stack/v2/index.json.sig"
+    steps:
+      - name: Checkout pinned cutoff commit d4b77841 (no persisted credentials)
+        uses: actions/checkout@v7
+        with:
+          ref: d4b77841d0ac21470ec7036a8338ca34606d0868
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain with wasm32 target
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Setup pinned pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 12.30.1
+
+      - name: Setup pinned Node.js (zero cache writes)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Verify exact checkout SHA, clean tree, and trusted Linux toolchain
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          if [ "$ACTUAL_SHA" != "$PINNED_SOURCE_SHA" ]; then
+            echo "ERROR: HEAD mismatch: expected $PINNED_SOURCE_SHA, got $ACTUAL_SHA" >&2
+            exit 1
+          fi
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "ERROR: checkout working tree is dirty" >&2
+            exit 1
+          fi
+          if git config --local --get-regexp 'http\..*\.extraheader' >/dev/null 2>&1; then
+            echo "ERROR: unexpected persisted git HTTP auth header" >&2
+            exit 1
+          fi
+
+          OS_NAME="$(uname -s)"
+          ARCH_NAME="$(uname -m)"
+          if [ "$OS_NAME" != "Linux" ] || [ "$ARCH_NAME" != "x86_64" ]; then
+            echo "ERROR: expected Linux x86_64 runner, got $OS_NAME $ARCH_NAME" >&2
+            exit 1
+          fi
+          if ! grep -Fxq 'ID=ubuntu' /etc/os-release || ! grep -Fxq 'VERSION_ID="24.04"' /etc/os-release; then
+            echo "ERROR: expected Ubuntu 24.04 runner (/etc/os-release mismatch)" >&2
+            cat /etc/os-release >&2
+            exit 1
+          fi
+
+          RUSTC_VER="$(rustc --version)"
+          CARGO_VER="$(cargo --version)"
+          case "$RUSTC_VER" in
+            "rustc ${PINNED_RUST_VERSION} "*) ;;
+            *) echo "ERROR: unexpected rustc version: $RUSTC_VER" >&2; exit 1 ;;
+          esac
+          case "$CARGO_VER" in
+            "cargo ${PINNED_RUST_VERSION} "*) ;;
+            *) echo "ERROR: unexpected cargo version: $CARGO_VER" >&2; exit 1 ;;
+          esac
+          if ! rustup target list --installed | grep -Fxq 'wasm32-unknown-unknown'; then
+            echo "ERROR: wasm32-unknown-unknown target is not installed" >&2
+            exit 1
+          fi
+
+          EXPECTED_NODE="v$(tr -d '\r\n' < .node-version)"
+          ACTUAL_NODE="$(node -v)"
+          ACTUAL_PNPM="$(pnpm --version)"
+          if [ "$ACTUAL_NODE" != "$EXPECTED_NODE" ]; then
+            echo "ERROR: unexpected Node.js version: expected $EXPECTED_NODE, got $ACTUAL_NODE" >&2
+            exit 1
+          fi
+          if [ "$ACTUAL_PNPM" != "$PINNED_PNPM_VERSION" ]; then
+            echo "ERROR: unexpected pnpm version: expected $PINNED_PNPM_VERSION, got $ACTUAL_PNPM" >&2
+            exit 1
+          fi
+
+          RESOLVED_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          if [ "$RESOLVED_CARGO_HOME" != "/home/runner/.cargo" ]; then
+            echo "ERROR: CARGO_HOME mismatch: expected /home/runner/.cargo, got $RESOLVED_CARGO_HOME" >&2
+            exit 1
+          fi
+
+          echo "Checkout SHA: $ACTUAL_SHA"
+          echo "Runner: $OS_NAME $ARCH_NAME (Ubuntu 24.04)"
+          echo "CARGO_HOME: $RESOLVED_CARGO_HOME"
+          echo "RUSTUP_HOME: ${RUSTUP_HOME:-$HOME/.rustup}"
+          rustc -vV
+          echo "Cargo: $CARGO_VER"
+          echo "Node: $ACTUAL_NODE"
+          echo "pnpm: $ACTUAL_PNPM"
+
+      - name: Install frozen JS dependencies and build clean agistack-host CLI
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          cargo build --locked -p agistack-host
+          rm -rf target/plugin-wasm
+          test -x ./target/debug/agistack-host
+
+      - name: Independently rebuild #311 plugins and compare against trusted signed baselines
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'EOF'
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import {
+            appendFileSync,
+            existsSync,
+            mkdtempSync,
+            readFileSync,
+            rmSync,
+            statSync,
+          } from 'node:fs';
+          import os from 'node:os';
+          import path from 'node:path';
+          import { performance } from 'node:perf_hooks';
+
+          import { parseToml } from './scripts/plugin-governance/toml.mjs';
+
+          const PINNED_SOURCE_SHA = process.env.PINNED_SOURCE_SHA;
+          const PINNED_PLAN_ID = process.env.PINNED_PLAN_ID;
+          const PINNED_B1_CHANGESET_SHA256 = process.env.PINNED_B1_CHANGESET_SHA256;
+          const PINNED_TRUSTED_PUBLISHER = process.env.PINNED_TRUSTED_PUBLISHER;
+          const LIVE_V2_INDEX_URL = process.env.LIVE_V2_INDEX_URL;
+          const LIVE_V2_SIG_URL = process.env.LIVE_V2_SIG_URL;
+          const ALLOWED_RELEASE_PREFIX = 'https://github.com/s1366560/agi-stack/releases/download/';
+          const HOST_BIN = path.resolve('./target/debug/agistack-host');
+          const TRUSTED_KEYS = path.resolve('./market/trusted-publishers.json');
+
+          const TARGETS = Object.freeze([
+            Object.freeze({
+              id: 'agistack.memory-graph',
+              version: '0.3.6',
+              wasm_artifact: 'agistack_memory_graph_plugin.wasm',
+              archive_sha256: '8b60d7750d59e294bc3e83e4be40d0822101e2829e930648d66fe639895fa1f1',
+              checksums_sha256: '896bea4e1a6d1ba9f68ebf4bfddfc5e04dcc13c0121d9eb9127f8d55d3e66e82',
+              wasm_sha256: '170e7f2bd87d758f21a5e0e2313db279ee32e3d38175e14c757362ee292bdf0c',
+              has_ui: true,
+            }),
+            Object.freeze({
+              id: 'agistack.orchestration',
+              version: '0.3.8',
+              wasm_artifact: 'agistack_orchestration_plugin.wasm',
+              archive_sha256: 'c68b48da0f3cb0537b378e07ffd724fb3cd70bfde72f18bed8f66ea7f877b533',
+              checksums_sha256: '8a0c0ddc8116649e03c0f2500aa64feb4f48da8af5e94ee549a4be158b72868c',
+              wasm_sha256: '5262f5ad9ddcf1e8f1b16cb9f831c8025185d6bf2a82c311a57725939fcc0fec',
+              has_ui: true,
+            }),
+            Object.freeze({
+              id: 'agistack.plan-todo',
+              version: '0.3.7',
+              wasm_artifact: 'agistack_plan_todo.wasm',
+              archive_sha256: '62b32f25e3f88616c82df973f04c49984feef1a8aa5811ac1babb16a8a4898f2',
+              checksums_sha256: '769cfd1aeb9f755f6c482148182314df432a6c7bd92ef8196bf99eff71b8d477',
+              wasm_sha256: 'fb07e5b62bdfb9e82080f312e7f28cf1688e44fc87a2816176e328d610961646',
+              has_ui: true,
+            }),
+            Object.freeze({
+              id: 'agistack.tools-workspace',
+              version: '0.3.5',
+              wasm_artifact: 'agistack_tools_workspace.wasm',
+              archive_sha256: 'a722962a058b2c77aa8703c57682900bd282c1b527cba80b059cec8862b11006',
+              checksums_sha256: '9a64388b4f60fc20c82b57519ca100099001eccfc466bd8855105dd9015514d6',
+              wasm_sha256: 'ae6d1c17d2de746c31d4dedd70d29f8a6562b36777edd092b41aeda1ade6efbc',
+              has_ui: false,
+            }),
+          ]);
+
+          function sha256(buf) {
+            return createHash('sha256').update(buf).digest('hex');
+          }
+
+          function sha256File(filePath) {
+            return sha256(readFileSync(filePath));
+          }
+
+          function assert(cond, message) {
+            if (!cond) throw new Error(message);
+          }
+
+          function parseChecksums(rawText, label) {
+            const lines = rawText.split('\n');
+            assert(lines.length > 1 && lines[lines.length - 1] === '', `${label}: CHECKSUMS.sha256 must end with LF`);
+            const entries = new Map();
+            const names = [];
+            for (const line of lines.slice(0, -1)) {
+              const match = line.match(/^([0-9a-f]{64})  ([^\r\n]+)$/);
+              assert(match, `${label}: malformed CHECKSUMS.sha256 line: ${JSON.stringify(line)}`);
+              const [, digest, name] = match;
+              assert(!entries.has(name), `${label}: duplicate CHECKSUMS entry '${name}'`);
+              entries.set(name, digest);
+              names.push(name);
+            }
+            const sorted = [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+            assert(
+              JSON.stringify(names) === JSON.stringify(sorted),
+              `${label}: CHECKSUMS.sha256 entries are not canonically sorted`,
+            );
+            return entries;
+          }
+
+          function listTarEntries(archivePath, label) {
+            const raw = execFileSync('tar', ['-tzf', archivePath], { encoding: 'utf8' });
+            const entries = raw.split('\n').filter((line) => line.length > 0);
+            const seen = new Set();
+            for (const entry of entries) {
+              assert(
+                !entry.startsWith('/') && !entry.split('/').includes('..') && !entry.includes('\\'),
+                `${label}: unsafe archive entry path '${entry}'`,
+              );
+              assert(!seen.has(entry), `${label}: duplicate archive entry '${entry}'`);
+              seen.add(entry);
+            }
+            return entries;
+          }
+
+          function readTarEntry(archivePath, entry) {
+            return execFileSync('tar', ['-xOzf', archivePath, entry], { maxBuffer: 64 * 1024 * 1024 });
+          }
+
+          function classifyEntry(name) {
+            if (name === 'backend/plugin.wasm') return 'wasm';
+            if (name === 'agistack-plugin.json') return 'manifest';
+            if (name === 'ui/client.mjs') return 'ui_js';
+            if (name.endsWith('.map')) return 'ui_map';
+            if (name.startsWith('ui/assets/') && name.endsWith('.css')) return 'ui_css';
+            if (name.startsWith('locale/') || name === 'README.md' || name === 'LICENSE') return 'static';
+            return 'other';
+          }
+
+          function extractPathHints(wasmBytes) {
+            const text = wasmBytes.toString('latin1');
+            const hints = new Set();
+            const patterns = [
+              /\/home\/[A-Za-z0-9._/-]+/g,
+              /\/Users\/[A-Za-z0-9._/-]+/g,
+              /\/rustc\/[A-Za-z0-9._/-]+/g,
+              /\/sdk\/[A-Za-z0-9._/-]+/g,
+            ];
+            for (const re of patterns) {
+              let match;
+              while ((match = re.exec(text)) !== null) {
+                hints.add(match[0].slice(0, 110));
+                if (hints.size >= 12) return [...hints];
+              }
+            }
+            return [...hints];
+          }
+
+          function verifySourceManifest(target) {
+            const pluginId = target.id;
+            const expectedVersion = target.version;
+            const tomlPath = path.resolve('plugins', pluginId, 'agistack-plugin.toml');
+            const manifest = parseToml(readFileSync(tomlPath, 'utf8'));
+            assert(manifest.id === pluginId, `${pluginId}: manifest id mismatch (${String(manifest.id)})`);
+            assert(
+              manifest.version === expectedVersion,
+              `${pluginId}: manifest version mismatch (expected ${expectedVersion}, got ${String(manifest.version)})`,
+            );
+            assert(
+              manifest.runtime?.kind === 'wasm_module',
+              `${pluginId}: expected runtime.kind=wasm_module (got ${String(manifest.runtime?.kind)})`,
+            );
+            assert(
+              manifest.runtime?.entry === 'backend/plugin.wasm',
+              `${pluginId}: expected runtime.entry=backend/plugin.wasm (got ${String(manifest.runtime?.entry)})`,
+            );
+            const cargoToml = parseToml(readFileSync(path.resolve('plugins', pluginId, 'backend/Cargo.toml'), 'utf8'));
+            assert(
+              cargoToml.package?.version === expectedVersion,
+              `${pluginId}: backend/Cargo.toml version mismatch (${String(cargoToml.package?.version)})`,
+            );
+            if (target.has_ui) {
+              const uiPkg = JSON.parse(readFileSync(path.resolve('plugins', pluginId, 'ui/package.json'), 'utf8'));
+              assert(
+                uiPkg.version === expectedVersion,
+                `${pluginId}: ui/package.json version mismatch (${String(uiPkg.version)})`,
+              );
+            }
+          }
+
+          function verifyUnsignedRebuiltPackage(archivePath, target) {
+            const label = `rebuilt:${target.id}@${target.version}`;
+            const entries = listTarEntries(archivePath, label);
+            assert(!entries.includes('SIGNATURE.ed25519'), `${label}: rebuilt package must be unsigned`);
+            assert(entries.includes('CHECKSUMS.sha256'), `${label}: missing CHECKSUMS.sha256`);
+            assert(entries.includes('agistack-plugin.json'), `${label}: missing agistack-plugin.json`);
+            assert(entries.includes('backend/plugin.wasm'), `${label}: missing backend/plugin.wasm`);
+
+            const checksumsRaw = readTarEntry(archivePath, 'CHECKSUMS.sha256').toString('utf8');
+            const sums = parseChecksums(checksumsRaw, label);
+            const nonMetaEntries = entries.filter((e) => e !== 'CHECKSUMS.sha256').sort();
+            const sumKeys = [...sums.keys()].sort();
+            assert(
+              JSON.stringify(nonMetaEntries) === JSON.stringify(sumKeys),
+              `${label}: archive entries do not match CHECKSUMS.sha256 keys`,
+            );
+
+            const payloadHashes = {};
+            let wasmBytes = null;
+            let manifestJson = null;
+            let mapJson = null;
+            for (const name of nonMetaEntries) {
+              const data = readTarEntry(archivePath, name);
+              const digest = sha256(data);
+              assert(digest === sums.get(name), `${label}: internal digest mismatch for '${name}'`);
+              if (name === 'agistack-plugin.json') {
+                manifestJson = JSON.parse(data.toString('utf8'));
+              } else {
+                payloadHashes[name] = digest;
+              }
+              if (name === 'backend/plugin.wasm') wasmBytes = data;
+              if (name === 'ui/client.mjs.map') mapJson = JSON.parse(data.toString('utf8'));
+            }
+
+            assert(manifestJson && manifestJson.id === target.id, `${label}: manifest id mismatch`);
+            assert(manifestJson.version === target.version, `${label}: manifest version mismatch`);
+            assert(manifestJson.runtime?.kind === 'wasm_module', `${label}: manifest runtime.kind mismatch`);
+            assert(manifestJson.runtime?.entry === 'backend/plugin.wasm', `${label}: manifest runtime.entry mismatch`);
+            const sortPairs = (obj) => Object.entries(obj ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+            assert(
+              JSON.stringify(sortPairs(manifestJson.artifact_hashes))
+                === JSON.stringify(sortPairs(payloadHashes)),
+              `${label}: manifest artifact_hashes mismatch`,
+            );
+
+            const uiEntries = nonMetaEntries.filter((e) => e.startsWith('ui/'));
+            if (target.has_ui) {
+              assert(uiEntries.includes('ui/client.mjs'), `${label}: expected ui/client.mjs`);
+              assert(mapJson && mapJson.version === 3, `${label}: invalid ui/client.mjs.map`);
+              const expectedRoot = `agistack-plugin://${target.id}@${target.version}/`;
+              assert(mapJson.sourceRoot === expectedRoot, `${label}: unexpected map sourceRoot '${mapJson.sourceRoot}'`);
+              assert(Array.isArray(mapJson.sources) && mapJson.sources.length > 0, `${label}: empty map sources`);
+              for (const src of mapJson.sources) {
+                assert(
+                  typeof src === 'string' && src.length > 0 && !src.startsWith('/') && !src.includes('..') && !src.includes('\\'),
+                  `${label}: unnormalized sourcemap entry '${String(src)}'`,
+                );
+              }
+            } else {
+              assert(uiEntries.length === 0, `${label}: unexpected ui/ entries in non-UI plugin`);
+            }
+
+            const freshWasmPath = path.resolve('target/plugin-wasm/wasm32-unknown-unknown/release', target.wasm_artifact);
+            assert(existsSync(freshWasmPath) && statSync(freshWasmPath).size > 0, `${label}: missing freshly compiled ${freshWasmPath}`);
+            const freshWasmSha = sha256File(freshWasmPath);
+            assert(
+              freshWasmSha === sums.get('backend/plugin.wasm'),
+              `${label}: packaged backend/plugin.wasm does not match freshly built ${target.wasm_artifact}`,
+            );
+
+            return {
+              checksumsRaw,
+              checksumsSha256: sha256(Buffer.from(checksumsRaw, 'utf8')),
+              sums,
+              wasmBytes,
+              archiveSha256: sha256File(archivePath),
+              mapSourceRoot: mapJson?.sourceRoot ?? null,
+              mapSourcesCount: mapJson?.sources?.length ?? 0,
+            };
+          }
+
+          const totalStart = performance.now();
+          const tmpRoot = mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'ro-pack-verify-'));
+
+          try {
+            // 1. Verify pinned changeset and trusted publisher key file on checkout
+            const b1ChangesetPath = path.resolve('.changesets/20261225-b1-tool-rejected-local-input.json');
+            const actualB1Sha = sha256File(b1ChangesetPath);
+            assert(
+              actualB1Sha === PINNED_B1_CHANGESET_SHA256,
+              `#311 changeset SHA-256 mismatch: expected ${PINNED_B1_CHANGESET_SHA256}, got ${actualB1Sha}`,
+            );
+            const trustedPublishers = JSON.parse(readFileSync(TRUSTED_KEYS, 'utf8'));
+            assert(
+              Object.prototype.hasOwnProperty.call(trustedPublishers, PINNED_TRUSTED_PUBLISHER),
+              `Trusted publisher ${PINNED_TRUSTED_PUBLISHER} missing from market/trusted-publishers.json`,
+            );
+            const releaseState = JSON.parse(readFileSync(path.resolve('market/release-state.json'), 'utf8'));
+            assert(
+              releaseState.trusted_publisher_key_id === PINNED_TRUSTED_PUBLISHER,
+              `release-state.json trusted_publisher_key_id mismatch`,
+            );
+
+            // 2. Fetch and cryptographically verify live signed v2/index.json
+            const v2IndexPath = path.join(tmpRoot, 'v2-index.json');
+            const v2SigPath = `${v2IndexPath}.sig`;
+            execFileSync('curl', ['-fsSL', '--connect-timeout', '15', '--max-time', '120', '--retry', '3', '--proto', '=https', '--tlsv1.2', LIVE_V2_INDEX_URL, '-o', v2IndexPath]);
+            execFileSync('curl', ['-fsSL', '--connect-timeout', '15', '--max-time', '120', '--retry', '3', '--proto', '=https', '--tlsv1.2', LIVE_V2_SIG_URL, '-o', v2SigPath]);
+            const indexVerifyOut = execFileSync(HOST_BIN, [
+              'plugin', 'index-verify', v2IndexPath, '--trusted-keys', TRUSTED_KEYS,
+            ], { encoding: 'utf8' }).trim();
+            assert(
+              indexVerifyOut.includes(`trusted publisher=${PINNED_TRUSTED_PUBLISHER}`),
+              `Live v2 index verification did not match trusted publisher: ${indexVerifyOut}`,
+            );
+            const liveV2Raw = readFileSync(v2IndexPath);
+            const liveV2 = JSON.parse(liveV2Raw.toString('utf8'));
+            const liveV2Sha256 = sha256(liveV2Raw);
+
+            // 3. Evaluate all 4 pinned #311 plugins with uniform criteria
+            const results = [];
+            for (const target of TARGETS) {
+              const pluginStart = performance.now();
+              const record = {
+                plugin_id: target.id,
+                version: target.version,
+                verdict: 'VERIFICATION_ERROR',
+                pack_ms: null,
+                total_ms: null,
+                baseline: {
+                  archive_sha256: target.archive_sha256,
+                  checksums_sha256: target.checksums_sha256,
+                  wasm_sha256: target.wasm_sha256,
+                  signer: PINNED_TRUSTED_PUBLISHER,
+                  verified: false,
+                },
+                rebuilt: null,
+                diff_entries: [],
+                diagnostics: null,
+                error: null,
+              };
+
+              try {
+                verifySourceManifest(target);
+
+                const ledgerPkg = releaseState.packages?.[target.id];
+                assert(ledgerPkg, `${target.id}: missing from market/release-state.json`);
+                assert(ledgerPkg.latest_stable_version === target.version, `${target.id}: ledger version mismatch`);
+                assert(ledgerPkg.archive_sha256 === target.archive_sha256, `${target.id}: ledger archive_sha256 mismatch`);
+                assert(ledgerPkg.signer_key_id === PINNED_TRUSTED_PUBLISHER, `${target.id}: ledger signer mismatch`);
+                assert(ledgerPkg.trusted === true && ledgerPkg.corrupted === false, `${target.id}: ledger trust flags invalid`);
+
+                const v2Pkg = (liveV2.packages ?? []).find((p) => p.id === target.id);
+                assert(v2Pkg, `${target.id}: missing from live v2/index.json`);
+                assert(v2Pkg.version === target.version, `${target.id}: live v2 version mismatch (${v2Pkg.version})`);
+                const v2Rec = (v2Pkg.versions ?? []).find((v) => v.version === target.version) ?? v2Pkg;
+                const downloadUrl = v2Rec.download_url ?? v2Pkg.download_url;
+                const exactEncodedUrl = `${ALLOWED_RELEASE_PREFIX}${encodeURIComponent(`${target.id}@${target.version}`)}/${target.id}-${target.version}.agipkg`;
+                const exactPlainUrl = `${ALLOWED_RELEASE_PREFIX}${target.id}@${target.version}/${target.id}-${target.version}.agipkg`;
+                assert(
+                  downloadUrl === exactEncodedUrl || downloadUrl === exactPlainUrl,
+                  `${target.id}: untrusted live download_url '${String(downloadUrl)}'`,
+                );
+                const v2ExpectedSha = v2Rec.sha256 ?? v2Pkg.sha256;
+                assert(v2ExpectedSha === target.archive_sha256, `${target.id}: live v2 sha256 mismatch`);
+
+                const livePkgPath = path.join(tmpRoot, `live-${target.id}-${target.version}.agipkg`);
+                execFileSync('curl', ['-fsSL', '--connect-timeout', '15', '--max-time', '120', '--retry', '3', '--proto', '=https', '--tlsv1.2', downloadUrl, '-o', livePkgPath]);
+                const actualLiveSha = sha256File(livePkgPath);
+                assert(actualLiveSha === target.archive_sha256, `${target.id}: downloaded live archive sha256 mismatch`);
+
+                const liveVerifyOut = execFileSync(HOST_BIN, [
+                  'plugin', 'verify', livePkgPath, '--trusted-keys', TRUSTED_KEYS,
+                ], { encoding: 'utf8' }).trim();
+                const expectedVerifyLine = `Verified ${target.id}@${target.version} trusted publisher=${PINNED_TRUSTED_PUBLISHER} sha256=${target.archive_sha256}`;
+                assert(liveVerifyOut === expectedVerifyLine, `${target.id}: unexpected verify output: ${liveVerifyOut}`);
+                record.baseline.verified = true;
+
+                const liveEntries = listTarEntries(livePkgPath, `live:${target.id}@${target.version}`);
+                assert(liveEntries.includes('SIGNATURE.ed25519'), `${target.id}: live package missing signature`);
+                const liveChecksumsRaw = readTarEntry(livePkgPath, 'CHECKSUMS.sha256').toString('utf8');
+                const liveChecksumsSha = sha256(Buffer.from(liveChecksumsRaw, 'utf8'));
+                assert(liveChecksumsSha === target.checksums_sha256, `${target.id}: live CHECKSUMS.sha256 digest mismatch`);
+                const liveSums = parseChecksums(liveChecksumsRaw, `live:${target.id}@${target.version}`);
+                assert(liveSums.get('backend/plugin.wasm') === target.wasm_sha256, `${target.id}: live backend/plugin.wasm sha256 mismatch`);
+                const liveWasmBytes = readTarEntry(livePkgPath, 'backend/plugin.wasm');
+
+                // Force clean per-plugin wasm artifact before independent standard pack
+                const targetWasmPath = path.resolve('target/plugin-wasm/wasm32-unknown-unknown/release', target.wasm_artifact);
+                rmSync(targetWasmPath, { force: true });
+
+                const rebuiltDir = path.join(tmpRoot, `rebuilt-${target.id}`);
+                const packStart = performance.now();
+                execFileSync(HOST_BIN, [
+                  'plugin', 'pack', path.resolve('plugins', target.id), '--out-dir', rebuiltDir,
+                ], { stdio: 'inherit' });
+                record.pack_ms = Math.round(performance.now() - packStart);
+
+                const rebuiltPkgPath = path.join(rebuiltDir, `${target.id}-${target.version}.agipkg`);
+                assert(existsSync(rebuiltPkgPath), `${target.id}: standard pack did not emit ${rebuiltPkgPath}`);
+                const rebuilt = verifyUnsignedRebuiltPackage(rebuiltPkgPath, target);
+
+                const allKeys = [...new Set([...liveSums.keys(), ...rebuilt.sums.keys()])].sort();
+                const diffEntries = [];
+                for (const name of allKeys) {
+                  const liveDigest = liveSums.get(name) ?? null;
+                  const rebuiltDigest = rebuilt.sums.get(name) ?? null;
+                  if (liveDigest !== rebuiltDigest) {
+                    diffEntries.push({
+                      file: name,
+                      category: classifyEntry(name),
+                      live_sha256: liveDigest,
+                      rebuilt_sha256: rebuiltDigest,
+                    });
+                  }
+                }
+
+                record.rebuilt = {
+                  unsigned_archive_sha256: rebuilt.archiveSha256,
+                  checksums_sha256: rebuilt.checksumsSha256,
+                  wasm_sha256: rebuilt.sums.get('backend/plugin.wasm'),
+                  wasm_bytes: rebuilt.wasmBytes.length,
+                  live_wasm_bytes: liveWasmBytes.length,
+                  manifest_sha256: rebuilt.sums.get('agistack-plugin.json'),
+                  ui_client_sha256: rebuilt.sums.get('ui/client.mjs') ?? null,
+                  ui_map_sha256: rebuilt.sums.get('ui/client.mjs.map') ?? null,
+                  map_source_root: rebuilt.mapSourceRoot,
+                  map_sources_count: rebuilt.mapSourcesCount,
+                  entry_count: rebuilt.sums.size,
+                };
+                record.diff_entries = diffEntries;
+
+                const exactMatch = liveChecksumsRaw === rebuilt.checksumsRaw && diffEntries.length === 0;
+                record.verdict = exactMatch ? 'CHECKSUMS_EXACT_MATCH' : 'PAYLOAD_DIFF';
+                if (!exactMatch && diffEntries.some((d) => d.file === 'backend/plugin.wasm')) {
+                  record.diagnostics = {
+                    live_wasm_path_hints: extractPathHints(liveWasmBytes),
+                    rebuilt_wasm_path_hints: extractPathHints(rebuilt.wasmBytes),
+                  };
+                }
+              } catch (err) {
+                record.verdict = 'VERIFICATION_ERROR';
+                record.error = err instanceof Error ? err.message : String(err);
+              } finally {
+                record.total_ms = Math.round(performance.now() - pluginStart);
+                results.push(record);
+              }
+            }
+
+            const postStatus = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim();
+            const cleanTree = postStatus.length === 0;
+            const exactMatchCount = results.filter((r) => r.verdict === 'CHECKSUMS_EXACT_MATCH').length;
+            const allExactMatch = results.length === TARGETS.length && exactMatchCount === TARGETS.length && cleanTree;
+
+            const report = {
+              schema_version: 1,
+              mode: 'READ_ONLY_INDEPENDENT_PACK_VERIFY',
+              pinned_source_sha: PINNED_SOURCE_SHA,
+              pinned_plan_id: PINNED_PLAN_ID,
+              trusted_publisher: PINNED_TRUSTED_PUBLISHER,
+              live_v2_index_generated_at: liveV2.generated_at ?? null,
+              live_v2_index_sha256: liveV2Sha256,
+              live_v2_index_verify: indexVerifyOut,
+              cargo_home: process.env.CARGO_HOME || path.join(os.homedir(), '.cargo'),
+              git_working_tree_clean: cleanTree,
+              total_ms: Math.round(performance.now() - totalStart),
+              summary: {
+                total: results.length,
+                exact_match: exactMatchCount,
+                payload_diff: results.filter((r) => r.verdict === 'PAYLOAD_DIFF').length,
+                errors: results.filter((r) => r.verdict === 'VERIFICATION_ERROR').length,
+                overall_verdict: allExactMatch ? 'ALL_4_CHECKSUMS_EXACT_MATCH' : 'FAIL_CLOSED',
+              },
+              results,
+            };
+
+            console.log('=== READ_ONLY_PACK_VERIFY_JSON_START ===');
+            console.log(JSON.stringify(report, null, 2));
+            console.log('=== READ_ONLY_PACK_VERIFY_JSON_END ===');
+
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              const md = [
+                `## Read-Only #311 Plugin Pack Verification (\`${PINNED_SOURCE_SHA.slice(0, 12)}\`)`,
+                '',
+                `- **Overall verdict**: \`${report.summary.overall_verdict}\` (${exactMatchCount}/${TARGETS.length} exact match)`,
+                `- **Pinned source SHA**: \`${PINNED_SOURCE_SHA}\` (\`${PINNED_PLAN_ID}\`)`,
+                `- **Live signed v2 index**: \`${report.live_v2_index_generated_at}\` (\`${liveV2Sha256.slice(0, 16)}...\`, publisher \`${PINNED_TRUSTED_PUBLISHER}\`)`,
+                `- **CARGO_HOME**: \`${report.cargo_home}\` | **Clean tree**: \`${cleanTree}\` | **Total**: \`${report.total_ms} ms\``,
+                '',
+                '| Plugin | Version | Verdict | Baseline `CHECKSUMS` | Rebuilt `CHECKSUMS` | Baseline `plugin.wasm` | Rebuilt `plugin.wasm` | Pack (ms) | Diff Entries |',
+                '|---|---|---|---|---|---|---|---|---|',
+                ...results.map((r) => {
+                  const diffText = r.error
+                    ? `ERROR: ${r.error.replace(/\|/g, '/')}`
+                    : r.diff_entries.length === 0
+                      ? '0'
+                      : r.diff_entries.map((d) => d.file).join(', ');
+                  return `| \`${r.plugin_id}\` | \`${r.version}\` | \`${r.verdict}\` | \`${r.baseline.checksums_sha256.slice(0, 12)}\` | \`${r.rebuilt ? r.rebuilt.checksums_sha256.slice(0, 12) : 'N/A'}\` | \`${r.baseline.wasm_sha256.slice(0, 12)}\` | \`${r.rebuilt ? r.rebuilt.wasm_sha256.slice(0, 12) : 'N/A'}\` | ${r.pack_ms ?? 'N/A'} | ${diffText} |`;
+                }),
+                '',
+              ].join('\n');
+              appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
+            }
+
+            if (!cleanTree) {
+              console.error(`ERROR: working tree became dirty after verification:\n${postStatus}`);
+              process.exit(1);
+            }
+            if (!allExactMatch) {
+              console.error(`FAIL-CLOSED: ${report.summary.overall_verdict} (exact_match=${exactMatchCount}/${TARGETS.length})`);
+              process.exit(1);
+            }
+          } finally {
+            rmSync(tmpRoot, { recursive: true, force: true });
+          }
+          EOF
