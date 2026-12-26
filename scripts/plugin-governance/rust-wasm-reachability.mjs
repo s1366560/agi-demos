@@ -169,13 +169,13 @@ function scanTokensForIncludesAndMacros(tokens, startIdx, endIdx, matchClose, st
         return { ok: false, reason: `shadowed_allowlisted_symbol:${target.value}` };
       }
     }
-    if (t.type === 'ident' || (t.type === 'punct' && t.value === '::')) {
+    if (t.type === 'ident' || t.type === 'raw_ident' || (t.type === 'punct' && t.value === '::')) {
       const p = readPath(tokens, i, endIdx);
       if (p && p.nextIdx + 1 < endIdx && tokens[p.nextIdx].type === 'punct' && tokens[p.nextIdx].value === '!') {
         const delim = tokens[p.nextIdx + 1];
         if (delim.type === 'punct' && (delim.value === '(' || delim.value === '[' || delim.value === '{')) {
           const macroName = p.name;
-          if (!macroName.includes('::') && RUST_NON_MACRO_KEYWORDS.has(macroName)) continue;
+          if (t.type === 'ident' && !macroName.includes('::') && RUST_NON_MACRO_KEYWORDS.has(macroName)) continue;
           const closeIdx = matchClose.get(p.nextIdx + 1);
           if (macroName === 'include' || macroName.endsWith('::include')) {
             return { ok: false, reason: `include_macro:${currentFile}` };

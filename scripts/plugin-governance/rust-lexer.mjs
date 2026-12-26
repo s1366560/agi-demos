@@ -343,7 +343,6 @@ export function evalCfgSlice(tokens, startIdx, endIdx, matchClose, opts) {
     if (name === 'doctest') return { ok: true, value: false };
     if (name === 'unix') return { ok: true, value: Boolean(profile.unix) };
     if (name === 'windows') return { ok: true, value: Boolean(profile.windows) };
-    if (name === 'wasm') return { ok: true, value: profile.target_family === 'wasm' };
     return { ok: true, value: 'unknown' };
   }
 

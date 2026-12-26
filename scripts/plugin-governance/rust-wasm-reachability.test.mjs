@@ -179,7 +179,7 @@ test('evalRustCfgExpr implements exact Kleene 3-valued logic for wasm32 --no-def
   assert.deepEqual(evalRustCfgExpr('test'), { ok: true, value: false });
   assert.deepEqual(evalRustCfgExpr('unix'), { ok: true, value: false });
   assert.deepEqual(evalRustCfgExpr('windows'), { ok: true, value: false });
-  assert.deepEqual(evalRustCfgExpr('wasm'), { ok: true, value: true });
+  assert.deepEqual(evalRustCfgExpr('target_family = "wasm"'), { ok: true, value: true });
   assert.deepEqual(evalRustCfgExpr('all(target_arch = "wasm32", not(feature = "in-host"),)'), { ok: true, value: true });
   assert.deepEqual(evalRustCfgExpr('any(feature = "in-host", target_arch = "wasm32", test)'), { ok: true, value: true });
   assert.deepEqual(evalRustCfgExpr('all(test, feature = "in-host")'), { ok: true, value: false });
@@ -187,7 +187,9 @@ test('evalRustCfgExpr implements exact Kleene 3-valued logic for wasm32 --no-def
   assert.deepEqual(evalRustCfgExpr('true'), { ok: true, value: true });
   assert.deepEqual(evalRustCfgExpr('false'), { ok: true, value: false });
 
-  // Unknown predicates stay unknown (never falsely dropped!)
+  // Unknown predicates (including bare `wasm`, which rustc does not emit) stay unknown!
+  assert.deepEqual(evalRustCfgExpr('wasm'), { ok: true, value: 'unknown' });
+  assert.deepEqual(evalRustCfgExpr('not(wasm)'), { ok: true, value: 'unknown' });
   assert.deepEqual(evalRustCfgExpr('custom_flag'), { ok: true, value: 'unknown' });
   assert.deepEqual(evalRustCfgExpr('debug_assertions'), { ok: true, value: 'unknown' });
   assert.deepEqual(evalRustCfgExpr('target_feature = "simd128"'), { ok: true, value: 'unknown' });
@@ -306,10 +308,20 @@ test('real workspace: affectedPluginsForFiles excludes #311 Host-only edits whil
     'plugins/agistack.plan-todo/backend/src/tools.rs',
     'plugins/agistack.tools-workspace/backend/src/plugin.rs',
   ];
-  const b1Impact = affectedPluginsForFiles(graph, b1HostOnlyFiles, { baseRef: STAGE4B_CUTOVER_SHA });
+  const b1Impact = affectedPluginsForFiles(graph, b1HostOnlyFiles, { baseRef: 'HEAD' });
   assert.equal(b1Impact.size, 0);
 
-  // Without baseRef, MUST fail closed and flag all 4 plugins.
+  // When full history is available (deep local checkout), also verify against Stage 4B cutover commit.
+  let hasCutoverCommit = false;
+  try {
+    git(REPO_ROOT, ['cat-file', '-e', `${STAGE4B_CUTOVER_SHA}^{commit}`]);
+    hasCutoverCommit = true;
+  } catch { /* shallow CI clone */ }
+  if (hasCutoverCommit) {
+    assert.equal(affectedPluginsForFiles(graph, b1HostOnlyFiles, { baseRef: STAGE4B_CUTOVER_SHA }).size, 0);
+  }
+
+  // Without baseRef (or with an unreachable commit), MUST fail closed and flag all 4 plugins.
   const noBaseImpact = affectedPluginsForFiles(graph, b1HostOnlyFiles);
   assert.deepEqual([...noBaseImpact.keys()].sort(), [
     'agistack.memory-graph',
@@ -317,6 +329,10 @@ test('real workspace: affectedPluginsForFiles excludes #311 Host-only edits whil
     'agistack.plan-todo',
     'agistack.tools-workspace',
   ]);
+  assert.equal(
+    affectedPluginsForFiles(graph, b1HostOnlyFiles, { baseRef: '0000000000000000000000000000000000000000' }).size,
+    4,
+  );
 
   // Real wasm32-reachable files (including bot-acp #[path] cursor.rs, plan-todo guest/approval.rs, non-.rs json) MUST trigger impact.
   const reachableEdits = [
@@ -326,7 +342,7 @@ test('real workspace: affectedPluginsForFiles excludes #311 Host-only edits whil
     'plugins/agistack.deliverables/backend/src/guest/records.rs',
     'plugins/agistack.subagent-team/backend/src/plugin.rs',
   ];
-  const reachableImpact = affectedPluginsForFiles(graph, reachableEdits, { baseRef: STAGE4B_CUTOVER_SHA });
+  const reachableImpact = affectedPluginsForFiles(graph, reachableEdits, { baseRef: 'HEAD' });
   assert.deepEqual([...reachableImpact.keys()].sort(), [
     'agistack.bot-acp',
     'agistack.deliverables',
@@ -345,6 +361,7 @@ test('fail-closed boundaries: unknown cfg predicates keep modules reachable; syn
         '#[cfg(debug_assertions)] mod dbg;',
         '#[cfg(target_feature = "simd128")] mod simd;',
         '#[cfg(not(custom_flag))] mod not_custom;',
+        '#[cfg(not(wasm))] mod not_wasm;',
         '',
       ].join('\n'),
       'plugins/agistack.demo/backend/src/host.rs': 'pub fn h() {}\n',
@@ -352,10 +369,11 @@ test('fail-closed boundaries: unknown cfg predicates keep modules reachable; syn
       'plugins/agistack.demo/backend/src/dbg.rs': 'pub fn d() {}\n',
       'plugins/agistack.demo/backend/src/simd.rs': 'pub fn s() {}\n',
       'plugins/agistack.demo/backend/src/not_custom.rs': 'pub fn nc() {}\n',
+      'plugins/agistack.demo/backend/src/not_wasm.rs': 'pub fn nw() {}\n',
     });
     const r = resolveWasmModuleBackendReachability(dir, 'plugins/agistack.demo/backend');
     assert.equal(r.complete, true);
-    for (const f of ['lib.rs', 'custom.rs', 'dbg.rs', 'simd.rs', 'not_custom.rs']) {
+    for (const f of ['lib.rs', 'custom.rs', 'dbg.rs', 'simd.rs', 'not_custom.rs', 'not_wasm.rs']) {
       assert.equal(r.reachableRsFiles.has(`plugins/agistack.demo/backend/src/${f}`), true, `Expected ${f} reachable`);
     }
     assert.deepEqual([...r.excludedRsFiles], ['plugins/agistack.demo/backend/src/host.rs']);
@@ -405,6 +423,18 @@ test('fail-closed boundaries: unknown cfg predicates keep modules reachable; syn
     }],
     ['active include! macro', {
       'plugins/agistack.demo/backend/src/lib.rs': '#[cfg(feature = "in-host")] mod host;\nfn f() { include!("host.rs"); }\n',
+      'plugins/agistack.demo/backend/src/host.rs': '',
+    }],
+    ['raw-identifier r#include! macro', {
+      'plugins/agistack.demo/backend/src/lib.rs': '#[cfg(feature = "in-host")] mod host;\nfn f() { r#include!("host.rs"); }\n',
+      'plugins/agistack.demo/backend/src/host.rs': '',
+    }],
+    ['raw-identifier r#if! macro call', {
+      'plugins/agistack.demo/backend/src/lib.rs': '#[cfg(feature = "in-host")] mod host;\nfn f() { r#if!(true); }\n',
+      'plugins/agistack.demo/backend/src/host.rs': '',
+    }],
+    ['raw-identifier r#unknown_macro! call', {
+      'plugins/agistack.demo/backend/src/lib.rs': '#[cfg(feature = "in-host")] mod host;\nfn f() { r#unknown_macro!(); }\n',
       'plugins/agistack.demo/backend/src/host.rs': '',
     }],
     ['dynamic include_str!(concat!(...))', {
@@ -488,22 +518,27 @@ test('fail-closed boundaries: unknown cfg predicates keep modules reachable; syn
 });
 
 test('edge cases: include_str! on .rs file, inline modules, orphan .rs files, active *_tests.rs, and outer attr ordering', (t) => {
-  // 1. Active include_str!("host.rs") must pull host.rs into reachableRsFiles (never excluded!)
+  // 1. Active include_str!("host.rs") and raw-ident r#include_str!("host.rs") must pull host.rs into reachableRsFiles!
   {
     const dir = makeTempBackend(t, {
       'plugins/agistack.demo/backend/src/lib.rs': [
         '#[cfg(feature = "in-host")] mod host;',
+        '#[cfg(feature = "in-host")] mod host2;',
         '#[doc = include_str!("host.rs")]',
         'const EMBED: &str = include_str!("host.rs",);',
+        'const RAW_EMBED: &str = r#include_str!("host2.rs");',
         'pub fn negate(a: bool, b: bool) -> bool { if !(a || b) { return !(a); } while !(b) { break; } true }',
         '',
       ].join('\n'),
       'plugins/agistack.demo/backend/src/host.rs': 'pub fn h() {}\n',
+      'plugins/agistack.demo/backend/src/host2.rs': 'pub fn h2() {}\n',
     });
     const r = resolveWasmModuleBackendReachability(dir, 'plugins/agistack.demo/backend');
     assert.equal(r.complete, true);
     assert.equal(r.reachableRsFiles.has('plugins/agistack.demo/backend/src/host.rs'), true);
     assert.equal(r.excludedRsFiles.has('plugins/agistack.demo/backend/src/host.rs'), false);
+    assert.equal(r.reachableRsFiles.has('plugins/agistack.demo/backend/src/host2.rs'), true);
+    assert.equal(r.excludedRsFiles.has('plugins/agistack.demo/backend/src/host2.rs'), false);
   }
 
   // 2. Inline modules (with and without #[path]) + raw ident r#mod + nested block comments + disabled host macro
