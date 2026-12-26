@@ -36,6 +36,7 @@ pub enum PluginExecution {
 )]
 pub enum PluginActivation {
     OnRequest,
+    OnTool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,6 +88,10 @@ impl PluginRuntimeSpec {
         self.execution == Some(PluginExecution::Process)
             && self.activation == Some(PluginActivation::OnRequest)
     }
+
+    pub fn is_on_tool(&self) -> bool {
+        self.execution.is_none() && self.activation == Some(PluginActivation::OnTool)
+    }
 }
 
 impl PluginManifestV2 {
@@ -109,6 +114,9 @@ impl PluginManifestV2 {
             || !runtime.parallel
         {
             return Err("activation policies require a Schema 2.2 parallel wasm_module".into());
+        }
+        if runtime.is_on_tool() {
+            return self.validate_tool_activation();
         }
         if !runtime.is_process() {
             return Err("Schema 2.2 process execution requires on_request activation and a parallel wasm_module".into());
@@ -174,6 +182,84 @@ impl PluginManifestV2 {
         }
         Ok(())
     }
+
+    fn validate_tool_activation(&self) -> Result<(), String> {
+        let tools = &self.runtime.tools;
+        if tools.is_empty()
+            || !self.runtime.allowed_host_tools.is_empty()
+            || !self.runtime.mcp_servers.is_empty()
+            || !self.routes.is_empty()
+            || !self.projections.is_empty()
+            || self.assets != PluginAssetsSpec::default()
+            || self.settings != PluginSettingsSpec::default()
+            || self.ui != PluginUiSpec::default()
+            || !self.events.publishes.is_empty()
+            || !self.events.subscribes.is_empty()
+            || !matches!(self.events.intercepts.as_slice(), [i] if i.topic == "tools.catalog" && !i.short_circuit)
+        {
+            return Err("on_tool requires static tools with a single tools.catalog interceptor and no other contributions".into());
+        }
+
+        let mut providers = BTreeSet::new();
+        let mut topics = BTreeSet::new();
+        let mut grants = BTreeSet::from(["event:intercept:tools.catalog".to_owned()]);
+        for tool in tools {
+            if tool.name.is_empty()
+                || !tool
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                || !tool.input_schema.is_object()
+                || !providers.insert(format!("tool:{}", tool.name))
+            {
+                return Err("on_tool requires distinct tool names and object input schemas".into());
+            }
+            let topic = format!("tools.invoke.{}", tool.name);
+            grants.insert(format!("event:handle:{topic}"));
+            topics.insert(topic);
+        }
+        if self.provides.len() != tools.len()
+            || self.provides.iter().any(|p| !providers.remove(p))
+            || self.events.handles.len() != tools.len()
+            || self.events.handles.iter().any(|h| !topics.remove(&h.topic))
+        {
+            return Err(
+                "on_tool requires a matching tool provider and tools.invoke handler for every tool"
+                    .into(),
+            );
+        }
+        let required: BTreeSet<_> = self.permissions.required.iter().collect();
+        if !grants.iter().all(|g| required.contains(g))
+            || !self.permissions.declares.is_empty()
+            || self
+                .permissions
+                .required
+                .iter()
+                .chain(&self.permissions.optional)
+                .any(|grant| !grants.contains(grant) && !tool_permission(grant))
+        {
+            return Err("on_tool requires exact catalog and invocation grants and only supports scoped requests and management delegation".into());
+        }
+        Ok(())
+    }
+}
+
+fn tool_permission(grant: &str) -> bool {
+    use crate::management::{
+        TOPIC_HOST_PLUGINS_MANAGE, TOPIC_HOST_PLUGINS_MARKET, TOPIC_HOST_PLUGINS_RUNTIME_INSPECT,
+    };
+    grant == "session:delegate:management"
+        || grant.strip_prefix("event:request:").is_some_and(|topic| {
+            external_topic(topic)
+                || matches!(
+                    topic,
+                    TOPIC_HOST_PLUGINS_MANAGE
+                        | TOPIC_HOST_PLUGINS_MARKET
+                        | TOPIC_HOST_PLUGINS_RUNTIME_INSPECT
+                        | "host.plugins.session_plugin"
+                        | "host.plugins.recommend"
+                )
+        })
 }
 
 fn external_topic(topic: &str) -> bool {

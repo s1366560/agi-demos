@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "agistack-plugin-tools"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "agistack-plugin-abi",
  "agistack-plugin-sdk",

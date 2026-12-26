@@ -42,20 +42,22 @@ fn compile_tools(dir: &Path, compact: bool) -> Vec<u8> {
         let mut version = semver::Version::parse(manifest["version"].as_str().unwrap()).unwrap();
         version.patch += 1;
         manifest["version"] = version.to_string().into();
+        let inspect = manifest["runtime"]["tools"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|tool| tool["name"].as_str() == Some("runtime_inspect"))
+            .unwrap();
+        inspect["description"] = "Count active plugins in AGI Stack".into();
         // The second guest computes a different business result inside Wasm.
-        guest = guest
-            .replace(
-                "Inspect the live AGI Stack",
-                "Count active plugins in AGI Stack",
-            )
-            .replace(
-                "let output = serde_json::to_string_pretty(&out)",
-                r#"
+        guest = guest.replace(
+            "let output = serde_json::to_string_pretty(&out)",
+            r#"
         let out = if target_topic == TOPIC_HOST_PLUGINS_RUNTIME_INSPECT {
             json!({ "active_count": out["plugins"].as_array().map_or(0, Vec::len) })
         } else { out };
         let output = serde_json::to_string_pretty(&out)"#,
-            );
+        );
     }
     fs::write(
         dir.join("agistack-plugin.toml"),
@@ -145,6 +147,26 @@ async fn invoke(batch: &RequestSnapshot, wait: bool) -> Value {
     serde_json::from_str(result["output"].as_str().unwrap()).unwrap()
 }
 
+async fn assert_session_delegation(host: &HostKernel) {
+    let mut session = PrincipalContext::anonymous("default");
+    session.user_id = "session:test".into();
+    session.auth_method = "session_tool".into();
+    session.role = "member".into();
+    let scope = ScopePath::for_session("default", "test");
+    let batch = host.events().request_snapshot_in(&scope, &session);
+    let request = |id: &str| {
+        EventEnvelope::new(
+            INVOKE,
+            "agistack.agent-runtime",
+            &session,
+            json!({"session_id": id, "arguments": {"scope": "plugins"}}),
+        )
+    };
+    assert!(batch.request_to(ID, request("other")).await.is_err());
+    let response = batch.request_to(ID, request("test")).await.unwrap();
+    assert!(response["output"].as_str().unwrap().contains("plugins"));
+}
+
 async fn discover(host: &HostKernel, compact: bool) -> RequestSnapshot {
     let scope = ScopePath::for_session("default", "test");
     let principal = PrincipalContext::system();
@@ -165,9 +187,17 @@ async fn discover(host: &HostKernel, compact: bool) -> RequestSnapshot {
         ))
         .await
         .unwrap();
-    let inspect = result["tools"]
-        .as_array()
-        .unwrap()
+    let tools = result["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 5);
+    let manifest = host.active_manifest(ID).unwrap();
+    assert!(manifest.runtime.is_on_tool());
+    assert_eq!(manifest.runtime.tools.len(), tools.len());
+    for (actual, spec) in tools.iter().zip(manifest.runtime.tools) {
+        let mut expected = serde_json::to_value(spec).unwrap();
+        expected["plugin_id"] = json!(ID);
+        assert_eq!(actual, &expected);
+    }
+    let inspect = tools
         .iter()
         .find(|item| item["name"] == "runtime_inspect")
         .unwrap();
@@ -219,6 +249,12 @@ async fn v2_answers_while_v1_is_suspended_and_both_survive_rollback() {
             Arc::new(move |env| {
                 let (start, resume) = (start.clone(), resume.clone());
                 Box::pin(async move {
+                    if env.payload.get("wait").is_none() {
+                        assert!(!env.caller_superadmin);
+                        assert_eq!(env.caller_auth_method, "session_delegate");
+                        assert_eq!(env.user_id, "session:test");
+                        assert_eq!(env.payload, json!({"scope": "plugins"}));
+                    }
                     if env.payload["wait"] == true {
                         start.notify_one();
                         resume.notified().await;
@@ -231,6 +267,7 @@ async fn v2_answers_while_v1_is_suspended_and_both_survive_rollback() {
         .unwrap();
     let initial = install(&pm, &first).await;
     let v1 = Arc::new(discover(&host, false).await);
+    assert_session_delegation(&host).await;
     let held = Arc::clone(&v1);
     let call = tokio::spawn(async move { invoke(&held, true).await });
     timeout(Duration::from_secs(3), entered.notified())

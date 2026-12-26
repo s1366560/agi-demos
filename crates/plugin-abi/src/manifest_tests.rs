@@ -640,3 +640,78 @@ fn process_runtime_allows_optional_ui_notify_only_with_sandbox_notifications() {
         .validate()
         .is_err());
 }
+
+#[test]
+fn on_tool_requires_one_exact_event_contract_per_static_tool() {
+    let source = json!({
+        "schema_version":"2.2","id":"demo.tools","name":"Tools","version":"1.0.0",
+        "runtime":{"kind":"wasm_module","entry":"backend/plugin.wasm","parallel":true,
+            "activation":"on_tool","tools":[{"name":"count","description":"Count items"}]},
+        "permissions":{"required":["event:intercept:tools.catalog","event:handle:tools.invoke.count"]},
+        "provides":["tool:count"],
+        "events":{"handles":[{"topic":"tools.invoke.count"}],"intercepts":[{"topic":"tools.catalog"}]}
+    });
+    let validate = |value| {
+        serde_json::from_value::<PluginManifestV2>(value)
+            .unwrap()
+            .validate()
+    };
+    validate(source.clone()).unwrap();
+    for (field, invalid) in [
+        ("/schema_version", json!("2.1")),
+        ("/runtime/parallel", json!(false)),
+        ("/runtime/kind", json!("wasm_js")),
+        ("/runtime/tools", json!([])),
+        ("/runtime/tools/0/name", json!("*")),
+        ("/provides/0", json!("tool:other")),
+        ("/events/handles/0/topic", json!("tools.invoke.*")),
+        ("/events/intercepts/0/topic", json!("tools.pipeline")),
+        (
+            "/permissions/required/1",
+            json!("event:handle:tools.invoke.*"),
+        ),
+    ] {
+        let mut bad = source.clone();
+        *bad.pointer_mut(field).unwrap() = invalid;
+        assert!(validate(bad).is_err(), "accepted {field}");
+    }
+    for (field, invalid) in [
+        ("execution", json!("process")),
+        ("mcp_servers", json!([{"enabled":true}])),
+    ] {
+        let mut bad = source.clone();
+        bad["runtime"][field] = invalid;
+        assert!(validate(bad).is_err(), "accepted {field}");
+    }
+    let mut bad = source.clone();
+    bad["permissions"]["optional"] = json!(["event:request:host.service.tools"]);
+    assert!(validate(bad).is_err());
+    let mut bad = source.clone();
+    bad["permissions"]["optional"] = json!(["ui:notify"]);
+    assert!(validate(bad).is_err());
+    let mut bad = source.clone();
+    bad["ui"] = json!({"isolation": "sandbox"});
+    assert!(validate(bad).is_err());
+    let mut bad = source.clone();
+    bad["events"]["subscribes"] = json!([{"topic":"startup"}]);
+    assert!(validate(bad).is_err());
+    let mut bad = source.clone();
+    bad["runtime"]["tools"] = json!([source["runtime"]["tools"][0], source["runtime"]["tools"][0]]);
+    assert!(validate(bad).is_err());
+    let mut bad = source.clone();
+    bad["events"]["intercepts"][0]["short_circuit"] = json!(true);
+    assert!(validate(bad).is_err());
+    let mut bad = source.clone();
+    bad["runtime"]["tools"][0]["input_schema"] = json!(["not", "an", "object"]);
+    assert!(validate(bad).is_err());
+
+    let mut allowed = source.clone();
+    allowed["permissions"]["required"] = json!([
+        "event:intercept:tools.catalog",
+        "event:handle:tools.invoke.count",
+        "session:delegate:management",
+        "event:request:host.plugins.market",
+        "event:request:notes.read"
+    ]);
+    validate(allowed).unwrap();
+}

@@ -1,7 +1,7 @@
-schema_version = "2.1"
+schema_version = "2.2"
 id = "agistack.plugin-tools"
 name = "Agent Plugin & Runtime Tools"
-version = "0.2.7"
+version = "0.2.8"
 description = "Let agents inspect runtime services, search the market and manage plugins within their granted permissions."
 category = "platform"
 keywords = ["plugins", "market", "runtime", "inspect", "agent-tools"]
@@ -25,9 +25,113 @@ platforms = ["*"]
 parallel = true
 kind = "wasm_module"
 entry = "backend/plugin.wasm"
-tools = []
+activation = "on_tool"
 allowed_host_tools = []
 mcp_servers = []
+
+[[runtime.tools]]
+name = "plugin_market"
+description = "Search configured plugin market indexes, list available versions, and inspect plugin manifests/READMEs (read-only)."
+read_only = true
+mutating = false
+elevated = false
+
+[runtime.tools.input_schema]
+type = "object"
+required = ["action"]
+
+[runtime.tools.input_schema.properties]
+action = { type = "string", enum = ["list_indexes", "search", "versions", "detail"] }
+query = { type = "string" }
+category = { type = "string" }
+kind = { type = "string" }
+sort = { type = "string", enum = ["relevance", "stars", "forks", "updated", "name"] }
+plugin_id = { type = "string" }
+spec = { type = "string" }
+page = { type = "integer", minimum = 1 }
+page_size = { type = "integer", minimum = 1, maximum = 50 }
+
+[[runtime.tools]]
+name = "plugin_manager"
+description = "Manage AGI Stack plugins live: list, inspect, enable, disable, install, update, uninstall, check task status, and manage SemVer compatibility exemptions."
+read_only = false
+mutating = true
+elevated = true
+
+[runtime.tools.input_schema]
+type = "object"
+required = ["action"]
+
+[runtime.tools.input_schema.properties]
+action = { type = "string", enum = ["list", "inspect", "enable", "disable", "install", "update", "uninstall", "task_status", "list_exemptions", "allow_version", "revoke_version"] }
+plugin_id = { type = "string" }
+spec = { type = "string" }
+version = { type = "string" }
+task_id = { type = "string" }
+cascade = { type = "boolean" }
+allow_incompatible = { type = "boolean" }
+accept_risk = { type = "boolean" }
+reason = { type = "string" }
+wait = { type = "boolean", description = "Wait briefly for install/update/uninstall task completion" }
+
+[[runtime.tools]]
+name = "runtime_inspect"
+description = "Inspect the live AGI Stack microkernel runtime: active capabilities, event topics, and routes (services), mounted plugin fibers & dependency graph (plugins), redacted settings schemas (configs), runtime summary (runtime), live tools (tools), environment diagnostics (diagnostics), and live browser slot tree & render errors (client_slots)."
+read_only = true
+mutating = false
+elevated = false
+
+[runtime.tools.input_schema]
+type = "object"
+required = ["scope"]
+
+[runtime.tools.input_schema.properties]
+scope = { type = "string", enum = ["services", "plugins", "configs", "runtime", "tools", "diagnostics", "client_slots"] }
+session_id = { type = "string", description = "Optional target session ID when scope is 'client_slots'." }
+timeout_ms = { type = "integer", minimum = 50, maximum = 5000, description = "Optional read-only client query timeout in ms (default and max 5000)." }
+
+[[runtime.tools]]
+name = "session_plugin"
+description = "Propose, list, or dispose immutable session-scoped dual-plane dynamic plugins (backend runs in a session-scoped WasmPluginToolHost; frontend mounts only after user approval in conversation.composer)."
+read_only = false
+mutating = true
+elevated = false
+
+[runtime.tools.input_schema]
+type = "object"
+required = ["action"]
+
+[runtime.tools.input_schema.properties]
+action = { type = "string", enum = ["propose", "list", "dispose"] }
+session_id = { type = "string" }
+plugin_id = { type = "string" }
+rev = { type = "string", description = "Immutable revision identifier (e.g. v1, v2)." }
+title = { type = "string" }
+description = { type = "string" }
+backend_js = { type = "string" }
+tools = { type = "array", items = { type = "object" } }
+ui_slot = { type = "object" }
+
+[[runtime.tools]]
+name = "plugin_recommend"
+description = "Recommend an optional plugin to the user as an audited ActionCard inside the session. Never installs or enables without explicit user confirmation."
+read_only = true
+mutating = false
+elevated = false
+
+[runtime.tools.input_schema]
+type = "object"
+required = ["plugin_id", "reason"]
+
+[runtime.tools.input_schema.properties]
+plugin_id = { type = "string" }
+reason = { type = "string" }
+title = { type = "string" }
+action = { type = "string", enum = ["enable", "install"] }
+version = { type = "string" }
+source = { type = "string" }
+permissions = { type = "array", items = { type = "string" } }
+session_id = { type = "string" }
 
 [runtime.limits]
 

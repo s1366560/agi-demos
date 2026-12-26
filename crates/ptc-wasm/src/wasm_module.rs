@@ -349,10 +349,18 @@ impl ZeroPrivilegePlugin for WasmModuleHost {
                 .dispose()
                 .await;
         }
+        // Always preflight the ABI, embedded manifest and activation without host
+        // calls. Tool-only mounts keep no guest until an authorized invocation.
+        let pool = if self.manifest.runtime.is_on_tool() {
+            guest.dispose().await;
+            Vec::new()
+        } else {
+            vec![guest]
+        };
         let mount = Arc::new(Mount {
             code: self.clone(),
             host: host.clone(),
-            pool: Mutex::new(vec![guest]),
+            pool: Mutex::new(pool),
             invoke_slots: tokio::sync::Semaphore::new(MAX_CONCURRENT_GUEST_CALLS),
             session_slots: tokio::sync::Semaphore::new(MAX_CONCURRENT_GUEST_CALLS),
         });
