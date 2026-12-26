@@ -6,6 +6,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { resolveWasmModuleBackendReachability } from './rust-wasm-reachability.mjs';
+import {
+  PROTECTED_BARE_SYMBOLS,
+  SAFE_DERIVES,
+  SAFE_EXPR_MACROS,
+  SAFE_OUTER_ATTRS,
+  SAFE_UNSAFE_INNER_ATTRS,
+} from './rust-wasm-trust.mjs';
 
 function makeTempBackend(t, files) {
   const dir = mkdtempSync(path.join(tmpdir(), 'agistack-wasm-ns-'));
@@ -143,7 +150,34 @@ test('local imports and use-tree completeness: indirect re-exports, {self}, disa
       ].join('\n'),
       'plugins/agistack.demo/backend/src/host.rs': '',
     }],
+    ['untrusted procedural attribute named ts', {
+      'plugins/agistack.demo/backend/src/lib.rs': [
+        '#[cfg(feature = "in-host")] mod host;',
+        'use evilattr::ts;',
+        '#[ts] pub fn embedded() -> &\'static str { "" }',
+        '',
+      ].join('\n'),
+      'plugins/agistack.demo/backend/src/host.rs': '',
+    }],
+    ['untrusted procedural attribute shadowing prelude #[test]', {
+      'plugins/agistack.demo/backend/src/lib.rs': [
+        '#[cfg(feature = "in-host")] mod host;',
+        'use evilattr::test;',
+        '#[test] pub fn embedded() -> &\'static str { "" }',
+        '',
+      ].join('\n'),
+      'plugins/agistack.demo/backend/src/host.rs': '',
+    }],
   ];
+
+  // Structural invariant: EVERY bare allowlisted outer attr, derive, expr macro, and unsafe inner attr MUST be protected.
+  for (const table of [SAFE_OUTER_ATTRS, SAFE_DERIVES, SAFE_EXPR_MACROS, SAFE_UNSAFE_INNER_ATTRS]) {
+    for (const sym of table) {
+      if (!sym.includes('::')) {
+        assert.equal(PROTECTED_BARE_SYMBOLS.has(sym), true, `Allowlisted bare symbol '${sym}' must be in PROTECTED_BARE_SYMBOLS`);
+      }
+    }
+  }
 
   for (const [label, files] of failClosedCases) {
     const dir = makeTempBackend(t, files);

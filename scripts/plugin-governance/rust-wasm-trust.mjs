@@ -53,10 +53,10 @@ export const SAFE_OUTER_ATTRS = new Set([
   'agistack_plugin', 'agistack_plugin_sdk::agistack_plugin',
   'agistack_plugin_sdk::async_trait', 'agistack_plugin_sdk_macros::agistack_plugin',
   'allow', 'async_trait', 'async_trait::async_trait', 'automatically_derived',
-  'bench', 'cfg', 'cfg_attr', 'cold', 'deny', 'deprecated', 'derive', 'doc',
-  'expect', 'export_name', 'forbid', 'ignore', 'inline', 'link_name',
+  'cfg', 'cfg_attr', 'cold', 'deny', 'deprecated', 'derive', 'doc',
+  'expect', 'export_name', 'forbid', 'inline', 'link_name',
   'link_section', 'must_use', 'no_mangle', 'non_exhaustive', 'path', 'repr',
-  'serde', 'should_panic', 'test', 'track_caller', 'ts', 'unsafe', 'used', 'warn',
+  'serde', 'test', 'track_caller', 'unsafe', 'used', 'warn',
 ]);
 
 export const SAFE_DERIVES = new Set([
@@ -74,14 +74,17 @@ export const TRUSTED_CRATE_NAMESPACES = new Set([
   'core', 'serde', 'serde_json', 'std',
 ]);
 
+const collectBare = (set) => [...set].filter((name) => !name.includes('::'));
+
 export const PROTECTED_BARE_SYMBOLS = new Set([
   ...TRUSTED_CRATE_NAMESPACES,
-  'agistack_plugin', 'async_trait', 'delegate_service', 'export_guest',
-  'export_native', 'include', 'include_bytes', 'include_str', 'json',
+  ...collectBare(SAFE_OUTER_ATTRS),
+  ...collectBare(SAFE_DERIVES),
+  ...collectBare(SAFE_EXPR_MACROS),
+  ...SAFE_UNSAFE_INNER_ATTRS,
+  'delegate_service', 'export_guest', 'export_native',
+  'include', 'include_bytes', 'include_str',
   'plugin_manifest', 'service_adapter', 'stream_service',
-  'Clone', 'Copy', 'Debug', 'Default', 'Deserialize', 'Eq', 'Hash', 'Ord',
-  'PartialEq', 'PartialOrd', 'Serialize',
-  ...SAFE_STD_EXPR_MACROS,
 ]);
 
 export const PROTECTED_ALIAS_TARGETS = PROTECTED_BARE_SYMBOLS;
