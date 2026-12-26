@@ -59,15 +59,23 @@ const SAFE_EXPR_MACROS = new Set([
   'serde_json::json',
 ]);
 
+const TRUSTED_INCLUDE_ASSET_MACROS = new Set([
+  'include_str', 'core::include_str', 'std::include_str',
+  'include_bytes', 'core::include_bytes', 'std::include_bytes',
+]);
+
+const SAFE_UNSAFE_INNER_ATTRS = new Set([
+  'export_name', 'link_name', 'link_section', 'naked', 'no_mangle',
+]);
+
 const SAFE_OUTER_ATTRS = new Set([
   'agistack_plugin', 'agistack_plugin_sdk::agistack_plugin',
   'agistack_plugin_sdk::async_trait', 'agistack_plugin_sdk_macros::agistack_plugin',
   'allow', 'async_trait', 'async_trait::async_trait', 'automatically_derived',
   'bench', 'cfg', 'cfg_attr', 'cold', 'deny', 'deprecated', 'derive', 'doc',
   'expect', 'export_name', 'forbid', 'ignore', 'inline', 'link_name',
-  'link_section', 'macro_export', 'macro_use', 'must_use', 'no_mangle',
-  'non_exhaustive', 'path', 'repr', 'serde', 'should_panic', 'test',
-  'track_caller', 'ts', 'unsafe', 'used', 'warn',
+  'link_section', 'must_use', 'no_mangle', 'non_exhaustive', 'path', 'repr',
+  'serde', 'should_panic', 'test', 'track_caller', 'ts', 'unsafe', 'used', 'warn',
 ]);
 
 const SAFE_DERIVES = new Set([
@@ -80,7 +88,8 @@ const SAFE_DERIVES = new Set([
 
 const PROTECTED_BARE_SYMBOLS = new Set([
   'agistack_plugin', 'async_trait', 'delegate_service', 'export_guest',
-  'export_native', 'json', 'plugin_manifest', 'service_adapter', 'stream_service',
+  'export_native', 'include', 'include_bytes', 'include_str', 'json',
+  'plugin_manifest', 'service_adapter', 'stream_service',
   'Clone', 'Copy', 'Debug', 'Default', 'Deserialize', 'Eq', 'Hash', 'Ord',
   'PartialEq', 'PartialOrd', 'Serialize',
   ...SAFE_STD_EXPR_MACROS,
@@ -154,14 +163,38 @@ function validateActiveUseItem(tokens, kwIdx, itemEnd, localModNames) {
   return { ok: true };
 }
 
-function scanTokensForIncludesAndMacros(tokens, startIdx, endIdx, matchClose, state, currentFile) {
+function scanTokensForIncludesAndMacros(tokens, startIdx, endIdx, matchClose, state, currentFile, cfgOpts, localModNames = new Set()) {
   for (let i = startIdx; i < endIdx; i += 1) {
     const t = tokens[i];
+    if (t.type === 'punct' && t.value === '#') {
+      if (i + 2 < endIdx && tokens[i + 1].type === 'punct' && tokens[i + 1].value === '!'
+        && tokens[i + 2].type === 'punct' && tokens[i + 2].value === '[') {
+        const closeBracket = matchClose.get(i + 2);
+        const res = validateOuterOrInnerAttr(tokens, i + 3, closeBracket, matchClose, cfgOpts, state, currentFile, { isInner: true });
+        if (!res.ok) return res;
+        i = closeBracket;
+        continue;
+      }
+      if (i + 1 < endIdx && tokens[i + 1].type === 'punct' && tokens[i + 1].value === '[') {
+        const closeBracket = matchClose.get(i + 1);
+        const res = validateOuterOrInnerAttr(tokens, i + 2, closeBracket, matchClose, cfgOpts, state, currentFile, { isInner: false });
+        if (!res.ok) return res;
+        if (res.kind === 'path') return { ok: false, reason: `nested_path_attr:${currentFile}` };
+        i = closeBracket;
+        continue;
+      }
+    }
     if (t.type === 'ident' && t.value === 'mod') {
       return { ok: false, reason: `mod_inside_block:${currentFile}` };
     }
     if (t.type === 'ident' && t.value === 'macro_rules' && i + 1 < endIdx && tokens[i + 1].type === 'punct' && tokens[i + 1].value === '!') {
       return { ok: false, reason: `active_macro_rules:${currentFile}` };
+    }
+    if (t.type === 'ident' && t.value === 'use') {
+      const sk = skipBalancedUntil(tokens, i, endIdx, matchClose, { stopOnBrace: false, stopOnSemi: true });
+      if (!sk.ok) return { ok: false, reason: `unterminated_local_use:${currentFile}` };
+      const useCheck = validateActiveUseItem(tokens, i, sk.endIdx, localModNames);
+      if (!useCheck.ok) return useCheck;
     }
     if (t.type === 'ident' && t.value === 'as' && i + 1 < endIdx) {
       const target = tokens[i + 1];
@@ -177,13 +210,10 @@ function scanTokensForIncludesAndMacros(tokens, startIdx, endIdx, matchClose, st
           const macroName = p.name;
           if (t.type === 'ident' && !macroName.includes('::') && RUST_NON_MACRO_KEYWORDS.has(macroName)) continue;
           const closeIdx = matchClose.get(p.nextIdx + 1);
-          if (macroName === 'include' || macroName.endsWith('::include')) {
+          if (macroName === 'include' || macroName === 'core::include' || macroName === 'std::include') {
             return { ok: false, reason: `include_macro:${currentFile}` };
           }
-          if (
-            macroName === 'include_str' || macroName.endsWith('::include_str')
-            || macroName === 'include_bytes' || macroName.endsWith('::include_bytes')
-          ) {
+          if (TRUSTED_INCLUDE_ASSET_MACROS.has(macroName)) {
             const innerStart = p.nextIdx + 2;
             const hasSingleString = (closeIdx === innerStart + 1 && tokens[innerStart].type === 'string')
               || (closeIdx === innerStart + 2 && tokens[innerStart].type === 'string'
@@ -200,7 +230,7 @@ function scanTokensForIncludesAndMacros(tokens, startIdx, endIdx, matchClose, st
             continue;
           }
           if (!isSafeExprMacroName(macroName)) return { ok: false, reason: `unknown_macro:${macroName}` };
-          const innerCheck = scanTokensForIncludesAndMacros(tokens, p.nextIdx + 2, closeIdx, matchClose, state, currentFile);
+          const innerCheck = scanTokensForIncludesAndMacros(tokens, p.nextIdx + 2, closeIdx, matchClose, state, currentFile, cfgOpts, localModNames);
           if (!innerCheck.ok) return innerCheck;
           i = closeIdx;
           continue;
@@ -275,7 +305,19 @@ function validateOuterOrInnerAttr(tokens, innerStart, innerEnd, matchClose, cfgO
       return { ok: false, reason: `unknown_derive:${currentFile}` };
     }
   }
-  const incCheck = scanTokensForIncludesAndMacros(tokens, restStart, innerEnd, matchClose, state, currentFile);
+  if (name === 'unsafe') {
+    if (
+      restStart >= innerEnd || tokens[restStart].type !== 'punct'
+      || tokens[restStart].value !== '(' || matchClose.get(restStart) !== innerEnd - 1
+    ) {
+      return { ok: false, reason: `malformed_unsafe_attr:${currentFile}` };
+    }
+    const innerUnsafe = readPath(tokens, restStart + 1, innerEnd - 1);
+    if (!innerUnsafe || !SAFE_UNSAFE_INNER_ATTRS.has(innerUnsafe.name)) {
+      return { ok: false, reason: `unknown_unsafe_attr:${innerUnsafe?.name ?? currentFile}` };
+    }
+  }
+  const incCheck = scanTokensForIncludesAndMacros(tokens, restStart, innerEnd, matchClose, state, currentFile, cfgOpts);
   return incCheck.ok ? { ok: true, kind: 'other' } : incCheck;
 }
 
@@ -530,7 +572,7 @@ function scanActiveModuleBody(state, tokens, startIdx, endIdx, matchClose, cfgOp
       }
       if (!itemDisabled) {
         if (!SAFE_ITEM_MACROS.has(hdr.macroName)) return { ok: false, reason: `unknown_item_macro:${hdr.macroName}` };
-        const argCheck = scanTokensForIncludesAndMacros(tokens, hdr.delimIdx + 1, closeDelim, matchClose, state, ctx.currentFile);
+        const argCheck = scanTokensForIncludesAndMacros(tokens, hdr.delimIdx + 1, closeDelim, matchClose, state, ctx.currentFile, cfgOpts);
         if (!argCheck.ok) return argCheck;
       }
       i = nextIdx;
@@ -551,11 +593,16 @@ function scanActiveModuleBody(state, tokens, startIdx, endIdx, matchClose, cfgOp
     }
 
     if (!itemDisabled) {
-      if (hdr.kind === 'use_item') {
-        const useCheck = validateActiveUseItem(tokens, hdr.kwIdx, itemEnd, localModNames);
-        if (!useCheck.ok) return useCheck;
-      }
-      const bodyCheck = scanTokensForIncludesAndMacros(tokens, i, itemEnd, matchClose, state, ctx.currentFile);
+      const bodyCheck = scanTokensForIncludesAndMacros(
+        tokens,
+        i,
+        itemEnd,
+        matchClose,
+        state,
+        ctx.currentFile,
+        cfgOpts,
+        hdr.kind === 'use_item' ? localModNames : new Set(),
+      );
       if (!bodyCheck.ok) return bodyCheck;
     }
     i = itemEnd;

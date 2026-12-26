@@ -437,6 +437,37 @@ test('fail-closed boundaries: unknown cfg predicates keep modules reachable; syn
       'plugins/agistack.demo/backend/src/lib.rs': '#[cfg(feature = "in-host")] mod host;\nfn f() { r#unknown_macro!(); }\n',
       'plugins/agistack.demo/backend/src/host.rs': '',
     }],
+    ['external qualified evil::include_str! macro', {
+      'plugins/agistack.demo/backend/src/lib.rs': '#[cfg(feature = "in-host")] mod host;\nconst S: &str = evil::include_str!("decoy.txt");\n',
+      'plugins/agistack.demo/backend/src/decoy.txt': 'ok\n',
+      'plugins/agistack.demo/backend/src/host.rs': '',
+    }],
+    ['shadowed bare include_str import at module scope', {
+      'plugins/agistack.demo/backend/src/lib.rs': 'use evil::include_str;\n#[cfg(feature = "in-host")] mod host;\nconst S: &str = include_str!("decoy.txt");\n',
+      'plugins/agistack.demo/backend/src/decoy.txt': 'ok\n',
+      'plugins/agistack.demo/backend/src/host.rs': '',
+    }],
+    ['shadowed bare include_str import inside fn body', {
+      'plugins/agistack.demo/backend/src/lib.rs': '#[cfg(feature = "in-host")] mod host;\nfn f() -> &\'static str { use evil::include_str; include_str!("decoy.txt") }\n',
+      'plugins/agistack.demo/backend/src/decoy.txt': 'ok\n',
+      'plugins/agistack.demo/backend/src/host.rs': '',
+    }],
+    ['procedural attribute on method inside active impl body', {
+      'plugins/agistack.demo/backend/src/lib.rs': '#[cfg(feature = "in-host")] mod host;\nstruct S;\nimpl S { #[evilattr::embed] pub fn embedded() -> &\'static str { "" } }\n',
+      'plugins/agistack.demo/backend/src/host.rs': '',
+    }],
+    ['custom derive on nested struct inside active fn body', {
+      'plugins/agistack.demo/backend/src/lib.rs': '#[cfg(feature = "in-host")] mod host;\nfn f() { #[derive(EvilDerive)] struct Local; }\n',
+      'plugins/agistack.demo/backend/src/host.rs': '',
+    }],
+    ['macro_use extern crate prelude shadowing', {
+      'plugins/agistack.demo/backend/src/lib.rs': '#[macro_use] extern crate evil;\n#[cfg(feature = "in-host")] mod host;\n',
+      'plugins/agistack.demo/backend/src/host.rs': '',
+    }],
+    ['unknown attribute wrapped in Rust 2024 unsafe(...)', {
+      'plugins/agistack.demo/backend/src/lib.rs': '#[cfg(feature = "in-host")] mod host;\n#[unsafe(evilattr::embed)]\npub fn f() {}\n',
+      'plugins/agistack.demo/backend/src/host.rs': '',
+    }],
     ['dynamic include_str!(concat!(...))', {
       'plugins/agistack.demo/backend/src/lib.rs': '#[cfg(feature = "in-host")] mod host;\nconst S: &str = include_str!(concat!("host", ".rs"));\n',
       'plugins/agistack.demo/backend/src/host.rs': '',
